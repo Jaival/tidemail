@@ -101,6 +101,12 @@ pub struct RemoteMessage {
     pub to: String,
     pub cc: String,
     pub subject: String,
+    /// Raw `Reply-To`, `Message-ID`, `References`, `In-Reply-To` (empty when
+    /// absent). Replies use them.
+    pub reply_to: String,
+    pub message_id: String,
+    pub references: String,
+    pub in_reply_to: String,
     /// Best effort in `Metadata` format (the engine corrects it from `Full`).
     pub has_attachment: bool,
     /// `Some` only for `Format::Full`.

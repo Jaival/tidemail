@@ -18,6 +18,7 @@ use tidemail_db::{
 
 use crate::{
     actions::{Archive, PickLabel, PickMove, ToggleStar, Trash},
+    features::compose::Compose,
     fonts::Fonts,
     format,
     preset::ReaderPlacement,
@@ -59,6 +60,8 @@ pub struct Reader {
     notice: Option<SharedString>,
     loading: Option<Task<()>>,
     download: Option<Task<()>>,
+    /// Reply / forward form and its thread; shown under that thread only.
+    compose: Option<(Entity<Compose>, i64)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -113,8 +116,23 @@ impl Reader {
             notice: None,
             loading: None,
             download: None,
+            compose: None,
             _subscriptions: vec![sub],
         }
+    }
+
+    /// Show a reply / forward form at the bottom (its thread only); `None`
+    /// removes it.
+    pub fn set_compose(&mut self, compose: Option<(Entity<Compose>, i64)>, cx: &mut Context<Self>) {
+        self.compose = compose;
+        cx.notify();
+    }
+
+    /// The reply / forward form belongs to the thread on screen.
+    fn compose_here(&self) -> bool {
+        self.compose
+            .as_ref()
+            .is_some_and(|(_, t)| self.thread.as_ref().map(|d| d.thread.id) == Some(*t))
     }
 
     /// Thread whose content is on screen: the page finished loading (bench:
@@ -343,7 +361,8 @@ impl Reader {
         let on = self.html_mode
             && state.selected.is_some()
             && !state.overlay_open()
-            && !state.composing
+            // A new message covers the reader; an inline reply does not.
+            && !(state.composing && state.compose_thread.is_none())
             && (state.spec().reader == ReaderPlacement::Split || state.reading);
         host.view.update(cx, |v, _| {
             if v.visible() != on {
@@ -507,7 +526,8 @@ impl Reader {
         div()
             .id("strip")
             .flex_none()
-            .max_h(relative(0.3))
+            // Smaller while a reply is open under the thread.
+            .max_h(relative(if self.compose_here() { 0.12 } else { 0.3 }))
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -686,7 +706,7 @@ impl Reader {
         let c = colors(cx);
         let area = div()
             .flex_1()
-            .min_h_0()
+            .min_h(px(if self.compose_here() { 120. } else { 0. }))
             .rounded(cx.theme().radius)
             .overflow_hidden()
             // Paper is close to the light backgrounds (Paper light): an edge.
@@ -770,6 +790,11 @@ impl Render for Reader {
             .iter()
             .find(|m| Some(m.id) == self.expanded)
             .cloned();
+        let compose = self
+            .compose
+            .as_ref()
+            .filter(|_| self.compose_here())
+            .map(|(c, _)| c.clone());
         // Header and body share one centred column (Command's reader is full width).
         div()
             .size_full()
@@ -792,7 +817,19 @@ impl Render for Reader {
                             .flex_col()
                             .child(self.strip(&detail, cx))
                             .children(open.map(|m| self.meta(&m, cx)))
-                            .child(self.body_area(cx)),
+                            .child(self.body_area(cx))
+                            // Reply / forward: the body above shrinks (the
+                            // webview follows its bounds).
+                            .when_some(compose, |d, compose| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .h(relative(0.5))
+                                        .min_h(px(260.))
+                                        .pt_3()
+                                        .child(compose),
+                                )
+                            }),
                     ),
             )
             .into_any_element()

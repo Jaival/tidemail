@@ -138,6 +138,9 @@ fn msg(i: i64, thread: i64, labels: &[&str], age_min: i64, base: i64) -> FakeMsg
         labels: label_set(labels),
         date: base - age_min * 60_000,
         from: format!("\"Sender {i}\" <s{i}@example.com>"),
+        to: "me@example.com".into(),
+        cc: String::new(),
+        reply_to: String::new(),
         subject: format!("Subject {i}"),
         html: Some(format!(
             "<p>hello pineapple{i}</p><script>evil()</script><img src=\"cid:logo\">"
@@ -965,6 +968,7 @@ fn mail(to: &str) -> tidemail_db::types::OutgoingMail {
         bcc: String::new(),
         subject: "Lunch".into(),
         body: "Noon at the usual place?\n".into(),
+        reply: None,
     }
 }
 
@@ -1075,4 +1079,133 @@ async fn mail_queued_before_quit_goes_out_on_next_launch() {
     h.engine.inner.outbox_wake.notify_one();
     until(|| g.st().sent.len() == 1).await;
     until(|| count(&h.ro, "SELECT count(*) FROM outbox") == 0).await;
+}
+
+// ---- reply, reply all, forward (slice 2) ----
+
+/// Backfilled mailbox plus thread `tr`: Ann writes to me and Bob, Cc Carl,
+/// with a Reply-To list address.
+async fn with_reply_thread() -> (H, i64) {
+    let g = FakeGmail::new();
+    big_mailbox(&g);
+    let base = tidemail_db::now_ms();
+    let mut m = msg(900, 0, &["INBOX"], 1, base);
+    m.thread_id = "tr".into();
+    m.from = "Ann Lee <ann@example.org>".into();
+    m.to = "me@example.com, \"Lee, Bob\" <bob@example.org>".into();
+    m.cc = "carl@example.org, Me <ME@example.com>".into();
+    m.subject = "Lunch".into();
+    m.text = Some("Noon?\nOr one?".into());
+    g.add(m);
+    let h = setup(cfg(), true, g);
+    until(|| backfill_done(&h.ro)).await;
+    let t = thread_id(&h.ro, "tr");
+    (h, t)
+}
+
+fn sent_in(c: &Connection, thread: i64) -> i64 {
+    count(
+        c,
+        &format!(
+            "SELECT count(*) FROM message_labels ml JOIN labels l ON l.id = ml.label_id \
+             JOIN messages m ON m.id = ml.message_id WHERE l.gmail_id = 'SENT' AND m.thread_id = {thread}"
+        ),
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn reply_source_has_headers_and_fills_reply_all() {
+    use tidemail_db::types::ReplyKind;
+    let (h, t) = with_reply_thread().await;
+    // As if stored before migration 0009: the reply fetches the original.
+    h.ro.execute("DELETE FROM message_headers", []).unwrap();
+    let src = h.engine.reply_source(t).await.unwrap();
+    assert_eq!(src.headers.message_id, "<m900@fake>");
+    assert_eq!(src.body, "Noon?\nOr one?");
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM message_headers"), 1);
+
+    let all = crate::reply_mail(&src, ReplyKind::ReplyAll, "Tue, 24 Nov 2026 at 09:05");
+    assert_eq!(all.to, "Ann Lee <ann@example.org>, \"Lee, Bob\" <bob@example.org>");
+    assert_eq!(all.cc, "carl@example.org");
+    assert_eq!(all.subject, "Re: Lunch");
+    assert_eq!(all.body, "");
+    let r = all.reply.as_ref().unwrap();
+    assert_eq!((r.thread_id, r.in_reply_to.as_str()), (t, "<m900@fake>"));
+    assert_eq!(r.references, "<m900@fake>");
+    assert_eq!(
+        r.quote,
+        "On Tue, 24 Nov 2026 at 09:05, Ann Lee <ann@example.org> wrote:\n> Noon?\n> Or one?\n"
+    );
+    let one = crate::reply_mail(&src, ReplyKind::Reply, "x");
+    assert_eq!((one.to.as_str(), one.cc.as_str()), ("Ann Lee <ann@example.org>", ""));
+    let fwd = crate::reply_mail(&src, ReplyKind::Forward, "x");
+    assert_eq!((fwd.to.as_str(), fwd.subject.as_str()), ("", "Fwd: Lunch"));
+    assert!(fwd.body.contains("---------- Forwarded message ---------\nFrom: Ann Lee <ann@example.org>\n"));
+    assert!(fwd.body.contains("Cc: carl@example.org, Me <ME@example.com>\n\nNoon?\nOr one?\n"));
+    assert!(fwd.reply.unwrap().quote.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn reply_goes_into_the_thread_with_threading_headers() {
+    use tidemail_db::types::ReplyKind;
+    let (h, t) = with_reply_thread().await;
+    let src = h.engine.reply_source(t).await.unwrap();
+    let mut mail = crate::reply_mail(&src, ReplyKind::Reply, "Tue");
+    mail.body = "Noon works.".into();
+    let ticket = h.engine.queue_send(mail).unwrap();
+    // The copy sits in the original thread; SENT is on it alone.
+    assert_eq!(ticket.thread_id, t);
+    assert_eq!(count(&h.ro, &format!("SELECT count(*) FROM messages WHERE thread_id = {t}")), 2);
+    assert_eq!(sent_in(&h.ro, t), 1);
+    secs(11).await;
+    assert_eq!(h.gmail.st().sent_threads, vec![Some("tr".to_string())]);
+    let raw = String::from_utf8(h.gmail.st().sent[0].clone()).unwrap();
+    assert!(raw.contains("Subject: Re: Lunch\r\nIn-Reply-To: <m900@fake>\r\nReferences: <m900@fake>\r\n"));
+    assert!(raw.contains("To: \"Ann Lee\" <ann@example.org>\r\n"));
+    let (_, b64) = raw.split_once("\r\n\r\n").unwrap();
+    use base64::Engine as _;
+    let body = base64::engine::general_purpose::STANDARD
+        .decode(b64.replace("\r\n", ""))
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(body).unwrap(),
+        "Noon works.\r\n\r\nOn Tue, Ann Lee <ann@example.org> wrote:\r\n> Noon?\r\n> Or one?\r\n"
+    );
+    // Confirmed in place; the next sync keeps one copy, thread id unchanged.
+    until(|| count(&h.ro, "SELECT count(*) FROM outbox") == 0).await;
+    secs(30).await;
+    assert_eq!(thread_id(&h.ro, "tr"), t);
+    assert_eq!(count(&h.ro, &format!("SELECT count(*) FROM messages WHERE thread_id = {t}")), 2);
+    assert_eq!(sent_in(&h.ro, t), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn undo_reply_keeps_the_original_thread() {
+    use tidemail_db::types::ReplyKind;
+    let (h, t) = with_reply_thread().await;
+    let src = h.engine.reply_source(t).await.unwrap();
+    let mail = crate::reply_mail(&src, ReplyKind::ReplyAll, "Tue");
+    let ticket = h.engine.queue_send(mail.clone()).unwrap();
+    assert_eq!(h.engine.cancel_send(ticket.outbox_id).unwrap(), Some(mail));
+    assert_eq!(count(&h.ro, &format!("SELECT count(*) FROM messages WHERE thread_id = {t}")), 1);
+    assert_eq!(sent_in(&h.ro, t), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn reply_gmail_puts_in_a_new_thread_moves_out() {
+    use tidemail_db::types::ReplyKind;
+    let (h, t) = with_reply_thread().await;
+    let src = h.engine.reply_source(t).await.unwrap();
+    let mut mail = crate::reply_mail(&src, ReplyKind::Reply, "Tue");
+    mail.subject = "Different".into();
+    h.gmail.st().send_new_thread = true;
+    h.engine.queue_send(mail).unwrap();
+    until(|| count(&h.ro, "SELECT count(*) FROM outbox") == 0).await;
+    // The original keeps its Gmail id and message; the copy has its own thread.
+    assert_eq!(thread_id(&h.ro, "tr"), t);
+    assert_eq!(count(&h.ro, &format!("SELECT count(*) FROM messages WHERE thread_id = {t}")), 1);
+    let new = thread_id(&h.ro, "st1");
+    assert_ne!(new, t);
+    assert!(in_label(&h.ro, new, "SENT"));
+    assert!(!in_label(&h.ro, t, "SENT"));
 }

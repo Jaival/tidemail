@@ -155,8 +155,63 @@ pub struct OutgoingMail {
     pub cc: String,
     pub bcc: String,
     pub subject: String,
-    /// Plain text (slice 1).
+    /// Plain text: what you wrote (the quote of a reply is in `reply`).
     pub body: String,
+    /// Set for reply, reply all and forward.
+    #[serde(default)]
+    pub reply: Option<ReplyRef>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReplyKind {
+    #[default]
+    Reply,
+    ReplyAll,
+    Forward,
+}
+
+/// Links a reply or forward to the message it answers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplyRef {
+    pub kind: ReplyKind,
+    /// Local thread of the original: the sent copy goes into it, and its
+    /// Gmail thread id goes to `messages.send`.
+    pub thread_id: i64,
+    /// Threading headers (empty when the original's Message-ID is unknown).
+    pub in_reply_to: String,
+    pub references: String,
+    /// Quoted original, sent under the body. Compose shows it collapsed
+    /// behind "…"; expanding moves it into the body (then this is empty).
+    pub quote: String,
+}
+
+/// Raw headers of a stored message that `messages` does not keep
+/// (`message_headers`, migration 0009). Empty strings when absent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MessageHeaders {
+    pub to: String,
+    pub cc: String,
+    pub reply_to: String,
+    pub message_id: String,
+    pub references: String,
+    pub in_reply_to: String,
+}
+
+/// The message a reply or forward starts from: the last message of a thread.
+#[derive(Debug, Clone, Default)]
+pub struct ReplySource {
+    pub account_id: i64,
+    /// The account's own address (left out of reply all).
+    pub account_email: String,
+    pub thread_id: i64,
+    pub from_name: String,
+    pub from_email: String,
+    pub date_ms: i64,
+    pub subject: String,
+    /// Plain text of the body ('' when it could not be fetched).
+    pub body: String,
+    pub headers: MessageHeaders,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

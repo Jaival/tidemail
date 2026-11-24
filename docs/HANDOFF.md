@@ -391,9 +391,34 @@ First run: Tide's first launch 609 ms (first launch after the build; the other t
 - Ctrl+Enter / Tab are not palette entries (they act on the focused field).
 - Sign-out warning "N drafts and M unsent messages" not done (outbox rows are deleted with the account by cascade).
 
+## Phase 3 slice 2 status (2026-11-24, branch `phase3`, not pushed)
+
+Reply, reply all, forward, threading headers. Plain text only.
+
+- **Keys**: `r` reply, `a` reply all, `f` forward on the current thread (also in Ctrl+K: `actions::SHORTCUTS`, `palette::shortcut_action`). They answer the thread's last message (our unsent copies only when nothing else is there).
+- **Placement**: reply / reply all / forward open inline at the bottom of the reader (`Reader::set_compose`; the form shows only under its own thread). The thread is selected and the reader opened (`AppState::show_thread`). While it is open the message strip shrinks to 12 %, the body keeps ≥ 120 px and the HTML webview stays visible (it follows the smaller bounds). A new message (`c`) still takes the reader pane. `AppState::compose_thread` tells which.
+- **One form at a time**: opening another compose replaces the open one only while it is untouched (`Compose::untouched`); otherwise the open one gets focus and a toast says "Send or discard the message you are writing first". Esc closes an untouched reply at once.
+- **Fields** (`tidemail_sync::reply_mail`, builders in `tidemail_gmail::compose`): subject `Re:` / `Fwd:` never doubled (`Fw:` counts; `Re: Fwd: x` is kept, like Gmail), editable. Reply goes to `Reply-To` when present, else `From`. Reply all = From (or Reply-To) + To into To, Cc into Cc, minus the account's own address, each address once. Replying to our own message goes to its recipients. Names with `,` `;` are quoted so the field parses back (`field_text`).
+- **Quote**: "On Tue, 24 Nov 2026 at 09:05, Name <email> wrote:" (local time, `format::quote_date`) plus `> ` lines, kept in `ReplyRef::quote` and sent under your text. In the editor it is collapsed behind a "…" pill; clicking moves it into the body (caret goes to the start). HTML `gmail_quote` comes with slice 5.
+- **Forward**: "---------- Forwarded message ---------" block with From / Date / Subject / To / Cc and the original text, in the body (not collapsed). **Attachments of the original are not forwarded yet (slice 7).**
+- **Threading**: `In-Reply-To` = original Message-ID, `References` = original References (or its In-Reply-To) + Message-ID, folded one id per line. The sent copy goes into the original's local thread (same account only), SENT on the new message only (was: whole thread via `apply_op`). `send_queued` passes the thread's Gmail id to `messages.send`. `confirm` now also handles Gmail putting a reply in a new thread (e.g. changed subject): the copy moves to that thread, the original keeps its id.
+- **Headers we did not store**: migration 0009 `message_headers` (To and Cc apart, Reply-To, Message-ID, References, In-Reply-To; raw values). Metadata fetches now ask for 9 headers (+ Reply-To, Message-ID, References, In-Reply-To): **no quota cost** (`messages.get` is 5 units either way). Written on every metadata ingest (also for known messages, so history updates fill old rows) and full ingest, and for our own sent copy. A reply to a message without a row or body fetches it once (`format=full`, 5 units) before compose opens; offline it falls back to `to_text` (To and Cc joined) and no threading ids. `OutgoingMail.reply` is `#[serde(default)]`, so slice 1 outbox rows still load.
+- Tests: 6 builder tests (subjects, reply / reply-all sets, references, quote / forward text, threading headers in RFC 822), 4 engine tests (reply source fetch + reply-all fields, reply into the thread with headers and `threadId`, undo keeps the original thread, Gmail's new thread moves the copy out).
+- Checked by screenshot (bench.db, `.example` accounts; nothing reached Gmail): Tide dark reply all on a receipt (own address dropped) and on a 15-message thread, quote expanded, Ctrl+Enter puts the copy into the thread (16 messages, "Sending…" toast); Command light forward and reply. bench.db messages have no `message_headers` rows and no token, so these used the offline fallback (Cc empty, no threading ids).
+- **Not checked against real Gmail** (threading, Reply-To, Cc). Reply to a real thread from the real account and check it lands in the same Gmail thread.
+- Bench not re-run (compose open path unchanged; inline placement adds no work before first paint).
+
+### Open decisions (slice 2)
+
+- After sending a reply the reader keeps the previously expanded message; Gmail shows yours. Decide whether to expand the new copy.
+- Expanding the quote moves the caret to the start of the body (`replace_all`); keep, or restore the caret.
+- The reply's copy snippet includes the quote (Gmail does the same).
+- Own addresses for reply all = the account's main address only; send-as aliases (later) must join the list.
+- The fallback without headers (old rows, offline) cannot split To / Cc and sends without `In-Reply-To` / `References`; Gmail still threads by `threadId` when the subject matches.
+
 ## Next
 
-1. Phase 3 slice 2: reply, reply all, forward, threading headers (`In-Reply-To`, `References`, `threadId` — `messages_send` already takes `thread_id`; `confirm` already moves the copy into an existing thread). Phase 2 leftovers ("Not done yet") stay open.
+1. Phase 3 slice 3: local drafts and autosave (`drafts` table, Esc = save + close, failure goes back to Drafts, "Draft" block at the end of a thread for a draft reply; drafts replace the "one form at a time" toast). Phase 2 leftovers ("Not done yet") stay open.
 2. Open from 1G-U3b:
    - `plainTextMono` defaults to on (the plan listed the interface font for plain-text mail). On, because plain-text mail is where keys and logs arrive and masking only works in the code font. Flip the default if plain-text letters read worse in mono.
    - Raw headers (the plan's other code-font use) do not exist yet; use the code font when they do.

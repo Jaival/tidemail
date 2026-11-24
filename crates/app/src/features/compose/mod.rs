@@ -1,10 +1,13 @@
-//! Compose a new message (Phase 3 slice 1, ADR 0004): To, Cc / Bcc behind a
-//! toggle, Subject, and a plain-text body in `gpui-component`'s `Editor` set
-//! up for prose (slice 0). The shell places it in the reader pane (full width
-//! in Command) and sends what `ComposeEvent::Send` carries.
+//! Compose a message (ADR 0004): To, Cc / Bcc behind a toggle, Subject, and
+//! a plain-text body in `gpui-component`'s `Editor` set up for prose (slice
+//! 0). A new message takes the reader pane (full width in Command); a reply,
+//! reply all or forward (slice 2) sits inline at the bottom of the reader.
+//! The shell places it and sends what `ComposeEvent::Send` carries.
 //!
-//! Esc closes an empty message at once; with text, a second Esc within
-//! `DISCARD_CONFIRM` discards it (local drafts are slice 3).
+//! A reply's quote of the original is collapsed behind "…"; clicking it
+//! moves the quote into the body. Esc closes an untouched message at once;
+//! otherwise a second Esc within `DISCARD_CONFIRM` discards it (local drafts
+//! are slice 3).
 
 use std::{
     cell::Cell,
@@ -17,7 +20,7 @@ use gpui_kit::component::{
     ActiveTheme,
 };
 use gpui_kit::{prelude::FluentBuilder, *};
-use tidemail_db::types::OutgoingMail;
+use tidemail_db::types::{OutgoingMail, ReplyKind, ReplyRef};
 use tidemail_gmail::compose::parse_addresses;
 
 use crate::{
@@ -36,7 +39,7 @@ const DISCARD_CONFIRM: Duration = Duration::from_secs(3);
 const COLUMN_MAX: f32 = 760.0;
 
 pub enum ComposeEvent {
-    Send(OutgoingMail),
+    Send(Box<OutgoingMail>),
     Close,
 }
 
@@ -52,6 +55,10 @@ pub struct Compose {
     subject: Entity<InputState>,
     body: Entity<EditorState>,
     show_cc: bool,
+    /// Set for reply / reply all / forward; its `quote` is the collapsed one.
+    reply: Option<ReplyRef>,
+    /// The fields as opened: Esc closes at once while nothing changed.
+    initial: OutgoingMail,
     error: Option<SharedString>,
     /// When the first Esc asked to confirm the discard.
     confirm_discard: Option<Instant>,
@@ -82,6 +89,7 @@ impl Compose {
         let subject = field("Subject", &mail.subject, window, cx);
         // Slice 0 setup: a code editor made into a prose editor.
         let body_text = mail.body.clone();
+        let initial = mail.clone();
         let body = cx.new(|cx| {
             EditorState::new(window, cx)
                 .soft_wrap(true)
@@ -103,6 +111,8 @@ impl Compose {
             focus: cx.focus_handle(),
             account_id: mail.account_id,
             show_cc: !mail.cc.is_empty() || !mail.bcc.is_empty(),
+            reply: mail.reply,
+            initial,
             to,
             cc,
             bcc,
@@ -128,6 +138,30 @@ impl Compose {
         self.to.update(cx, |i, cx| i.focus(window, cx));
     }
 
+    /// Thread of the reply / forward (shown inline under it), else `None`.
+    pub fn thread(&self) -> Option<i64> {
+        self.reply.as_ref().map(|r| r.thread_id)
+    }
+
+    /// Nothing typed or changed since it opened: replacing it loses nothing.
+    pub fn untouched(&self, cx: &App) -> bool {
+        self.mail(cx) == self.initial
+    }
+
+    /// "…": move the collapsed quote into the body, under your text.
+    fn expand_quote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(quote) = self.reply.as_mut().map(|r| std::mem::take(&mut r.quote)) else {
+            return;
+        };
+        let text = self.body.read(cx).value().to_string();
+        let joined = format!("{}\n\n{quote}", text.trim_end());
+        self.body.update(cx, |b, cx| {
+            b.replace_all(joined, window, cx);
+            b.focus(window, cx);
+        });
+        cx.notify();
+    }
+
     fn mail(&self, cx: &App) -> OutgoingMail {
         let v = |i: &Entity<InputState>| i.read(cx).value().trim().to_string();
         OutgoingMail {
@@ -137,6 +171,7 @@ impl Compose {
             bcc: v(&self.bcc),
             subject: v(&self.subject),
             body: self.body.read(cx).value().to_string(),
+            reply: self.reply.clone(),
         }
     }
 
@@ -152,7 +187,7 @@ impl Compose {
         if count == 0 {
             return self.fail("Add at least one recipient".into(), cx);
         }
-        cx.emit(ComposeEvent::Send(mail));
+        cx.emit(ComposeEvent::Send(Box::new(mail)));
     }
 
     fn fail(&mut self, error: String, cx: &mut Context<Self>) {
@@ -163,11 +198,12 @@ impl Compose {
     /// Esc: close when empty; with text, ask once, then discard.
     fn escape(&mut self, cx: &mut Context<Self>) {
         let m = self.mail(cx);
-        let empty = m.to.is_empty()
-            && m.cc.is_empty()
-            && m.bcc.is_empty()
-            && m.subject.is_empty()
-            && m.body.trim().is_empty();
+        let empty = m == self.initial
+            || (m.to.is_empty()
+                && m.cc.is_empty()
+                && m.bcc.is_empty()
+                && m.subject.is_empty()
+                && m.body.trim().is_empty());
         let confirmed = self
             .confirm_discard
             .is_some_and(|t| t.elapsed() < DISCARD_CONFIRM);
@@ -245,6 +281,16 @@ impl Render for Compose {
             .confirm_discard
             .is_some_and(|t| t.elapsed() < DISCARD_CONFIRM);
         let painted = self.painted.clone();
+        let (title, inline) = match self.reply.as_ref().map(|r| r.kind) {
+            None => ("New message", false),
+            Some(ReplyKind::Reply) => ("Reply", true),
+            Some(ReplyKind::ReplyAll) => ("Reply all", true),
+            Some(ReplyKind::Forward) => ("Forward", true),
+        };
+        let quote = self
+            .reply
+            .as_ref()
+            .is_some_and(|r| !r.quote.is_empty());
         div()
             .id("compose")
             .key_context(CONTEXT)
@@ -264,20 +310,26 @@ impl Render for Compose {
             .child(
                 div()
                     .size_full()
-                    .max_w(px(COLUMN_MAX + 32.))
-                    .px_4()
-                    .pb_4()
                     .flex()
                     .flex_col()
+                    // Inline the reader's column gives the width and padding.
+                    .when(!inline, |d| d.max_w(px(COLUMN_MAX + 32.)).px_4().pb_4())
+                    .when(inline, |d| {
+                        d.px_3()
+                            .pb_3()
+                            .rounded(cx.theme().radius)
+                            .border_1()
+                            .border_color(c.border)
+                    })
                     .child(
                         div()
-                            .h(px(48.))
+                            .h(px(if inline { 36. } else { 48. }))
                             .flex_none()
                             .flex()
                             .items_center()
-                            .text_size(px(ui::TEXT_LG + 2.))
+                            .text_size(px(if inline { ui::TEXT_LG } else { ui::TEXT_LG + 2. }))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("New message"),
+                            .child(title),
                     )
                     .child(self.row(
                         "From",
@@ -340,6 +392,30 @@ impl Render for Compose {
                                     .h_full(),
                             ),
                     )
+                    // The quoted original, collapsed (Gmail's "…").
+                    .when(quote, |d| {
+                        d.child(
+                            div()
+                                .id("compose-quote")
+                                .flex_none()
+                                .mt_2()
+                                .self_start()
+                                .px_2()
+                                .h(px(18.))
+                                .flex()
+                                .items_center()
+                                .rounded(px(4.))
+                                .bg(c.hover)
+                                .cursor_pointer()
+                                .text_size(px(ui::TEXT_SM))
+                                .text_color(c.muted_fg)
+                                .hover(|d| d.text_color(c.fg))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.expand_quote(window, cx)
+                                }))
+                                .child("…"),
+                        )
+                    })
                     .child(
                         div()
                             .flex_none()

@@ -28,6 +28,14 @@ pub fn long_date(ms: i64) -> String {
         .map_or_else(String::new, |d| d.format("%-d %b %Y").to_string())
 }
 
+/// Date in a reply's quote line: "Tue, 24 Nov 2026 at 09:05" (local time).
+pub fn quote_date(ms: i64) -> String {
+    Local
+        .timestamp_millis_opt(ms)
+        .single()
+        .map_or_else(String::new, |d| d.format("%a, %-d %b %Y at %H:%M").to_string())
+}
+
 pub fn age(ms: i64) -> String {
     let s = (ms.max(0) as f64 / 1000.0).round() as i64;
     match s {

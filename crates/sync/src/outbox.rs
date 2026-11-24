@@ -8,9 +8,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tidemail_db::rusqlite::{params, Connection, OptionalExtension};
-use tidemail_db::types::{BodyState, FailedSend, OutgoingMail, SendTicket};
+use tidemail_db::types::{BodyState, FailedSend, MessageHeaders, OutgoingMail, SendTicket};
 use tidemail_db::write::{self, NewMessage};
-use tidemail_gmail::compose::{parse_addresses, Mailbox, PlainMessage};
+use tidemail_gmail::compose::{field_text, parse_addresses, Mailbox, PlainMessage};
 use tidemail_search::fts::{self, FtsRow};
 
 use crate::api::{ApiError, MessageRef};
@@ -81,24 +81,31 @@ fn confirm(conn: &Connection, id: i64, account_id: i64, sent: &MessageRef) -> Re
         .prepare_cached("SELECT id FROM threads WHERE account_id = ?1 AND gmail_id = ?2")?
         .query_row(params![account_id, sent.thread_id], |r| r.get(0))
         .optional()?;
-    match existing {
-        Some(t) if t != local_thread => {
-            conn.execute(
-                "UPDATE messages SET thread_id = ?2 WHERE id = ?1",
-                params![message, t],
-            )?;
-            write::recompute_thread(conn, t)?;
-            write::recompute_thread(conn, local_thread)?;
-            Ok(vec![local_thread, t])
-        }
-        _ => {
+    let local_gmail: String = conn
+        .prepare_cached("SELECT gmail_id FROM threads WHERE id = ?1")?
+        .query_row([local_thread], |r| r.get(0))?;
+    let target = match existing {
+        Some(t) if t == local_thread => return Ok(vec![local_thread]),
+        Some(t) => t,
+        // Our own thread: it takes Gmail's id.
+        None if local_gmail.starts_with(LOCAL_PREFIX) => {
             conn.execute(
                 "UPDATE threads SET gmail_id = ?2 WHERE id = ?1",
                 params![local_thread, sent.thread_id],
             )?;
-            Ok(vec![local_thread])
+            return Ok(vec![local_thread]);
         }
-    }
+        // A reply Gmail put in a new thread (e.g. the subject was changed):
+        // the original thread keeps its id, the copy moves out.
+        None => write::ensure_thread(conn, account_id, &sent.thread_id)?,
+    };
+    conn.execute(
+        "UPDATE messages SET thread_id = ?2 WHERE id = ?1",
+        params![message, target],
+    )?;
+    write::recompute_thread(conn, target)?;
+    write::recompute_thread(conn, local_thread)?;
+    Ok(vec![local_thread, target])
 }
 
 /// `pending, queued_offline, failed` for `SyncStatus`.
@@ -150,14 +157,22 @@ impl Inner {
             name: name.unwrap_or_default(),
             email,
         };
+        let reply = mail.reply.clone().unwrap_or_default();
+        // What is sent: your text, then the quote of a reply.
+        let body = match reply.quote.as_str() {
+            "" => mail.body.clone(),
+            quote => format!("{}\n\n{quote}", mail.body.trim_end()),
+        };
         let raw = PlainMessage {
             from: &from,
             to: &to,
             cc: &cc,
             bcc: &bcc,
             subject: &mail.subject,
-            body: &mail.body,
+            body: &body,
             date_ms: now,
+            in_reply_to: &reply.in_reply_to,
+            references: &reply.references,
         }
         .to_rfc822();
         tx.prepare_cached(
@@ -167,14 +182,26 @@ impl Inner {
         .execute(params![mail.account_id, serde_json::to_string(&mail)?, raw, due, now])?;
         let id = tx.last_insert_rowid();
         let local = format!("{LOCAL_PREFIX}{id}");
-        let thread_id = write::ensure_thread(&tx, mail.account_id, &local)?;
+        // A reply goes into its original's thread (same account only: a
+        // Gmail thread id means nothing to another account).
+        let original: Option<i64> = match &mail.reply {
+            Some(r) => tx
+                .prepare_cached("SELECT id FROM threads WHERE id = ?1 AND account_id = ?2")?
+                .query_row(params![r.thread_id, mail.account_id], |r| r.get(0))
+                .optional()?,
+            None => None,
+        };
+        let thread_id = match original {
+            Some(t) => t,
+            None => write::ensure_thread(&tx, mail.account_id, &local)?,
+        };
         let to_text = to
             .iter()
             .chain(&cc)
             .map(Mailbox::to_string)
             .collect::<Vec<_>>()
             .join(", ");
-        let snippet = snippet(&mail.body);
+        let snippet = snippet(&body);
         let message_id = write::insert_message(
             &tx,
             &NewMessage {
@@ -193,7 +220,18 @@ impl Inner {
                 body_state: BodyState::Stored,
             },
         )?;
-        write::upsert_body(&tx, message_id, None, &mail.body, tidemail_render::SANITIZER_VERSION)?;
+        write::upsert_body(&tx, message_id, None, &body, tidemail_render::SANITIZER_VERSION)?;
+        write::upsert_headers(
+            &tx,
+            message_id,
+            &MessageHeaders {
+                to: field_text(&to),
+                cc: field_text(&cc),
+                in_reply_to: reply.in_reply_to.clone(),
+                references: reply.references.clone(),
+                ..MessageHeaders::default()
+            },
+        )?;
         fts::insert(
             &tx,
             message_id,
@@ -202,19 +240,16 @@ impl Inner {
                 from_email: &from.email.to_ascii_lowercase(),
                 to_text: &to_text,
                 subject: &mail.subject,
-                body_text: &mail.body,
+                body_text: &body,
             },
         )?;
-        store::apply_op(
-            &tx,
-            mail.account_id,
-            thread_id,
-            &store::Op {
-                add: vec!["SENT".into()],
-                remove: vec![],
-                remote: store::Remote::Modify,
-            },
+        // SENT on this message only (the thread may hold received mail).
+        let sent = store::label_row(&tx, mail.account_id, "SENT")?;
+        tx.execute(
+            "INSERT OR IGNORE INTO message_labels (message_id, label_id) VALUES (?1, ?2)",
+            params![message_id, sent],
         )?;
+        write::recompute_thread(&tx, thread_id)?;
         tx.execute(
             "UPDATE outbox SET message_id = ?2 WHERE id = ?1",
             params![id, message_id],
@@ -293,21 +328,30 @@ impl Inner {
     }
 
     async fn send_queued(&self, db: &Mutex<Connection>, id: i64) -> Result<()> {
-        let (account_id, raw, attempts, api) = {
+        let (account_id, raw, attempts, gmail_thread, api) = {
             let conn = db.lock().expect("lock");
             let (account_id, raw, attempts): (i64, Vec<u8>, u32) = conn
                 .prepare_cached("SELECT account_id, raw, attempts FROM outbox WHERE id = ?1")?
                 .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            // A reply sits in its original's thread: send with that Gmail id.
+            let gmail_thread: Option<String> = conn
+                .prepare_cached(
+                    "SELECT t.gmail_id FROM outbox o JOIN messages m ON m.id = o.message_id \
+                     JOIN threads t ON t.id = m.thread_id WHERE o.id = ?1",
+                )?
+                .query_row([id], |r| r.get(0))
+                .optional()?
+                .filter(|g: &String| !g.starts_with(LOCAL_PREFIX));
             // Marks it in flight: `cancel_send` refuses from here on.
             conn.execute(
                 "UPDATE outbox SET attempts = ?2 WHERE id = ?1",
                 params![id, attempts + 1],
             )?;
             let api = self.api_for(&conn, account_id);
-            (account_id, raw, attempts, api)
+            (account_id, raw, attempts, gmail_thread, api)
         };
         let result = match api {
-            Ok(api) => api.messages_send(&raw, None).await,
+            Ok(api) => api.messages_send(&raw, gmail_thread.as_deref()).await,
             Err(e) => Err(e),
         };
         let now = self.clock.now_ms();

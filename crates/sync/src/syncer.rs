@@ -615,7 +615,7 @@ async fn store_bodies(
     Ok(threads.into_iter().collect())
 }
 
-async fn inline_blobs(api: &dyn GmailApi, m: &RemoteMessage) -> HashMap<String, Vec<u8>> {
+pub(crate) async fn inline_blobs(api: &dyn GmailApi, m: &RemoteMessage) -> HashMap<String, Vec<u8>> {
     let mut out = HashMap::new();
     let Some(body) = &m.body else { return out };
     for a in body

@@ -11,9 +11,11 @@
 
 mod actions;
 pub mod api;
+pub use reply::reply_mail;
 #[cfg(test)]
 mod fake;
 mod outbox;
+mod reply;
 mod store;
 mod syncer;
 #[cfg(test)]
@@ -27,7 +29,7 @@ use std::time::Duration;
 use tidemail_db::rusqlite::{params, Connection, OptionalExtension};
 use tidemail_db::types::{
     Account, AccountSync, AccountSyncState, ActionRequest, ActionTicket, Backfill, FailedAction,
-    OutgoingMail, SendTicket, SyncStatus,
+    OutgoingMail, ReplySource, SendTicket, SyncStatus,
 };
 use tokio::runtime::{Handle, Runtime};
 use tokio::sync::{mpsc, Notify};
@@ -320,6 +322,18 @@ impl Engine {
             .handle
             .clone()
             .spawn(async move { inner.remove_account(account_id) })
+            .await
+            .map_err(|e| Error::NotFound(e.to_string()))?
+    }
+
+    /// The last message of a thread with what a reply or forward needs;
+    /// fetches it from Gmail when its headers or body are not stored.
+    pub async fn reply_source(&self, thread_id: i64) -> Result<ReplySource> {
+        let inner = self.inner.clone();
+        inner
+            .handle
+            .clone()
+            .spawn(async move { inner.reply_source(thread_id).await })
             .await
             .map_err(|e| Error::NotFound(e.to_string()))?
     }

@@ -73,6 +73,10 @@ fn to_remote(m: gm::Message, format: Format) -> Result<RemoteMessage, gm::Error>
         to: header("To"),
         cc: header("Cc"),
         subject: header("Subject"),
+        reply_to: header("Reply-To"),
+        message_id: header("Message-ID"),
+        references: header("References"),
+        in_reply_to: header("In-Reply-To"),
         has_attachment: body
             .as_ref()
             .is_some_and(|b| b.attachments.iter().any(|a| !a.is_inline)),

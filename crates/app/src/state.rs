@@ -10,8 +10,8 @@ use gpui_kit::{App, AppContext, Context, EventEmitter, SharedString, Task, Windo
 use tidemail_db::{
     read,
     types::{
-        Account, ActionKind, ActionRequest, Label, OutgoingMail, SyncStatus, ThreadRow,
-        UnreadCount, View,
+        Account, ActionKind, ActionRequest, Label, OutgoingMail, ReplyKind, SyncStatus,
+        ThreadRow, UnreadCount, View,
     },
 };
 use tidemail_sync::Engine;
@@ -97,7 +97,8 @@ pub enum StateEvent {
     SendQueued {
         outbox_id: i64,
     },
-    /// Open compose with this message (undo send, edit a failed send).
+    /// Open compose with this message (reply / forward, undo send, edit a
+    /// failed send).
     ReopenCompose(OutgoingMail),
 }
 
@@ -115,8 +116,10 @@ pub struct AppState {
     pub reading: bool,
     /// A search query is active: its results replace the thread list.
     pub searching: bool,
-    /// Compose is open in the reader's place.
+    /// Compose is open: in the reader's place, or inline under a thread.
     pub composing: bool,
+    /// Thread whose reply / forward is open inline at the bottom of the reader.
+    pub compose_thread: Option<i64>,
     pub status: SyncStatus,
     pub settings: Settings,
     settings_path: PathBuf,
@@ -152,6 +155,7 @@ impl AppState {
             reading: false,
             searching: false,
             composing: false,
+            compose_thread: None,
             status,
             settings,
             settings_path,
@@ -272,11 +276,47 @@ impl AppState {
         .detach();
     }
 
-    pub fn set_composing(&mut self, on: bool, cx: &mut Context<Self>) {
-        if self.composing != on {
+    /// Compose opened (`Some`; with a thread when it is inline under it) or
+    /// closed (`None`).
+    pub fn set_composing(&mut self, open: Option<Option<i64>>, cx: &mut Context<Self>) {
+        let (on, thread) = (open.is_some(), open.flatten());
+        if self.composing != on || self.compose_thread != thread {
             self.composing = on;
+            self.compose_thread = thread;
             cx.emit(StateEvent::ComposeChanged);
         }
+    }
+
+    /// Select a thread by id and show the reader (inline reply).
+    pub fn show_thread(&mut self, thread_id: i64, cx: &mut Context<Self>) {
+        if self.selected != Some(thread_id) {
+            self.selected = Some(thread_id);
+            cx.emit(StateEvent::SelectionChanged);
+        }
+        if !self.reading {
+            self.reading = true;
+            cx.emit(StateEvent::ReadingChanged);
+        }
+    }
+
+    /// Reply, reply all or forward the last message of a thread: compose
+    /// opens filled in (`ReopenCompose`) once the original is loaded.
+    pub fn reply(&mut self, thread_id: i64, kind: ReplyKind, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        let task = cx.background_spawn(async move { engine.reply_source(thread_id).await });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |_, cx| match result {
+                Ok(src) => {
+                    let date = format::quote_date(src.date_ms);
+                    cx.emit(StateEvent::ReopenCompose(tidemail_sync::reply_mail(&src, kind, &date)))
+                }
+                Err(e) => cx.emit(StateEvent::ActionFailed {
+                    text: format!("Cannot reply. {}", format::user_error(&e)).into(),
+                }),
+            });
+        })
+        .detach();
     }
 
     /// Account a new message is sent from: the one of the current view, else

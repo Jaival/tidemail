@@ -8,7 +8,7 @@ mod tabs;
 
 use gpui_kit::component::{ActiveTheme, TitleBar};
 use gpui_kit::{prelude::FluentBuilder, *};
-use tidemail_db::types::{ActionKind, OutgoingMail, ThreadPage};
+use tidemail_db::types::{ActionKind, OutgoingMail, ReplyKind, ThreadPage};
 
 use crate::{
     actions::*,
@@ -46,7 +46,8 @@ pub struct Shell {
     accounts: Option<Entity<AccountsPanel>>,
     toast: Option<Toast>,
     toast_timer: Option<Task<()>>,
-    /// New message form, in the reader's place while open.
+    /// Compose form: a new message in the reader's place, a reply / forward
+    /// inline at the bottom of the reader.
     compose: Option<(Entity<Compose>, Subscription)>,
     _subscriptions: Vec<Subscription>,
 }
@@ -205,11 +206,28 @@ impl Shell {
         self.compose.as_ref().map(|(c, _)| c)
     }
 
-    /// Open compose with `mail` (empty for `c`); focus it if it is open.
+    /// Open compose with `mail` (empty for `c`; filled for reply / forward
+    /// and undo). An open form that is still untouched is replaced; one with
+    /// changes stays and gets focus (one message at a time until drafts).
     pub fn open_compose(&mut self, mail: OutgoingMail, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((compose, _)) = &self.compose {
-            compose.update(cx, |c, cx| c.focus(window, cx));
-            return;
+        if let Some(compose) = self.compose.as_ref().map(|(c, _)| c.clone()) {
+            if compose.read(cx).untouched(cx) {
+                self.close_compose(window, cx);
+            } else {
+                if let Some(t) = compose.read(cx).thread() {
+                    self.state.update(cx, |s, cx| s.show_thread(t, cx));
+                }
+                compose.update(cx, |c, cx| c.focus(window, cx));
+                self.show_toast(
+                    Toast {
+                        text: "Send or discard the message you are writing first".into(),
+                        undo: None,
+                        error: false,
+                    },
+                    cx,
+                );
+                return;
+            }
         }
         let account = match mail.account_id {
             0 => self.state.read(cx).compose_account(),
@@ -227,24 +245,46 @@ impl Shell {
             return;
         };
         let mail = OutgoingMail { account_id, ..mail };
+        let inline = mail.reply.as_ref().map(|r| r.thread_id);
         let state = self.state.clone();
         let compose = cx.new(|cx| Compose::new(state, mail, window, cx));
         let sub = cx.subscribe_in(&compose, window, |this, _, event, window, cx| {
             if let ComposeEvent::Send(mail) = event {
-                let mail = mail.clone();
+                let mail = (**mail).clone();
                 this.state.update(cx, |s, cx| s.send(mail, cx));
             }
             this.close_compose(window, cx);
         });
+        self.reader
+            .update(cx, |r, cx| r.set_compose(inline.map(|t| (compose.clone(), t)), cx));
         self.compose = Some((compose, sub));
-        self.state.update(cx, |s, cx| s.set_composing(true, cx));
+        self.state.update(cx, |s, cx| {
+            if let Some(t) = inline {
+                s.show_thread(t, cx);
+            }
+            s.set_composing(Some(inline), cx)
+        });
     }
 
     pub fn close_compose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.compose.take().is_some() {
-            self.state.update(cx, |s, cx| s.set_composing(false, cx));
+            self.reader.update(cx, |r, cx| r.set_compose(None, cx));
+            self.state.update(cx, |s, cx| s.set_composing(None, cx));
             self.focus.focus(window, cx);
         }
+    }
+
+    /// `r` / `a` / `f` on the current thread.
+    fn reply(&mut self, kind: ReplyKind, cx: &mut Context<Self>) {
+        if let Some(row) = self.current_row(cx) {
+            self.state.update(cx, |s, cx| s.reply(row.id, kind, cx));
+        }
+    }
+
+    /// A new message (not a reply) is open in the reader's place.
+    fn compose_in_pane(&self, cx: &App) -> Option<Entity<Compose>> {
+        let (compose, _) = self.compose.as_ref()?;
+        compose.read(cx).thread().is_none().then(|| compose.clone())
     }
 
     /// Esc: close the top overlay (Appearance puts back its settings).
@@ -416,6 +456,11 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &ComposeNew, window, cx| {
                 this.open_compose(OutgoingMail::default(), window, cx)
             }))
+            .on_action(cx.listener(|this, _: &Reply, _, cx| this.reply(ReplyKind::Reply, cx)))
+            .on_action(
+                cx.listener(|this, _: &ReplyAll, _, cx| this.reply(ReplyKind::ReplyAll, cx)),
+            )
+            .on_action(cx.listener(|this, _: &Forward, _, cx| this.reply(ReplyKind::Forward, cx)))
             .on_action(cx.listener(|this, _: &GoInbox, _, cx| {
                 this.state.update(cx, |s, cx| s.navigate(Nav::inbox(), cx))
             }))
@@ -526,7 +571,7 @@ impl Shell {
         let row = div().flex_1().min_h_0().flex();
         if spec.reader == ReaderPlacement::Replace {
             // Command: one pane; the reader replaces the list while reading.
-            let compose = self.compose.as_ref().map(|(c, _)| c.clone());
+            let compose = self.compose_in_pane(cx);
             return row.child(div().size_full().map(|d| match (compose, s.reading, searching) {
                 (Some(compose), ..) => d.child(compose),
                 (None, true, _) => d.child(self.reader.clone()),
@@ -585,8 +630,8 @@ impl Shell {
                 .min_w_0()
                 .h_full()
                 .bg(c.bg)
-                .map(|d| match &self.compose {
-                    Some((compose, _)) => d.child(compose.clone()),
+                .map(|d| match self.compose_in_pane(cx) {
+                    Some(compose) => d.child(compose),
                     None => d.child(self.reader.clone()),
                 }),
         )

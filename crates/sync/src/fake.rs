@@ -15,6 +15,9 @@ pub struct FakeMsg {
     pub labels: BTreeSet<String>,
     pub date: i64,
     pub from: String,
+    pub to: String,
+    pub cc: String,
+    pub reply_to: String,
     pub subject: String,
     pub html: Option<String>,
     pub text: Option<String>,
@@ -43,6 +46,10 @@ pub struct FakeState {
     pub attachment_fetches: usize,
     /// Raw messages accepted by `messages_send`.
     pub sent: Vec<Vec<u8>>,
+    /// `thread_id` argument of each `messages_send`.
+    pub sent_threads: Vec<Option<String>>,
+    /// Gmail starts a new thread for the next send (e.g. changed subject).
+    pub send_new_thread: bool,
     pub fail_send: Option<ApiError>,
 }
 
@@ -68,6 +75,8 @@ impl FakeGmail {
             max_batch: 0,
             attachment_fetches: 0,
             sent: vec![],
+            sent_threads: vec![],
+            send_new_thread: false,
             fail_send: None,
         })))
     }
@@ -149,9 +158,13 @@ fn remote(m: &FakeMsg, format: Format) -> RemoteMessage {
             .collect(),
         internal_date_ms: m.date,
         from: m.from.clone(),
-        to: "me@example.com".into(),
-        cc: String::new(),
+        to: m.to.clone(),
+        cc: m.cc.clone(),
         subject: m.subject.clone(),
+        reply_to: m.reply_to.clone(),
+        message_id: format!("<{}@fake>", m.id),
+        references: String::new(),
+        in_reply_to: String::new(),
         has_attachment: false,
         body: (format == Format::Full).then(|| RemoteBody {
             html: m.html.clone(),
@@ -328,11 +341,16 @@ impl GmailApi for FakeGmail {
                 return Err(e);
             }
             s.sent.push(raw.to_vec());
-            s.sent.len()
+            s.sent_threads.push(thread_id.map(str::to_owned));
+            (s.sent.len(), std::mem::take(&mut s.send_new_thread))
         };
+        let (n, new_thread) = n;
         let r = MessageRef {
             id: format!("sent{n}"),
-            thread_id: thread_id.map_or_else(|| format!("st{n}"), str::to_owned),
+            thread_id: match thread_id {
+                Some(t) if !new_thread => t.to_owned(),
+                _ => format!("st{n}"),
+            },
         };
         self.add(FakeMsg {
             id: r.id.clone(),
@@ -340,6 +358,9 @@ impl GmailApi for FakeGmail {
             labels: label_set(&["SENT"]),
             date: tidemail_db::now_ms(),
             from: "me@example.com".into(),
+            to: String::new(),
+            cc: String::new(),
+            reply_to: String::new(),
             subject: "sent".into(),
             html: None,
             text: Some("sent".into()),

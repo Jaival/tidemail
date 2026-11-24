@@ -10,11 +10,23 @@ use crate::{
 };
 
 pub(crate) const GOOGLE_API_BASE: &str = "https://gmail.googleapis.com";
-pub(crate) const METADATA_HEADERS: [&str; 5] = ["From", "To", "Cc", "Subject", "Date"];
+/// Headers asked for in `format=metadata`. More headers cost no quota
+/// (`messages.get` is 5 units either way). Reply / threading use the last four.
+pub(crate) const METADATA_HEADERS: [&str; 9] = [
+    "From",
+    "To",
+    "Cc",
+    "Subject",
+    "Date",
+    "Reply-To",
+    "Message-ID",
+    "References",
+    "In-Reply-To",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessageFormat {
-    /// Labels, snippet and the headers From/To/Cc/Subject/Date.
+    /// Labels, snippet and the headers in `METADATA_HEADERS`.
     Metadata,
     /// Full MIME tree with bodies.
     Full,

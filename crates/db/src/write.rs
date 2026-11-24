@@ -3,7 +3,7 @@
 
 use rusqlite::{params, Connection, OptionalExtension, Result};
 
-use crate::types::BodyState;
+use crate::types::{BodyState, MessageHeaders};
 
 pub struct NewAccount<'a> {
     pub email: &'a str,
@@ -137,6 +137,23 @@ pub fn upsert_body(
     .execute(params![message_id, html_sanitized, text, sanitizer_version])?;
     conn.prepare_cached("UPDATE messages SET body_state = 1 WHERE id = ?1")?
         .execute([message_id])?;
+    Ok(())
+}
+
+/// Store the reply / threading headers of a message (replaces old values).
+pub fn upsert_headers(conn: &Connection, message_id: i64, h: &MessageHeaders) -> Result<()> {
+    conn.prepare_cached(
+        "INSERT OR REPLACE INTO message_headers          (message_id, to_raw, cc_raw, reply_to, rfc_id, refs, in_reply_to)          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )?
+    .execute(params![
+        message_id,
+        h.to,
+        h.cc,
+        h.reply_to,
+        h.message_id,
+        h.references,
+        h.in_reply_to
+    ])?;
     Ok(())
 }
 
