@@ -618,7 +618,8 @@ impl Shell {
     fn list_header(&self, cx: &App) -> impl IntoElement {
         let s = self.state.read(cx);
         let c = colors(cx);
-        let unread = s.unread(&s.nav.view);
+        // Drafts lists the drafts table: the DRAFT label count does not apply.
+        let unread = if DraftList::active(s) { 0 } else { s.unread(&s.nav.view) };
         div()
             .h(px(44.))
             .flex_none()

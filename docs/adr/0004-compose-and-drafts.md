@@ -112,9 +112,9 @@ mode with diagnostics squiggles, code actions, completion provider,
    squiggles right on wrapped lines, IME / emoji input and Ctrl+arrow word moves
    work (checked by screenshot). Fail = fall back to `Textarea` without spell
    check, or patch the vendored `gpui-component`; decide before slice 1.
-1. New message, plain text, send queue, undo send.
-2. Reply, reply all, forward, threading headers.
-3. Local drafts and autosave.
+1. New message, plain text, send queue, undo send. Done 2026-11-24.
+2. Reply, reply all, forward, threading headers. Done 2026-11-24.
+3. Local drafts and autosave. Done 2026-11-25 (HANDOFF "slice 3 status").
 4. Gmail drafts two-way sync.
 5. Markdown to HTML and signatures.
 6. Spell check.

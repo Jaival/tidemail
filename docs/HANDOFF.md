@@ -387,7 +387,7 @@ First run: Tide's first launch 609 ms (first launch after the build; the other t
 - Possible duplicate send: a transport error after Gmail received the request (timeout) counts as offline and is retried; a 5xx is retried with backoff. Quit while a send is in flight resends on next launch. Rare; fix needs an idempotency check (e.g. search Sent for our Message-ID before retry). Decide if it matters.
 - Auth errors show as "Queued (offline)" (spec names only offline). The account status already says "Sign-in needed".
 - Gmail not set up (`config.toml` missing) fails the send after 3 attempts instead of waiting.
-- Esc discards (with confirm) because local drafts are slice 3; slice 3 changes Esc to save + close. Failure "goes back to Drafts" is also slice 3; for now the status line has Edit.
+- ~~Esc discards (with confirm)~~: done in slice 3 (Esc = save + close; failure goes back to Drafts).
 - Ctrl+Enter / Tab are not palette entries (they act on the focused field).
 - Sign-out warning "N drafts and M unsent messages" not done (outbox rows are deleted with the account by cascade).
 
@@ -416,9 +416,34 @@ Reply, reply all, forward, threading headers. Plain text only.
 - Own addresses for reply all = the account's main address only; send-as aliases (later) must join the list.
 - The fallback without headers (old rows, offline) cannot split To / Cc and sends without `In-Reply-To` / `References`; Gmail still threads by `threadId` when the subject matches.
 
+## Phase 3 slice 3 status (2026-11-25, branch `phase3`, not pushed)
+
+Local drafts and autosave. Commits `f43a05d` + header fix.
+
+- **Table** (migration 0010 `drafts`): one row per compose session. `key` is made by compose when it opens (`tidemail_db::new_draft_key`), so every write is an upsert by key and needs no id round trip. `updated_at` is the revision (compose's clock, `max(now, last + 1)`): an older write never overwrites a newer one, so autosave, Esc, send and discard can finish in any order. Columns for slice 4 (`gmail_draft_id`, `gmail_message_id`, `sync_state`) are there, unused.
+- **`OutgoingMail`** gets `draft_key` and `draft_rev` (`serde(default)`, old outbox rows load).
+- **Compose**: saves 500 ms after the last change (`InputEvent::Change` of every field, account cycle) and on Esc. Esc = save + close with a "Draft saved" toast (the "Press Esc again" confirm is gone). A form with nothing of yours (`blank`: no text; for a new message also no recipient / subject) is not kept, and its row is deleted if one exists. An untouched reply / forward makes no row.
+- **One form at a time is gone**: opening another message saves the open one and replaces it; reopening the same draft (same key) just focuses it.
+- **Discard**: Ctrl+Shift+D (compose, or the selected row in Drafts; also in Ctrl+K). The row is saved as is and hidden (`discarded_at`); toast "Draft discarded · Undo" (5 s). Undo restores it, and reopens compose when it was discarded from compose. Rows past the window are deleted on the next draft write (`purge_discarded`).
+- **Send**: `queue_send` upserts the draft with `outbox_id` (hidden). Gmail confirms: the draft row is deleted. Undo send: the outbox row goes, the FK sets `outbox_id` NULL, the draft shows again and compose reopens with the same key. **Failed send goes back to Drafts** (shown with "Not sent" in the reader block); opening it takes it out of the outbox (`outbox::delete_local`) first. The status line Edit / Retry still work.
+- **Drafts view** (`features/drafts`): lists the `drafts` table (`read::list_drafts`, per account or unified, max 500), rows "To: …" with a red "Draft" marker, j/k select, Enter / click open in compose (a reply opens inline under its thread). The list header shows no unread count there. **Gmail drafts (DRAFT label threads) are not listed until slice 4 imports them.**
+- **Thread marker**: `ThreadRow::has_draft` (an `EXISTS` on `drafts(thread_id)` in `read::THREAD_COLS`, also used by search). List rows show "Draft"; the reader shows a "Draft" block (snippet, time) at the end of the thread while no compose is open there; click opens it.
+- **Events**: draft writes send `DataChanged` with label key `DRAFT`, plus the thread id only when the draft appears or goes (so typing does not reload the reader).
+- Tests: 6 engine tests (newest revision wins, reply draft marks its thread, discard / undo / purge, sent draft hidden then deleted, undo send keeps the draft, failed send goes back to Drafts). Two slice 1 / 2 tests compare mail without key / revision.
+- Checked by screenshot (release, bench.db): Tide dark new message, Esc → "Draft saved", Drafts view, reopen; reply "Sounds good" → Esc → list "Draft" marker + reader "Draft" block; Ctrl+Shift+D in Drafts → "Draft discarded · Undo" → Ctrl+Z restores; process killed and relaunched in Command light → both drafts listed, reply reopens inline with its "…" quote. Fixed after the first pass: the Drafts header showed the DRAFT label's unread count.
+- Not checked by screenshot: a failed send in Drafts (no failing account in bench.db; engine test covers it). Bench not re-run (compose open adds 5 subscriptions and a key; no new work before first paint).
+- Checks: `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` pass.
+
+### Open decisions (slice 3)
+
+- Quit from the tray while typing loses at most the last 500 ms (no save on quit). Hide to tray keeps the form open.
+- A reply draft whose thread is deleted keeps `reply_json` (thread id) but `drafts.thread_id` goes NULL: it opens inline under a missing thread. Rare; not handled.
+- Discard from the Drafts list reads the row first (`open_draft`), which also takes a failed send out of the outbox. Fine for now; slice 4 may want a plain read.
+- Sign-out warning "N drafts and M unsent messages" still not done (drafts go with the account by cascade).
+
 ## Next
 
-1. Phase 3 slice 3: local drafts and autosave (`drafts` table, Esc = save + close, failure goes back to Drafts, "Draft" block at the end of a thread for a draft reply; drafts replace the "one form at a time" toast). Phase 2 leftovers ("Not done yet") stay open.
+1. Phase 3 slice 4: Gmail drafts two-way sync (`drafts.create` / `update` after 3 s idle, import Gmail drafts into `drafts`, `drafts.send`, `drafts.delete` after the discard window). Phase 2 leftovers ("Not done yet") stay open.
 2. Open from 1G-U3b:
    - `plainTextMono` defaults to on (the plan listed the interface font for plain-text mail). On, because plain-text mail is where keys and logs arrive and masking only works in the code font. Flip the default if plain-text letters read worse in mono.
    - Raw headers (the plan's other code-font use) do not exist yet; use the code font when they do.
