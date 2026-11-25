@@ -16,6 +16,7 @@ use crate::{
         accounts::AccountsPanel,
         appearance::Appearance,
         compose::{Compose, ComposeEvent},
+        drafts::DraftList,
         list::ThreadList,
         palette::{
             self,
@@ -35,6 +36,8 @@ use crate::{
 pub struct Shell {
     pub state: Entity<AppState>,
     pub list: Entity<ThreadList>,
+    /// The Drafts view's list (replaces `list` while the view is Drafts).
+    pub drafts: Entity<DraftList>,
     pub reader: Entity<Reader>,
     pub search: Entity<Search>,
     focus: FocusHandle,
@@ -60,6 +63,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Self {
         let list = cx.new(|cx| ThreadList::new(state.clone(), first, cx));
+        let drafts = cx.new(|cx| DraftList::new(state.clone(), cx));
         let reader = cx.new(|cx| Reader::new(state.clone(), window, cx));
         let search = cx.new(|cx| Search::new(state.clone(), window, cx));
         let sub = cx.subscribe_in(&state, window, |this, _, event, window, cx| match event {
@@ -87,6 +91,17 @@ impl Shell {
                 cx,
             ),
             StateEvent::ReopenCompose(mail) => this.open_compose(mail.clone(), window, cx),
+            StateEvent::DraftDiscarded { key, reopen } => this.show_toast(
+                Toast {
+                    text: "Draft discarded".into(),
+                    undo: Some(Undo::Draft {
+                        key: key.clone(),
+                        reopen: *reopen,
+                    }),
+                    error: false,
+                },
+                cx,
+            ),
             StateEvent::ActionFailed { text } => this.show_toast(
                 Toast {
                     text: text.clone(),
@@ -124,6 +139,7 @@ impl Shell {
         Self {
             state,
             list,
+            drafts,
             reader,
             search,
             focus,
@@ -196,6 +212,7 @@ impl Shell {
             self.state.update(cx, |s, cx| match undo {
                 Undo::Actions(ids) => s.undo(ids, cx),
                 Undo::Send(id) => s.take_back_send(id, cx),
+                Undo::Draft { key, reopen } => s.restore_draft(key, reopen, cx),
             });
             cx.notify();
         }
@@ -206,28 +223,19 @@ impl Shell {
         self.compose.as_ref().map(|(c, _)| c)
     }
 
-    /// Open compose with `mail` (empty for `c`; filled for reply / forward
-    /// and undo). An open form that is still untouched is replaced; one with
-    /// changes stays and gets focus (one message at a time until drafts).
+    /// Open compose with `mail` (empty for `c`; filled for reply / forward,
+    /// undo and drafts). An open form is saved as a draft and replaced; the
+    /// same draft again just gets focus.
     pub fn open_compose(&mut self, mail: OutgoingMail, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(compose) = self.compose.as_ref().map(|(c, _)| c.clone()) {
-            if compose.read(cx).untouched(cx) {
-                self.close_compose(window, cx);
-            } else {
+            if !mail.draft_key.is_empty() && compose.read(cx).draft_key() == mail.draft_key {
                 if let Some(t) = compose.read(cx).thread() {
                     self.state.update(cx, |s, cx| s.show_thread(t, cx));
                 }
                 compose.update(cx, |c, cx| c.focus(window, cx));
-                self.show_toast(
-                    Toast {
-                        text: "Send or discard the message you are writing first".into(),
-                        undo: None,
-                        error: false,
-                    },
-                    cx,
-                );
                 return;
             }
+            self.save_and_close_compose(window, cx);
         }
         let account = match mail.account_id {
             0 => self.state.read(cx).compose_account(),
@@ -248,12 +256,13 @@ impl Shell {
         let inline = mail.reply.as_ref().map(|r| r.thread_id);
         let state = self.state.clone();
         let compose = cx.new(|cx| Compose::new(state, mail, window, cx));
-        let sub = cx.subscribe_in(&compose, window, |this, _, event, window, cx| {
-            if let ComposeEvent::Send(mail) = event {
+        let sub = cx.subscribe_in(&compose, window, |this, _, event, window, cx| match event {
+            ComposeEvent::Send(mail) => {
                 let mail = (**mail).clone();
                 this.state.update(cx, |s, cx| s.send(mail, cx));
+                this.close_compose(window, cx);
             }
-            this.close_compose(window, cx);
+            ComposeEvent::Close => this.save_and_close_compose(window, cx),
         });
         self.reader
             .update(cx, |r, cx| r.set_compose(inline.map(|t| (compose.clone(), t)), cx));
@@ -264,6 +273,58 @@ impl Shell {
             }
             s.set_composing(Some(inline), cx)
         });
+    }
+
+    /// Esc, or another message opens: keep the form as a draft and close it.
+    fn save_and_close_compose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(compose) = self.compose().cloned() else {
+            return;
+        };
+        let kept = compose.update(cx, |c, cx| c.save(cx));
+        self.close_compose(window, cx);
+        if kept {
+            self.show_toast(
+                Toast {
+                    text: "Draft saved".into(),
+                    undo: None,
+                    error: false,
+                },
+                cx,
+            );
+        }
+    }
+
+    /// Ctrl+Shift+D: discard the open form, else the selected draft of the
+    /// Drafts view; both with undo.
+    fn discard_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(compose) = self.compose().cloned() {
+            let mail = compose.update(cx, |c, cx| c.for_discard(cx));
+            self.close_compose(window, cx);
+            if let Some(mail) = mail {
+                self.state.update(cx, |s, cx| s.discard_draft(mail, true, cx));
+            }
+            return;
+        }
+        if !self.in_drafts(cx) {
+            return;
+        }
+        let Some(id) = self.drafts.read(cx).current() else {
+            return;
+        };
+        // Read the row, then discard it with a newer revision.
+        let engine = self.state.read(cx).engine.clone();
+        let state = self.state.clone();
+        let task = cx.background_spawn(async move { engine.open_draft(id) });
+        cx.spawn(async move |_, cx| {
+            if let Ok(Some(mail)) = task.await {
+                let mail = OutgoingMail {
+                    draft_rev: mail.draft_rev + 1,
+                    ..mail
+                };
+                state.update(cx, |s, cx| s.discard_draft(mail, false, cx));
+            }
+        })
+        .detach();
     }
 
     pub fn close_compose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -314,6 +375,19 @@ impl Shell {
     ) {
         if let Some(row) = self.current_row(cx) {
             self.push_overlay(overlay(row.id, row.account_id), cx);
+        }
+    }
+
+    /// The Drafts view is the current view.
+    fn in_drafts(&self, cx: &App) -> bool {
+        DraftList::active(self.state.read(cx))
+    }
+
+    /// The thread list, or the Drafts list in the Drafts view.
+    fn list_view(&self, cx: &App) -> AnyView {
+        match self.in_drafts(cx) {
+            true => self.drafts.clone().into(),
+            false => self.list.clone().into(),
         }
     }
 
@@ -380,22 +454,28 @@ impl Render for Shell {
             .font_family(theme.font_family.clone())
             .text_size(theme.font_size)
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| {
-                match this.results(cx) {
-                    Some(r) => r.update(cx, |r, cx| r.select_next(cx)),
-                    None => this.list.update(cx, |l, cx| l.select_next(cx)),
+                match (this.results(cx), this.in_drafts(cx)) {
+                    (Some(r), _) => r.update(cx, |r, cx| r.select_next(cx)),
+                    (None, true) => this.drafts.update(cx, |l, cx| l.select_next(cx)),
+                    (None, false) => this.list.update(cx, |l, cx| l.select_next(cx)),
                 }
             }))
             .on_action(cx.listener(|this, _: &SelectPrev, _, cx| {
-                match this.results(cx) {
-                    Some(r) => r.update(cx, |r, cx| r.select_prev(cx)),
-                    None => this.list.update(cx, |l, cx| l.select_prev(cx)),
+                match (this.results(cx), this.in_drafts(cx)) {
+                    (Some(r), _) => r.update(cx, |r, cx| r.select_prev(cx)),
+                    (None, true) => this.drafts.update(cx, |l, cx| l.select_prev(cx)),
+                    (None, false) => this.list.update(cx, |l, cx| l.select_prev(cx)),
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenThread, _, cx| {
-                match this.results(cx) {
-                    Some(r) => r.update(cx, |r, cx| r.open_current(cx)),
-                    None => this.list.update(cx, |l, cx| l.open_current(cx)),
+                match (this.results(cx), this.in_drafts(cx)) {
+                    (Some(r), _) => r.update(cx, |r, cx| r.open_current(cx)),
+                    (None, true) => this.drafts.update(cx, |l, cx| l.open_current(cx)),
+                    (None, false) => this.list.update(cx, |l, cx| l.open_current(cx)),
                 }
+            }))
+            .on_action(cx.listener(|this, _: &DiscardDraft, window, cx| {
+                this.discard_draft(window, cx)
             }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 // Command: results take the reader's place, so leave the reader.
@@ -576,7 +656,7 @@ impl Shell {
                 (Some(compose), ..) => d.child(compose),
                 (None, true, _) => d.child(self.reader.clone()),
                 (None, false, true) => d.child(self.search.read(cx).results.clone()),
-                (None, false, false) => d.child(self.list.clone()),
+                (None, false, false) => d.child(self.list_view(cx)),
             }));
         }
         let paper = spec.nav == NavStyle::Rail;
@@ -601,7 +681,7 @@ impl Shell {
                 .when(!searching, |d| d.child(self.list_header(cx)))
                 .child(div().flex_1().min_h_0().child(match searching {
                     true => self.search.read(cx).results.clone().into_any_element(),
-                    false => self.list.clone().into_any_element(),
+                    false => self.list_view(cx).into_any_element(),
                 }))
                 .when_some(self.toast_content(cx), |d, t| {
                     d.child(
@@ -645,7 +725,8 @@ impl Shell {
             &[
                 (&["Ctrl", "Enter"], "Send"),
                 (&["Tab"], "Next field"),
-                (&["Esc"], "Discard"),
+                (&["Esc"], "Save draft"),
+                (&["Ctrl", "Shift", "D"], "Discard"),
             ]
         } else if s.reading {
             &[

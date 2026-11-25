@@ -28,6 +28,7 @@ actions!(
         SendMail,
         FocusNextField,
         FocusPrevField,
+        DiscardDraft,
     ]
 );
 
@@ -64,6 +65,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("r", "Reply"),
     ("a", "Reply all"),
     ("f", "Forward"),
+    ("Ctrl+Shift+D", "Discard draft"),
     ("Esc", "Close reader"),
     ("Ctrl+Z", "Undo"),
 ];
@@ -106,5 +108,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-enter", SendMail, Some(COMPOSE_INPUT)),
         KeyBinding::new("tab", FocusNextField, Some(COMPOSE_INPUT)),
         KeyBinding::new("shift-tab", FocusPrevField, Some(COMPOSE_INPUT)),
+        // The shell handles it: the open compose, else the selected draft.
+        KeyBinding::new("ctrl-shift-d", DiscardDraft, Some("TidemailCompose")),
+        KeyBinding::new("ctrl-shift-d", DiscardDraft, c),
     ]);
 }

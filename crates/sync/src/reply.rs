@@ -81,6 +81,7 @@ pub fn reply_mail(src: &ReplySource, kind: ReplyKind, date: &str) -> OutgoingMai
             references: references(&h.references, &h.in_reply_to, &h.message_id),
             quote,
         }),
+        ..OutgoingMail::default()
     }
 }
 

@@ -14,6 +14,7 @@ pub mod api;
 pub use reply::reply_mail;
 #[cfg(test)]
 mod fake;
+mod drafts;
 mod outbox;
 mod reply;
 mod store;
@@ -269,6 +270,32 @@ impl Engine {
 
     pub fn retry_send(&self, outbox_id: i64) -> Result<()> {
         self.inner.retry_send(outbox_id)
+    }
+
+    /// Save compose's fields as the draft `mail.draft_key` (an older
+    /// revision than the stored one is ignored).
+    pub fn save_draft(&self, mail: &OutgoingMail) -> Result<()> {
+        self.inner.save_draft(mail)
+    }
+
+    /// Delete a draft at once (compose closed empty).
+    pub fn delete_draft(&self, key: &str) -> Result<()> {
+        self.inner.delete_draft(key)
+    }
+
+    /// Save and hide a draft; it is deleted after the undo window.
+    pub fn discard_draft(&self, mail: &OutgoingMail) -> Result<()> {
+        self.inner.discard_draft(mail)
+    }
+
+    /// Undo a discard; returns the draft, or `None` when it is gone.
+    pub fn restore_draft(&self, key: &str) -> Result<Option<OutgoingMail>> {
+        self.inner.restore_draft(key)
+    }
+
+    /// The draft's fields for compose (a failed send leaves the outbox).
+    pub fn open_draft(&self, draft_id: i64) -> Result<Option<OutgoingMail>> {
+        self.inner.open_draft(draft_id)
     }
 
     pub fn dismiss_failed(&self, action_id: i64) -> Result<()> {

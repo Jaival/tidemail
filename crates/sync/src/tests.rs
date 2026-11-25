@@ -969,6 +969,7 @@ fn mail(to: &str) -> tidemail_db::types::OutgoingMail {
         subject: "Lunch".into(),
         body: "Noon at the usual place?\n".into(),
         reply: None,
+        ..Default::default()
     }
 }
 
@@ -1018,7 +1019,7 @@ async fn undo_send_inside_window_sends_nothing_and_returns_the_mail() {
     let ticket = h.engine.queue_send(mail("ann@example.com")).unwrap();
     secs(3).await;
     let back = h.engine.cancel_send(ticket.outbox_id).unwrap();
-    assert_eq!(back, Some(mail("ann@example.com")));
+    assert_eq!(unkeyed(back), Some(mail("ann@example.com")));
     assert_eq!(count(&h.ro, "SELECT count(*) FROM outbox"), 0);
     assert_eq!(
         count(&h.ro, &format!("SELECT count(*) FROM threads WHERE id = {}", ticket.thread_id)),
@@ -1186,7 +1187,7 @@ async fn undo_reply_keeps_the_original_thread() {
     let src = h.engine.reply_source(t).await.unwrap();
     let mail = crate::reply_mail(&src, ReplyKind::ReplyAll, "Tue");
     let ticket = h.engine.queue_send(mail.clone()).unwrap();
-    assert_eq!(h.engine.cancel_send(ticket.outbox_id).unwrap(), Some(mail));
+    assert_eq!(unkeyed(h.engine.cancel_send(ticket.outbox_id).unwrap()), Some(mail));
     assert_eq!(count(&h.ro, &format!("SELECT count(*) FROM messages WHERE thread_id = {t}")), 1);
     assert_eq!(sent_in(&h.ro, t), 0);
 }
@@ -1208,4 +1209,126 @@ async fn reply_gmail_puts_in_a_new_thread_moves_out() {
     assert_ne!(new, t);
     assert!(in_label(&h.ro, new, "SENT"));
     assert!(!in_label(&h.ro, t, "SENT"));
+}
+
+// ---- local drafts (slice 3) ----
+
+/// The mail without its draft key and revision (queue_send fills them).
+fn unkeyed(m: Option<tidemail_db::types::OutgoingMail>) -> Option<tidemail_db::types::OutgoingMail> {
+    m.map(|m| tidemail_db::types::OutgoingMail {
+        draft_key: String::new(),
+        draft_rev: 0,
+        ..m
+    })
+}
+
+fn draft(key: &str, rev: i64, body: &str) -> tidemail_db::types::OutgoingMail {
+    tidemail_db::types::OutgoingMail {
+        body: body.into(),
+        draft_key: key.into(),
+        draft_rev: rev,
+        ..mail("ann@example.com")
+    }
+}
+
+fn drafts(c: &Connection) -> Vec<tidemail_db::types::DraftRow> {
+    tidemail_db::read::list_drafts(c, None).unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn draft_keeps_the_newest_revision() {
+    let h = backfilled().await;
+    h.engine.save_draft(&draft("k", 2, "second")).unwrap();
+    // A slower, older save lands last: ignored.
+    h.engine.save_draft(&draft("k", 1, "first")).unwrap();
+    let d = drafts(&h.ro);
+    assert_eq!(d.len(), 1);
+    assert_eq!((d[0].snippet.as_str(), d[0].to.as_str()), ("second", "ann@example.com"));
+    let opened = h.engine.open_draft(d[0].id).unwrap().unwrap();
+    assert_eq!((opened.body.as_str(), opened.draft_key.as_str(), opened.draft_rev), ("second", "k", 2));
+    h.engine.delete_draft("k").unwrap();
+    assert!(drafts(&h.ro).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn reply_draft_marks_its_thread() {
+    use tidemail_db::types::{ReplyKind, View};
+    let (h, t) = with_reply_thread().await;
+    let src = h.engine.reply_source(t).await.unwrap();
+    let mail = tidemail_db::types::OutgoingMail {
+        body: "Noon works".into(),
+        draft_key: "r".into(),
+        draft_rev: 1,
+        ..crate::reply_mail(&src, ReplyKind::Reply, "Tue")
+    };
+    h.engine.save_draft(&mail).unwrap();
+    let detail = tidemail_db::read::get_thread(&h.ro, t).unwrap().unwrap();
+    assert_eq!(detail.drafts.len(), 1);
+    assert!(detail.thread.has_draft);
+    let inbox = View { label_key: "INBOX".into(), account_id: None };
+    let page = tidemail_db::read::list_threads(&h.ro, &inbox, None, 100).unwrap();
+    assert!(page.items.iter().find(|r| r.id == t).unwrap().has_draft);
+    assert_eq!(page.items.iter().filter(|r| r.has_draft).count(), 1);
+    // Reopened with its reply link (quote, threading ids).
+    let back = h.engine.open_draft(detail.drafts[0].id).unwrap().unwrap();
+    assert_eq!(back.reply, mail.reply);
+}
+
+#[tokio::test(start_paused = true)]
+async fn discard_hides_undo_restores_then_it_is_deleted() {
+    let h = backfilled().await;
+    h.engine.save_draft(&draft("k", 1, "hello")).unwrap();
+    h.engine.discard_draft(&draft("k", 2, "hello there")).unwrap();
+    assert!(drafts(&h.ro).is_empty());
+    let back = h.engine.restore_draft("k").unwrap().unwrap();
+    assert_eq!(back.body, "hello there");
+    assert_eq!(drafts(&h.ro).len(), 1);
+    h.engine.discard_draft(&draft("k", 3, "hello there")).unwrap();
+    secs(6).await;
+    assert_eq!(h.engine.restore_draft("k").unwrap(), None);
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM drafts"), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn sent_draft_is_hidden_then_deleted_when_gmail_confirms() {
+    let h = backfilled().await;
+    h.engine.save_draft(&draft("k", 1, "hi")).unwrap();
+    h.engine.queue_send(draft("k", 2, "hi")).unwrap();
+    assert!(drafts(&h.ro).is_empty());
+    // A save still in flight from before the send does not bring it back.
+    h.engine.save_draft(&draft("k", 1, "hi")).unwrap();
+    assert!(drafts(&h.ro).is_empty());
+    until(|| h.gmail.st().sent.len() == 1).await;
+    until(|| count(&h.ro, "SELECT count(*) FROM drafts") == 0).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn undo_send_keeps_the_draft() {
+    let h = backfilled().await;
+    let ticket = h.engine.queue_send(draft("k", 2, "hi")).unwrap();
+    let back = h.engine.cancel_send(ticket.outbox_id).unwrap().unwrap();
+    assert_eq!(back.draft_key, "k");
+    assert_eq!(drafts(&h.ro).len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_send_goes_back_to_drafts() {
+    let h = backfilled().await;
+    h.gmail.st().fail_send = Some(ApiError::Other("400 invalid".into()));
+    let ticket = h.engine.queue_send(mail("ann@example.com")).unwrap();
+    assert!(drafts(&h.ro).is_empty());
+    until_long(|| !h.engine.status().failed_sends.is_empty()).await;
+    let d = drafts(&h.ro);
+    assert_eq!(d.len(), 1);
+    assert!(d[0].failed);
+    // Opening it takes it out of the outbox (and its local sent copy).
+    let opened = h.engine.open_draft(d[0].id).unwrap().unwrap();
+    assert_eq!(unkeyed(Some(opened)), Some(mail("ann@example.com")));
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM outbox"), 0);
+    assert_eq!(
+        count(&h.ro, &format!("SELECT count(*) FROM threads WHERE id = {}", ticket.thread_id)),
+        0
+    );
+    let d = drafts(&h.ro);
+    assert_eq!((d.len(), d[0].failed), (1, false));
 }

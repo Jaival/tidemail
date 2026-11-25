@@ -100,6 +100,9 @@ pub enum StateEvent {
     /// Open compose with this message (reply / forward, undo send, edit a
     /// failed send).
     ReopenCompose(OutgoingMail),
+    /// A draft was discarded; `key` restores it (undo toast). `reopen`: it
+    /// was open in compose, so undo opens it again.
+    DraftDiscarded { key: String, reopen: bool },
 }
 
 pub struct AppState {
@@ -368,6 +371,92 @@ impl AppState {
                 }),
                 Err(e) => cx.emit(StateEvent::ActionFailed {
                     text: format!("Undo failed. {}", format::user_error(&e)).into(),
+                }),
+            });
+        })
+        .detach();
+    }
+
+    /// Run a draft write on the background executor; errors become a toast.
+    fn draft_write(
+        &self,
+        what: &'static str,
+        cx: &mut Context<Self>,
+        write: impl FnOnce(&Engine) -> tidemail_sync::Result<()> + Send + 'static,
+    ) {
+        let engine = self.engine.clone();
+        let task = cx.background_spawn(async move { write(&engine) });
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = task.await {
+                let _ = this.update(cx, |_, cx| {
+                    cx.emit(StateEvent::ActionFailed {
+                        text: format!("{what} failed. {}", format::user_error(&e)).into(),
+                    })
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Save compose's fields as its draft (`mail.draft_key`, `draft_rev`).
+    pub fn save_draft(&mut self, mail: OutgoingMail, cx: &mut Context<Self>) {
+        self.draft_write("Saving the draft", cx, move |e| e.save_draft(&mail));
+    }
+
+    /// Delete a draft at once (compose emptied and closed).
+    pub fn delete_draft(&mut self, key: String, cx: &mut Context<Self>) {
+        self.draft_write("Deleting the draft", cx, move |e| e.delete_draft(&key));
+    }
+
+    /// Discard a draft with an undo toast; `reopen` puts it back in compose
+    /// on undo (it was discarded from compose).
+    pub fn discard_draft(&mut self, mail: OutgoingMail, reopen: bool, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        let key = mail.draft_key.clone();
+        let task = cx.background_spawn(async move { engine.discard_draft(&mail) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |_, cx| match result {
+                Ok(()) => cx.emit(StateEvent::DraftDiscarded { key, reopen }),
+                Err(e) => cx.emit(StateEvent::ActionFailed {
+                    text: format!("Discard failed. {}", format::user_error(&e)).into(),
+                }),
+            });
+        })
+        .detach();
+    }
+
+    /// Undo a discard.
+    pub fn restore_draft(&mut self, key: String, reopen: bool, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        let task = cx.background_spawn(async move { engine.restore_draft(&key) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |_, cx| match result {
+                Ok(Some(mail)) if reopen => cx.emit(StateEvent::ReopenCompose(mail)),
+                Ok(Some(_)) => {}
+                Ok(None) => cx.emit(StateEvent::Notice {
+                    text: "Too late to undo: the draft is deleted".into(),
+                }),
+                Err(e) => cx.emit(StateEvent::ActionFailed {
+                    text: format!("Undo failed. {}", format::user_error(&e)).into(),
+                }),
+            });
+        })
+        .detach();
+    }
+
+    /// Open a draft (Drafts view, "Draft" block) in compose.
+    pub fn open_draft(&mut self, draft_id: i64, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        let task = cx.background_spawn(async move { engine.open_draft(draft_id) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |_, cx| match result {
+                Ok(Some(mail)) => cx.emit(StateEvent::ReopenCompose(mail)),
+                Ok(None) => {}
+                Err(e) => cx.emit(StateEvent::ActionFailed {
+                    text: format!("Cannot open the draft. {}", format::user_error(&e)).into(),
                 }),
             });
         })

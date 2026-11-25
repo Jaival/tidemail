@@ -5,9 +5,12 @@
 //! The shell places it and sends what `ComposeEvent::Send` carries.
 //!
 //! A reply's quote of the original is collapsed behind "…"; clicking it
-//! moves the quote into the body. Esc closes an untouched message at once;
-//! otherwise a second Esc within `DISCARD_CONFIRM` discards it (local drafts
-//! are slice 3).
+//! moves the quote into the body.
+//!
+//! Drafts (slice 3): the form is saved as a local draft `AUTOSAVE` after
+//! typing stops and when it closes (Esc). Every write carries the form's
+//! `draft_key` and a newer revision, so writes that finish out of order
+//! keep the newest text. A form with nothing of yours in it is not kept.
 
 use std::{
     cell::Cell,
@@ -16,7 +19,7 @@ use std::{
 };
 
 use gpui_kit::component::{
-    input::{Editor, EditorState, Escape, Input, InputState},
+    input::{Editor, EditorState, Escape, Input, InputEvent, InputState},
     ActiveTheme,
 };
 use gpui_kit::{prelude::FluentBuilder, *};
@@ -33,14 +36,23 @@ use crate::{
 /// Key context of the compose root. Bindings for `Input`s inside it
 /// (`COMPOSE_CONTEXT > Input`) override the input's own Ctrl+Enter and Tab.
 pub const CONTEXT: &str = "TidemailCompose";
-/// Second Esc within this time discards a message with text.
-const DISCARD_CONFIRM: Duration = Duration::from_secs(3);
+/// Save the draft this long after the last change.
+const AUTOSAVE: Duration = Duration::from_millis(500);
 /// Widest the form gets, like the reader column.
 const COLUMN_MAX: f32 = 760.0;
 
 pub enum ComposeEvent {
     Send(Box<OutgoingMail>),
+    /// Esc: the shell saves the draft (`Compose::save`) and closes the form.
     Close,
+}
+
+/// Nothing of yours to keep: no text, and for a new message no recipient
+/// or subject either.
+fn blank(m: &OutgoingMail) -> bool {
+    m.body.trim().is_empty()
+        && (m.reply.is_some()
+            || m.to.is_empty() && m.cc.is_empty() && m.bcc.is_empty() && m.subject.is_empty())
 }
 
 impl EventEmitter<ComposeEvent> for Compose {}
@@ -57,13 +69,19 @@ pub struct Compose {
     show_cc: bool,
     /// Set for reply / reply all / forward; its `quote` is the collapsed one.
     reply: Option<ReplyRef>,
-    /// The fields as opened: Esc closes at once while nothing changed.
-    initial: OutgoingMail,
     error: Option<SharedString>,
-    /// When the first Esc asked to confirm the discard.
-    confirm_discard: Option<Instant>,
+    /// `drafts.key` of this form.
+    draft_key: String,
+    /// Revision of the last draft write.
+    rev: i64,
+    /// The fields as last written (or as opened).
+    saved: OutgoingMail,
+    /// A draft row exists for this form (opened from one, or saved since).
+    has_draft: bool,
+    autosave: Option<Task<()>>,
     /// First paint of the form (bench: open compose to caret paint).
     painted: Rc<Cell<Option<Instant>>>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl Compose {
@@ -89,7 +107,17 @@ impl Compose {
         let subject = field("Subject", &mail.subject, window, cx);
         // Slice 0 setup: a code editor made into a prose editor.
         let body_text = mail.body.clone();
-        let initial = mail.clone();
+        let has_draft = !mail.draft_key.is_empty();
+        let draft_key = match has_draft {
+            true => mail.draft_key.clone(),
+            false => tidemail_db::new_draft_key(),
+        };
+        let rev = mail.draft_rev;
+        let initial = OutgoingMail {
+            draft_key: draft_key.clone(),
+            draft_rev: 0,
+            ..mail.clone()
+        };
         let body = cx.new(|cx| {
             EditorState::new(window, cx)
                 .soft_wrap(true)
@@ -106,22 +134,93 @@ impl Compose {
         } else {
             body.update(cx, |b, cx| b.focus(window, cx));
         }
+        let mut subs: Vec<Subscription> = [&to, &cc, &bcc, &subject]
+            .into_iter()
+            .map(|i| cx.subscribe(i, |this, _, e: &InputEvent, cx| this.changed(e, cx)))
+            .collect();
+        subs.push(cx.subscribe(&body, |this, _, e: &InputEvent, cx| this.changed(e, cx)));
         Self {
             state,
             focus: cx.focus_handle(),
             account_id: mail.account_id,
             show_cc: !mail.cc.is_empty() || !mail.bcc.is_empty(),
             reply: mail.reply,
-            initial,
+            saved: initial,
             to,
             cc,
             bcc,
             subject,
             body,
             error: None,
-            confirm_discard: None,
+            draft_key,
+            rev,
+            has_draft,
+            autosave: None,
             painted: Rc::default(),
+            _subscriptions: subs,
         }
+    }
+
+    /// A field changed: save the draft once typing stops.
+    fn changed(&mut self, event: &InputEvent, cx: &mut Context<Self>) {
+        if matches!(event, InputEvent::Change) {
+            self.schedule_save(cx);
+        }
+    }
+
+    fn schedule_save(&mut self, cx: &mut Context<Self>) {
+        self.autosave = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(AUTOSAVE).await;
+            let _ = this.update(cx, |this, cx| this.save(cx));
+        }));
+    }
+
+    /// The draft key of this form (the shell matches reopened drafts by it).
+    pub fn draft_key(&self) -> &str {
+        &self.draft_key
+    }
+
+    /// A newer revision than every earlier write of this form.
+    fn next_rev(&mut self) -> i64 {
+        self.rev = tidemail_db::now_ms().max(self.rev + 1);
+        self.rev
+    }
+
+    /// Write the draft if it changed (delete it when nothing of yours is
+    /// left). True when a draft is kept.
+    pub fn save(&mut self, cx: &mut Context<Self>) -> bool {
+        self.autosave = None;
+        let mail = self.mail(cx);
+        if blank(&mail) {
+            if self.has_draft {
+                let key = self.draft_key.clone();
+                self.state.update(cx, |s, cx| s.delete_draft(key, cx));
+                self.has_draft = false;
+            }
+        } else if mail != self.saved {
+            let write = OutgoingMail {
+                draft_rev: self.next_rev(),
+                ..mail.clone()
+            };
+            self.state.update(cx, |s, cx| s.save_draft(write, cx));
+            self.has_draft = true;
+        }
+        self.saved = mail;
+        self.has_draft
+    }
+
+    /// The fields for a discard (newest revision); `None` when there is no
+    /// draft and nothing to keep, so closing loses nothing.
+    pub fn for_discard(&mut self, cx: &mut Context<Self>) -> Option<OutgoingMail> {
+        self.autosave = None;
+        let mail = self.mail(cx);
+        if !self.has_draft && blank(&mail) {
+            return None;
+        }
+        Some(OutgoingMail {
+            draft_rev: self.next_rev(),
+            ..mail
+        })
     }
 
     /// When the form (with the caret in it) was first painted.
@@ -142,12 +241,6 @@ impl Compose {
     pub fn thread(&self) -> Option<i64> {
         self.reply.as_ref().map(|r| r.thread_id)
     }
-
-    /// Nothing typed or changed since it opened: replacing it loses nothing.
-    pub fn untouched(&self, cx: &App) -> bool {
-        self.mail(cx) == self.initial
-    }
-
     /// "…": move the collapsed quote into the body, under your text.
     fn expand_quote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(quote) = self.reply.as_mut().map(|r| std::mem::take(&mut r.quote)) else {
@@ -172,6 +265,8 @@ impl Compose {
             subject: v(&self.subject),
             body: self.body.read(cx).value().to_string(),
             reply: self.reply.clone(),
+            draft_key: self.draft_key.clone(),
+            draft_rev: 0,
         }
     }
 
@@ -187,38 +282,17 @@ impl Compose {
         if count == 0 {
             return self.fail("Add at least one recipient".into(), cx);
         }
+        self.autosave = None;
+        let mail = OutgoingMail {
+            draft_rev: self.next_rev(),
+            ..mail
+        };
         cx.emit(ComposeEvent::Send(Box::new(mail)));
     }
 
     fn fail(&mut self, error: String, cx: &mut Context<Self>) {
         self.error = Some(error.into());
         cx.notify();
-    }
-
-    /// Esc: close when empty; with text, ask once, then discard.
-    fn escape(&mut self, cx: &mut Context<Self>) {
-        let m = self.mail(cx);
-        let empty = m == self.initial
-            || (m.to.is_empty()
-                && m.cc.is_empty()
-                && m.bcc.is_empty()
-                && m.subject.is_empty()
-                && m.body.trim().is_empty());
-        let confirmed = self
-            .confirm_discard
-            .is_some_and(|t| t.elapsed() < DISCARD_CONFIRM);
-        if empty || confirmed {
-            cx.emit(ComposeEvent::Close);
-        } else {
-            self.confirm_discard = Some(Instant::now());
-            cx.notify();
-            // Hide the hint when the confirm window ends.
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(DISCARD_CONFIRM).await;
-                let _ = this.update(cx, |_, cx| cx.notify());
-            })
-            .detach();
-        }
     }
 
     /// Tab order: To, (Cc, Bcc), Subject, body.
@@ -240,6 +314,7 @@ impl Compose {
         let accounts = &self.state.read(cx).accounts;
         if let Some(i) = accounts.iter().position(|a| a.id == self.account_id) {
             self.account_id = accounts[(i + 1) % accounts.len()].id;
+            self.schedule_save(cx);
             cx.notify();
         }
     }
@@ -277,9 +352,6 @@ impl Render for Compose {
             .map(|a| a.email.clone())
             .unwrap_or_default();
         let many = s.accounts.len() > 1;
-        let confirming = self
-            .confirm_discard
-            .is_some_and(|t| t.elapsed() < DISCARD_CONFIRM);
         let painted = self.painted.clone();
         let (title, inline) = match self.reply.as_ref().map(|r| r.kind) {
             None => ("New message", false),
@@ -300,7 +372,7 @@ impl Render for Compose {
             .justify_center()
             .on_action(cx.listener(|this, _: &SendMail, _, cx| this.send(cx)))
             // Inputs propagate Escape when they have nothing to dismiss.
-            .on_action(cx.listener(|this, _: &Escape, _, cx| this.escape(cx)))
+            .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(ComposeEvent::Close)))
             .on_action(cx.listener(|this, _: &FocusNextField, window, cx| {
                 this.move_focus(true, window, cx)
             }))
@@ -428,22 +500,16 @@ impl Render for Compose {
                                     .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
                             )
                             .child(ui::key_hint(&["Ctrl", "Enter"], "Send", cx))
-                            .child(ui::key_hint(&["Esc"], "Discard", cx))
+                            .child(ui::key_hint(&["Esc"], "Save draft", cx))
+                            .child(ui::key_hint(&["Ctrl", "Shift", "D"], "Discard", cx))
                             .child(div().flex_1())
-                            .map(|d| match (&self.error, confirming) {
-                                (_, true) => d.child(
-                                    div()
-                                        .text_size(px(ui::TEXT_SM))
-                                        .text_color(c.warning)
-                                        .child("Press Esc again to discard this message"),
-                                ),
-                                (Some(e), false) => d.child(
+                            .when_some(self.error.clone(), |d, e| {
+                                d.child(
                                     div()
                                         .text_size(px(ui::TEXT_SM))
                                         .text_color(c.danger)
-                                        .child(e.clone()),
-                                ),
-                                (None, false) => d,
+                                        .child(e),
+                                )
                             }),
                     ),
             )

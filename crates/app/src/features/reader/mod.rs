@@ -13,7 +13,7 @@ use futures::StreamExt;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::{prelude::FluentBuilder, *};
 use tidemail_db::{
-    read, types::Body, types::MessageMeta, types::SendState, types::ThreadDetail, write,
+    read, types::Body, types::DraftRow, types::MessageMeta, types::SendState, types::ThreadDetail, write,
 };
 
 use crate::{
@@ -701,6 +701,49 @@ impl Reader {
             })
     }
 
+    /// "Draft" line at the end of the thread; click opens it in compose.
+    fn draft_block(&self, d: &DraftRow, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = colors(cx);
+        let id = d.id;
+        let text = match d.snippet.as_str() {
+            "" => "(empty)".to_string(),
+            s => s.to_string(),
+        };
+        div()
+            .id(("draft", id as usize))
+            .flex_none()
+            .mt_2()
+            .h(px(36.))
+            .px_3()
+            .flex()
+            .items_center()
+            .gap_2()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(c.border)
+            .cursor_pointer()
+            .hover(|d| d.bg(c.hover))
+            .text_size(px(ui::TEXT_SM))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.state.update(cx, |s, cx| s.open_draft(id, cx))
+            }))
+            .child(ui::icon("icons/file-pen-line.svg", 14., c.danger))
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c.danger)
+                    .child(if d.failed { "Not sent" } else { "Draft" }),
+            )
+            .child(div().flex_1().min_w_0().truncate().text_color(c.muted_fg).child(text))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(c.muted_fg)
+                    .child(format::list_date(d.updated_at)),
+            )
+    }
+
     /// The webview, or native text when the message has no HTML.
     fn body_area(&self, cx: &App) -> impl IntoElement {
         let c = colors(cx);
@@ -818,6 +861,10 @@ impl Render for Reader {
                             .child(self.strip(&detail, cx))
                             .children(open.map(|m| self.meta(&m, cx)))
                             .child(self.body_area(cx))
+                            // Draft replies to this thread (hidden while one is open here).
+                            .when(compose.is_none(), |d| {
+                                d.children(detail.drafts.iter().map(|dr| self.draft_block(dr, cx)))
+                            })
                             // Reply / forward: the body above shrinks (the
                             // webview follows its bounds).
                             .when_some(compose, |d, compose| {

@@ -65,6 +65,9 @@ pub struct ThreadRow {
     pub unread_count: u32,
     pub has_attachment: bool,
     pub is_starred: bool,
+    /// A local draft answers this thread (list "Draft" marker).
+    #[serde(default)]
+    pub has_draft: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -160,6 +163,30 @@ pub struct OutgoingMail {
     /// Set for reply, reply all and forward.
     #[serde(default)]
     pub reply: Option<ReplyRef>,
+    /// The local draft this message is saved as (`drafts.key`); compose
+    /// makes one when it opens. Empty: none yet.
+    #[serde(default)]
+    pub draft_key: String,
+    /// Revision of this copy (compose's clock, ms): a draft row is only
+    /// overwritten by a newer one. 0 outside save / send / discard.
+    #[serde(default)]
+    pub draft_rev: i64,
+}
+
+/// A local draft, for the Drafts view and the "Draft" block of a thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftRow {
+    pub id: i64,
+    pub account_id: i64,
+    /// Thread a reply / forward answers.
+    pub thread_id: Option<i64>,
+    pub to: String,
+    pub subject: String,
+    pub snippet: String,
+    pub updated_at: i64,
+    /// Its send failed (it came back from the outbox).
+    pub failed: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -238,6 +265,9 @@ pub struct ThreadDetail {
     /// Oldest first.
     pub messages: Vec<MessageMeta>,
     pub label_keys: Vec<String>,
+    /// Local drafts answering this thread, oldest first.
+    #[serde(default)]
+    pub drafts: Vec<DraftRow>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

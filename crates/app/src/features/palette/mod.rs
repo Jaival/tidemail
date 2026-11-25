@@ -300,6 +300,7 @@ fn shortcut_action(keys: &str) -> Option<Box<dyn Action>> {
         "r" => Box::new(Reply),
         "a" => Box::new(ReplyAll),
         "f" => Box::new(Forward),
+        "Ctrl+Shift+D" => Box::new(DiscardDraft),
         "Esc" => Box::new(CloseReader),
         "Ctrl+Z" => Box::new(Undo),
         _ => return None,

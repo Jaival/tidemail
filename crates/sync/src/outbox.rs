@@ -34,7 +34,7 @@ fn snippet(body: &str) -> String {
 }
 
 /// Remove the local copy of a queued message and its outbox row.
-fn delete_local(conn: &Connection, id: i64) -> Result<Option<(OutgoingMail, i64)>> {
+pub(crate) fn delete_local(conn: &Connection, id: i64) -> Result<Option<(OutgoingMail, i64)>> {
     let row: Option<(i64, String)> = conn
         .prepare_cached("SELECT account_id, mail_json FROM outbox WHERE id = ?1")?
         .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -55,6 +55,8 @@ fn delete_local(conn: &Connection, id: i64) -> Result<Option<(OutgoingMail, i64)
 /// stored Gmail's copy, the local one goes.
 fn confirm(conn: &Connection, id: i64, account_id: i64, sent: &MessageRef) -> Result<Vec<i64>> {
     let local = format!("{LOCAL_PREFIX}{id}");
+    // Sent: its draft is done.
+    conn.execute("DELETE FROM drafts WHERE outbox_id = ?1", [id])?;
     conn.execute("DELETE FROM outbox WHERE id = ?1", [id])?;
     let row: Option<(i64, i64)> = conn
         .prepare_cached("SELECT id, thread_id FROM messages WHERE account_id = ?1 AND gmail_id = ?2")?
@@ -138,7 +140,7 @@ pub fn status(conn: &Connection) -> Result<(u32, u32, Vec<FailedSend>)> {
 impl Inner {
     /// Build the message, store the sent copy and queue it. Address errors
     /// come back as `Error::Invalid` before anything is stored.
-    pub fn queue_send(&self, mail: OutgoingMail) -> Result<SendTicket> {
+    pub fn queue_send(&self, mut mail: OutgoingMail) -> Result<SendTicket> {
         let list = |s: &str| parse_addresses(s).map_err(Error::Invalid);
         let (to, cc, bcc) = (list(&mail.to)?, list(&mail.cc)?, list(&mail.bcc)?);
         if to.is_empty() && cc.is_empty() && bcc.is_empty() {
@@ -146,6 +148,14 @@ impl Inner {
         }
         let now = self.clock.now_ms();
         let due = now + self.cfg.send_delay.as_millis() as i64;
+        // The message stays a (hidden) draft until Gmail has it: a failed
+        // send shows in Drafts again.
+        if mail.draft_key.is_empty() {
+            mail.draft_key = tidemail_db::new_draft_key();
+        }
+        if mail.draft_rev == 0 {
+            mail.draft_rev = now;
+        }
         let mut conn = self.fg();
         let tx = conn.transaction()?;
         let (email, name): (String, Option<String>) = tx
@@ -181,6 +191,7 @@ impl Inner {
         )?
         .execute(params![mail.account_id, serde_json::to_string(&mail)?, raw, due, now])?;
         let id = tx.last_insert_rowid();
+        crate::drafts::upsert(&tx, &mail, Some(id))?;
         let local = format!("{LOCAL_PREFIX}{id}");
         // A reply goes into its original's thread (same account only: a
         // Gmail thread id means nothing to another account).
@@ -256,7 +267,7 @@ impl Inner {
         )?;
         tx.commit()?;
         drop(conn);
-        self.notifier.data_changed(vec![thread_id], vec!["SENT".into()]);
+        self.notifier.data_changed(vec![thread_id], vec!["SENT".into(), crate::drafts::DRAFT.into()]);
         self.notifier.status_changed(self.status());
         self.outbox_wake.notify_one();
         Ok(SendTicket {
@@ -287,7 +298,7 @@ impl Inner {
         let Some((mail, thread)) = taken else {
             return Ok(None);
         };
-        self.notifier.data_changed(vec![thread], vec!["SENT".into()]);
+        self.notifier.data_changed(vec![thread], vec!["SENT".into(), crate::drafts::DRAFT.into()]);
         self.notifier.status_changed(self.status());
         Ok(Some(mail))
     }
@@ -404,7 +415,7 @@ impl Inner {
                 }
             }
         };
-        self.notifier.data_changed(threads, vec!["SENT".into()]);
+        self.notifier.data_changed(threads, vec!["SENT".into(), crate::drafts::DRAFT.into()]);
         self.notifier.status_changed(self.status());
         Ok(())
     }

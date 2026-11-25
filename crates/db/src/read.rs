@@ -8,20 +8,85 @@ use crate::types::*;
 /// Hard cap on rows per IPC call.
 pub const MAX_PAGE: u32 = 100;
 
-const THREAD_COLS: &str = "t.id, t.account_id, t.last_date, t.subject, t.snippet, t.participants, \
-     t.message_count, t.unread_count, t.has_attachment, t.is_starred";
+/// A local draft (alias `d`) is shown: not discarded, and not on its way out
+/// (in the outbox and not failed).
+macro_rules! draft_visible {
+    () => {
+        "d.discarded_at IS NULL AND (d.outbox_id IS NULL OR EXISTS \
+         (SELECT 1 FROM outbox o WHERE o.id = d.outbox_id AND o.failed = 1))"
+    };
+}
 
-pub const SQL_LIST_UNIFIED: &str = "SELECT t.id, t.account_id, t.last_date, t.subject, t.snippet, \
-     t.participants, t.message_count, t.unread_count, t.has_attachment, t.is_starred \
-     FROM thread_labels tl JOIN threads t ON t.id = tl.thread_id \
+/// Columns `thread_row` reads, from `threads` aliased `t`.
+macro_rules! thread_cols {
+    () => {
+        concat!(
+            "t.id, t.account_id, t.last_date, t.subject, t.snippet, t.participants, \
+             t.message_count, t.unread_count, t.has_attachment, t.is_starred, \
+             EXISTS (SELECT 1 FROM drafts d WHERE d.thread_id = t.id AND ",
+            draft_visible!(),
+            ")"
+        )
+    };
+}
+
+/// Columns `thread_row` reads, from `threads` aliased `t`.
+pub const THREAD_COLS: &str = thread_cols!();
+
+pub const SQL_LIST_UNIFIED: &str = concat!(
+    "SELECT ",
+    thread_cols!(),
+    " FROM thread_labels tl JOIN threads t ON t.id = tl.thread_id \
      WHERE tl.label_key = ?1 AND (tl.last_date, tl.thread_id) < (?2, ?3) \
-     ORDER BY tl.last_date DESC, tl.thread_id DESC LIMIT ?4";
+     ORDER BY tl.last_date DESC, tl.thread_id DESC LIMIT ?4"
+);
 
-pub const SQL_LIST_ACCOUNT: &str = "SELECT t.id, t.account_id, t.last_date, t.subject, t.snippet, \
-     t.participants, t.message_count, t.unread_count, t.has_attachment, t.is_starred \
-     FROM thread_labels tl JOIN threads t ON t.id = tl.thread_id \
+pub const SQL_LIST_ACCOUNT: &str = concat!(
+    "SELECT ",
+    thread_cols!(),
+    " FROM thread_labels tl JOIN threads t ON t.id = tl.thread_id \
      WHERE tl.account_id = ?5 AND tl.label_key = ?1 AND (tl.last_date, tl.thread_id) < (?2, ?3) \
-     ORDER BY tl.last_date DESC, tl.thread_id DESC LIMIT ?4";
+     ORDER BY tl.last_date DESC, tl.thread_id DESC LIMIT ?4"
+);
+
+/// Most drafts the Drafts view lists.
+pub const MAX_DRAFTS: u32 = 500;
+
+pub const SQL_LIST_DRAFTS: &str = concat!(
+    "SELECT d.id, d.account_id, d.thread_id, d.to_addr, d.subject, d.snippet, d.updated_at, \
+     EXISTS (SELECT 1 FROM outbox o WHERE o.id = d.outbox_id AND o.failed = 1) \
+     FROM drafts d WHERE (?1 IS NULL OR d.account_id = ?1) AND ",
+    draft_visible!(),
+    " ORDER BY d.updated_at DESC LIMIT ?2"
+);
+
+const SQL_THREAD_DRAFTS: &str = concat!(
+    "SELECT d.id, d.account_id, d.thread_id, d.to_addr, d.subject, d.snippet, d.updated_at, \
+     EXISTS (SELECT 1 FROM outbox o WHERE o.id = d.outbox_id AND o.failed = 1) \
+     FROM drafts d WHERE d.thread_id = ?1 AND ",
+    draft_visible!(),
+    " ORDER BY d.updated_at, d.id"
+);
+
+fn draft_row(r: &Row) -> Result<DraftRow> {
+    Ok(DraftRow {
+        id: r.get(0)?,
+        account_id: r.get(1)?,
+        thread_id: r.get(2)?,
+        to: r.get(3)?,
+        subject: r.get(4)?,
+        snippet: r.get(5)?,
+        updated_at: r.get(6)?,
+        failed: r.get(7)?,
+    })
+}
+
+/// Drafts of one account, or of all, newest first (the Drafts view).
+pub fn list_drafts(conn: &Connection, account_id: Option<i64>) -> Result<Vec<DraftRow>> {
+    conn.prepare_cached(SQL_LIST_DRAFTS)?
+        .query_map(params![account_id, MAX_DRAFTS], draft_row)?
+        .collect()
+}
 
 pub fn thread_row(r: &Row) -> Result<ThreadRow> {
     Ok(ThreadRow {
@@ -35,6 +100,7 @@ pub fn thread_row(r: &Row) -> Result<ThreadRow> {
         unread_count: r.get(7)?,
         has_attachment: r.get(8)?,
         is_starred: r.get(9)?,
+        has_draft: r.get(10)?,
     })
 }
 
@@ -182,10 +248,16 @@ pub fn get_thread(conn: &Connection, thread_id: i64) -> Result<Option<ThreadDeta
         .query_map([thread_id], |r| r.get(0))?
         .collect::<Result<_>>()?;
 
+    let drafts = conn
+        .prepare_cached(SQL_THREAD_DRAFTS)?
+        .query_map([thread_id], draft_row)?
+        .collect::<Result<_>>()?;
+
     Ok(Some(ThreadDetail {
         thread,
         messages,
         label_keys,
+        drafts,
     }))
 }
 

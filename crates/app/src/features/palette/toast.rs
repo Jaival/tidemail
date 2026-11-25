@@ -29,12 +29,14 @@ pub enum Undo {
     Actions(Vec<i64>),
     /// An outbox row (`AppState::take_back_send`).
     Send(i64),
+    /// A discarded draft (`AppState::restore_draft`); `reopen` opens it again.
+    Draft { key: String, reopen: bool },
 }
 
 impl Toast {
     pub fn lifetime(&self) -> Duration {
         match self.undo {
-            Some(Undo::Actions(_)) => LIFETIME,
+            Some(Undo::Actions(_) | Undo::Draft { .. }) => LIFETIME,
             Some(Undo::Send(_)) => SEND_LIFETIME,
             None => NOTICE_LIFETIME,
         }

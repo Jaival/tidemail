@@ -20,6 +20,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0007_sync_window.sql"),
     include_str!("../migrations/0008_outbox.sql"),
     include_str!("../migrations/0009_message_headers.sql"),
+    include_str!("../migrations/0010_drafts.sql"),
 ];
 
 /// Schema version this build expects.
@@ -77,6 +78,15 @@ pub fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// A new `drafts.key`: unique per compose session, made before anything is
+/// stored (time plus a random 64-bit value).
+pub fn new_draft_key() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_i64(now_ms());
+    format!("{:x}-{:016x}", now_ms(), h.finish())
 }
 
 #[cfg(test)]
