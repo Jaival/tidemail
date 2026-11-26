@@ -127,6 +127,24 @@ async fn secs(n: u64) {
     tokio::time::sleep(Duration::from_secs(n)).await;
 }
 
+/// Text and HTML parts of a `multipart/alternative` message we built.
+fn mime_parts(raw: &str) -> (String, String) {
+    use base64::Engine as _;
+    let parts: Vec<String> = raw
+        .split("\r\n--=_tidemail_")
+        .skip(1)
+        .filter_map(|p| p.split_once("\r\n\r\n").map(|(_, b)| b.to_owned()))
+        .map(|b64| {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(b64.replace("\r\n", ""))
+                .unwrap();
+            String::from_utf8(bytes).unwrap()
+        })
+        .collect();
+    assert_eq!(parts.len(), 2, "{raw}");
+    (parts[0].clone(), parts[1].replace("\r\n", "\n"))
+}
+
 fn count(c: &Connection, sql: &str) -> i64 {
     c.query_row(sql, [], |r| r.get(0)).unwrap()
 }
@@ -1163,15 +1181,27 @@ async fn reply_goes_into_the_thread_with_threading_headers() {
     let raw = String::from_utf8(h.gmail.st().sent[0].clone()).unwrap();
     assert!(raw.contains("Subject: Re: Lunch\r\nIn-Reply-To: <m900@fake>\r\nReferences: <m900@fake>\r\n"));
     assert!(raw.contains("To: \"Ann Lee\" <ann@example.org>\r\n"));
-    let (_, b64) = raw.split_once("\r\n\r\n").unwrap();
-    use base64::Engine as _;
-    let body = base64::engine::general_purpose::STANDARD
-        .decode(b64.replace("\r\n", ""))
-        .unwrap();
+    let (text, html) = mime_parts(&raw);
     assert_eq!(
-        String::from_utf8(body).unwrap(),
+        text,
         "Noon works.\r\n\r\nOn Tue, Ann Lee <ann@example.org> wrote:\r\n> Noon?\r\n> Or one?\r\n"
     );
+    assert!(html.starts_with("<div dir=\"auto\"><p>Noon works.</p>\n</div><br><div class=\"gmail_quote\">"), "{html}");
+    assert!(html.contains("Ann Lee &lt;ann@example.org&gt; wrote:<br></div><blockquote class=\"gmail_quote\""), "{html}");
+    assert!(html.contains(">Noon?<br>\nOr one?</blockquote>"), "{html}");
+    // The sent copy shows the HTML in the reader.
+    let shown: String = h
+        .ro
+        .query_row(
+            &format!(
+                "SELECT b.html_sanitized FROM bodies b JOIN messages m ON m.id = b.message_id \
+                 WHERE m.id = (SELECT max(id) FROM messages WHERE thread_id = {t})"
+            ),
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(shown.contains("<blockquote class=\"gmail_quote\""), "{shown}");
     // Confirmed in place; the next sync keeps one copy, thread id unchanged.
     until(|| count(&h.ro, "SELECT count(*) FROM outbox") == 0).await;
     secs(30).await;

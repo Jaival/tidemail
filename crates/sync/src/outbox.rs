@@ -118,6 +118,8 @@ pub(crate) struct Built {
     pub cc: Vec<Mailbox>,
     /// What is sent: your text, then the quote of a reply.
     pub body: String,
+    /// The HTML part (Markdown rendered, `gmail_quote` for the quote).
+    pub html: String,
 }
 
 /// The RFC 822 message for `mail` (send, and drafts saved to Gmail).
@@ -139,6 +141,7 @@ pub(crate) fn build(conn: &Connection, mail: &OutgoingMail, now: i64) -> Result<
         "" => mail.body.clone(),
         quote => format!("{}\n\n{quote}", mail.body.trim_end()),
     };
+    let html = tidemail_render::outgoing::compose_html(&mail.body, &reply.quote);
     let raw = PlainMessage {
         from: &from,
         to: &to,
@@ -146,6 +149,7 @@ pub(crate) fn build(conn: &Connection, mail: &OutgoingMail, now: i64) -> Result<
         bcc: &bcc,
         subject: &mail.subject,
         body: &body,
+        html: &html,
         date_ms: now,
         in_reply_to: &reply.in_reply_to,
         references: &reply.references,
@@ -157,6 +161,7 @@ pub(crate) fn build(conn: &Connection, mail: &OutgoingMail, now: i64) -> Result<
         to,
         cc,
         body,
+        html,
     })
 }
 
@@ -214,6 +219,7 @@ impl Inner {
             to,
             cc,
             body,
+            html,
         } = build(&tx, &mail, now)?;
         let reply = mail.reply.clone().unwrap_or_default();
         tx.prepare_cached(
@@ -264,7 +270,8 @@ impl Inner {
                 body_state: BodyState::Stored,
             },
         )?;
-        write::upsert_body(&tx, message_id, None, &body, tidemail_render::SANITIZER_VERSION)?;
+        let shown = tidemail_render::sanitize(&html, message_id);
+        write::upsert_body(&tx, message_id, Some(&shown), &body, tidemail_render::SANITIZER_VERSION)?;
         write::upsert_headers(
             &tx,
             message_id,

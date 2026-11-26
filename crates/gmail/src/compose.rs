@@ -317,9 +317,10 @@ impl Forwarded<'_> {
     }
 }
 
-/// A plain-text message. Bcc stays in the headers: Gmail delivers to it
-/// and removes it from what recipients get. `in_reply_to` / `references`
-/// are left out when empty.
+/// An outgoing message: plain text, or `multipart/alternative` (text + HTML)
+/// when `html` is set. Bcc stays in the headers: Gmail delivers to it and
+/// removes it from what recipients get. `in_reply_to` / `references` are
+/// left out when empty.
 pub struct PlainMessage<'a> {
     pub from: &'a Mailbox,
     pub to: &'a [Mailbox],
@@ -327,6 +328,8 @@ pub struct PlainMessage<'a> {
     pub bcc: &'a [Mailbox],
     pub subject: &'a str,
     pub body: &'a str,
+    /// HTML alternative of `body`; empty for plain text only.
+    pub html: &'a str,
     pub date_ms: i64,
     pub in_reply_to: &'a str,
     pub references: &'a str,
@@ -364,15 +367,30 @@ impl PlainMessage<'_> {
             header("References", &folded.join("\r\n "));
         }
         header("MIME-Version", "1.0");
-        header("Content-Type", "text/plain; charset=UTF-8");
-        header("Content-Transfer-Encoding", "base64");
-        out.push_str("\r\n");
-        let body = self.body.replace("\r\n", "\n").replace('\n', "\r\n");
-        let encoded = STANDARD.encode(body.as_bytes());
-        for line in encoded.as_bytes().chunks(76) {
-            out.push_str(std::str::from_utf8(line).expect("base64 is ASCII"));
-            out.push_str("\r\n");
+        let part = |out: &mut String, kind: &str, text: &str| {
+            out.push_str(&format!("Content-Type: text/{kind}; charset=UTF-8\r\n"));
+            out.push_str("Content-Transfer-Encoding: base64\r\n\r\n");
+            let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
+            let encoded = STANDARD.encode(text.as_bytes());
+            for line in encoded.as_bytes().chunks(76) {
+                out.push_str(std::str::from_utf8(line).expect("base64 is ASCII"));
+                out.push_str("\r\n");
+            }
+        };
+        if self.html.is_empty() {
+            part(&mut out, "plain", self.body);
+            return out.into_bytes();
         }
+        // `=_` never occurs in base64 lines.
+        let boundary = format!("=_tidemail_{:x}", self.date_ms);
+        out.push_str(&format!(
+            "Content-Type: multipart/alternative; boundary=\"{boundary}\"\r\n\r\n"
+        ));
+        for (kind, text) in [("plain", self.body), ("html", self.html)] {
+            out.push_str(&format!("--{boundary}\r\n"));
+            part(&mut out, kind, text);
+        }
+        out.push_str(&format!("--{boundary}--\r\n"));
         out.into_bytes()
     }
 }
@@ -438,6 +456,7 @@ mod tests {
             bcc: &bcc,
             subject: "Café plans",
             body: "Hi\nsee you ☕\n",
+            html: "",
             date_ms: 0,
             in_reply_to: "",
             references: "",
@@ -454,6 +473,44 @@ mod tests {
         assert!(head.contains("Content-Type: text/plain; charset=UTF-8"));
         let decoded = STANDARD.decode(body.replace("\r\n", "")).unwrap();
         assert_eq!(String::from_utf8(decoded).unwrap(), "Hi\r\nsee you ☕\r\n");
+    }
+
+    #[test]
+    fn builds_multipart_alternative() {
+        let from = Mailbox { name: String::new(), email: "me@x.io".into() };
+        let to = parse_addresses("ann@x.io").unwrap();
+        let raw = PlainMessage {
+            from: &from,
+            to: &to,
+            cc: &[],
+            bcc: &[],
+            subject: "Hi",
+            body: "**Hi**\n",
+            html: "<p><strong>Hi</strong></p>",
+            date_ms: 255,
+            in_reply_to: "",
+            references: "",
+        }
+        .to_rfc822();
+        let raw = String::from_utf8(raw).unwrap();
+        let (head, body) = raw.split_once("\r\n\r\n").unwrap();
+        assert!(head.ends_with(
+            "MIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"=_tidemail_ff\""
+        ));
+        let parts: Vec<&str> = body.split("--=_tidemail_ff").collect();
+        assert_eq!(parts.len(), 4, "{body}");
+        assert_eq!(parts[0], "");
+        assert_eq!(parts[3], "--\r\n");
+        let decode = |p: &str, kind: &str| {
+            let (h, b) = p.split_once("\r\n\r\n").unwrap();
+            assert_eq!(
+                h,
+                format!("\r\nContent-Type: text/{kind}; charset=UTF-8\r\nContent-Transfer-Encoding: base64")
+            );
+            String::from_utf8(STANDARD.decode(b.replace("\r\n", "")).unwrap()).unwrap()
+        };
+        assert_eq!(decode(parts[1], "plain"), "**Hi**\r\n");
+        assert_eq!(decode(parts[2], "html"), "<p><strong>Hi</strong></p>");
     }
 
     #[test]
@@ -564,6 +621,7 @@ mod tests {
             bcc: &[],
             subject: "Re: Lunch",
             body: "Yes",
+            html: "",
             date_ms: 0,
             in_reply_to: "<b@x>",
             references: "<a@x> <b@x>",

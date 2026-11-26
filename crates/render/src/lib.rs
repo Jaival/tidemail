@@ -4,6 +4,8 @@
 //! `sanitize` runs ammonia at ingest (`SANITIZER_VERSION` 2); see its docs for the rules.
 //! `save_attachment_in` is called by the sync engine after a download.
 
+pub mod outgoing;
+
 use std::path::{Path, PathBuf};
 
 use tidemail_db::rusqlite::{params, Connection, OptionalExtension};
