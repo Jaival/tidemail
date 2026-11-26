@@ -51,6 +51,14 @@ pub struct FakeState {
     /// Gmail starts a new thread for the next send (e.g. changed subject).
     pub send_new_thread: bool,
     pub fail_send: Option<ApiError>,
+    /// Gmail drafts: `(draft id, message id)`; the message is in `msgs`
+    /// with `DRAFT`.
+    pub drafts: Vec<(String, String)>,
+    /// Raw message of each draft as last saved through the API.
+    pub draft_raws: std::collections::HashMap<String, Vec<u8>>,
+    /// `"create d1"`, `"update d1"`, `"send d1"`, `"delete d1"`.
+    pub draft_calls: Vec<String>,
+    pub next_draft: u32,
 }
 
 pub struct FakeGmail(pub Mutex<FakeState>);
@@ -78,6 +86,10 @@ impl FakeGmail {
             sent_threads: vec![],
             send_new_thread: false,
             fail_send: None,
+            drafts: vec![],
+            draft_raws: Default::default(),
+            draft_calls: vec![],
+            next_draft: 0,
         })))
     }
 
@@ -121,6 +133,53 @@ impl FakeGmail {
         s.history.push((hid, Event::Deleted(id.to_owned())));
     }
 
+    /// A draft made or edited in another client: `m` (with `DRAFT`)
+    /// becomes the draft's message, the old one is deleted.
+    pub fn put_draft(&self, draft_id: &str, mut m: FakeMsg) {
+        m.labels.insert("DRAFT".into());
+        let old = {
+            let mut s = self.st();
+            match s.drafts.iter_mut().find(|(d, _)| d == draft_id) {
+                Some((_, msg)) => Some(std::mem::replace(msg, m.id.clone())),
+                None => {
+                    s.drafts.push((draft_id.to_owned(), m.id.clone()));
+                    None
+                }
+            }
+        };
+        if let Some(old) = old {
+            self.delete(&old);
+        }
+        self.add(m);
+    }
+
+    /// A draft deleted (or sent) in another client.
+    pub fn drop_draft(&self, draft_id: &str) {
+        let msg = {
+            let mut s = self.st();
+            let i = s.drafts.iter().position(|(d, _)| d == draft_id).expect("draft");
+            s.drafts.remove(i).1
+        };
+        self.delete(&msg);
+    }
+
+    fn draft_msg(id: &str, thread_id: &str) -> FakeMsg {
+        FakeMsg {
+            id: id.to_owned(),
+            thread_id: thread_id.to_owned(),
+            labels: label_set(&["DRAFT"]),
+            date: tidemail_db::now_ms(),
+            from: "me@example.com".into(),
+            to: String::new(),
+            cc: String::new(),
+            reply_to: String::new(),
+            subject: "draft".into(),
+            html: None,
+            text: Some("draft".into()),
+            attachments: vec![],
+        }
+    }
+
     pub fn expire_history(&self) {
         let mut s = self.st();
         s.floor = s.hid + 1;
@@ -160,6 +219,7 @@ fn remote(m: &FakeMsg, format: Format) -> RemoteMessage {
         from: m.from.clone(),
         to: m.to.clone(),
         cc: m.cc.clone(),
+        bcc: String::new(),
         subject: m.subject.clone(),
         reply_to: m.reply_to.clone(),
         message_id: format!("<{}@fake>", m.id),
@@ -367,6 +427,102 @@ impl GmailApi for FakeGmail {
             attachments: vec![],
         });
         Ok(r)
+    }
+
+    async fn drafts_list(&self) -> ApiResult<Vec<RemoteDraft>> {
+        let s = self.st();
+        Self::check_online(&s)?;
+        Ok(s.drafts
+            .iter()
+            .map(|(d, m)| RemoteDraft {
+                id: d.clone(),
+                message: MessageRef {
+                    id: m.clone(),
+                    thread_id: s.msgs.iter().find(|x| &x.id == m).map(|x| x.thread_id.clone()).unwrap_or_default(),
+                },
+            })
+            .collect())
+    }
+
+    async fn drafts_create(&self, raw: &[u8], thread_id: Option<&str>) -> ApiResult<RemoteDraft> {
+        let n = {
+            let mut s = self.st();
+            Self::check_online(&s)?;
+            s.next_draft += 1;
+            s.next_draft
+        };
+        let id = format!("d{n}");
+        self.draft_call(format!("create {id}"))?;
+        let msg = format!("dm{n}-1");
+        let thread = thread_id.map_or_else(|| format!("dt{n}"), str::to_owned);
+        self.st().draft_raws.insert(id.clone(), raw.to_vec());
+        self.put_draft(&id, Self::draft_msg(&msg, &thread));
+        Ok(RemoteDraft {
+            id,
+            message: MessageRef { id: msg, thread_id: thread },
+        })
+    }
+
+    async fn drafts_update(&self, id: &str, raw: &[u8], thread_id: Option<&str>) -> ApiResult<RemoteDraft> {
+        self.draft_call(format!("update {id}"))?;
+        let (msg, old_thread) = {
+            let mut s = self.st();
+            let Some(old) = s.drafts.iter().find(|(d, _)| d == id).map(|(_, m)| m.clone()) else {
+                return Err(ApiError::NotFound);
+            };
+            s.draft_raws.insert(id.to_owned(), raw.to_vec());
+            let thread = s.msgs.iter().find(|m| m.id == old).map(|m| m.thread_id.clone()).unwrap_or_default();
+            (format!("{old}u"), thread)
+        };
+        let thread = thread_id.map_or(old_thread, str::to_owned);
+        self.put_draft(id, Self::draft_msg(&msg, &thread));
+        Ok(RemoteDraft {
+            id: id.to_owned(),
+            message: MessageRef { id: msg, thread_id: thread },
+        })
+    }
+
+    async fn drafts_send(&self, id: &str, raw: &[u8], thread_id: Option<&str>) -> ApiResult<MessageRef> {
+        self.draft_call(format!("send {id}"))?;
+        let msg = {
+            let mut s = self.st();
+            if let Some(e) = s.fail_send.clone() {
+                return Err(e);
+            }
+            let Some(i) = s.drafts.iter().position(|(d, _)| d == id) else {
+                return Err(ApiError::NotFound);
+            };
+            s.sent.push(raw.to_vec());
+            s.sent_threads.push(thread_id.map(str::to_owned));
+            s.drafts.remove(i).1
+        };
+        // The draft's message becomes the sent one (same id).
+        let mut s = self.st();
+        s.hid += 1;
+        let hid = s.hid;
+        let m = s.msgs.iter_mut().find(|m| m.id == msg).expect("draft message");
+        m.labels = label_set(&["SENT"]);
+        let r = MessageRef { id: m.id.clone(), thread_id: m.thread_id.clone() };
+        s.history.push((hid, Event::Labels(msg)));
+        Ok(r)
+    }
+
+    async fn drafts_delete(&self, id: &str) -> ApiResult<()> {
+        self.draft_call(format!("delete {id}"))?;
+        let exists = self.st().drafts.iter().any(|(d, _)| d == id);
+        if exists {
+            self.drop_draft(id);
+        }
+        Ok(())
+    }
+}
+
+impl FakeGmail {
+    fn draft_call(&self, call: String) -> ApiResult<()> {
+        let mut s = self.st();
+        Self::check_online(&s)?;
+        s.draft_calls.push(call);
+        Ok(())
     }
 }
 

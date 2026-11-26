@@ -171,6 +171,10 @@ pub struct OutgoingMail {
     /// overwritten by a newer one. 0 outside save / send / discard.
     #[serde(default)]
     pub draft_rev: i64,
+    /// The draft came from Gmail (edited outside Tidemail); its formatting
+    /// was simplified to plain text. Compose shows a note.
+    #[serde(default)]
+    pub simplified: bool,
 }
 
 /// A local draft, for the Drafts view and the "Draft" block of a thread.

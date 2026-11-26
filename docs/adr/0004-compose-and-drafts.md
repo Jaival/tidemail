@@ -115,7 +115,7 @@ mode with diagnostics squiggles, code actions, completion provider,
 1. New message, plain text, send queue, undo send. Done 2026-11-24.
 2. Reply, reply all, forward, threading headers. Done 2026-11-24.
 3. Local drafts and autosave. Done 2026-11-25 (HANDOFF "slice 3 status").
-4. Gmail drafts two-way sync.
+4. Gmail drafts two-way sync. Done 2026-11-26 (HANDOFF "slice 4 status").
 5. Markdown to HTML and signatures.
 6. Spell check.
 7. Attachments.

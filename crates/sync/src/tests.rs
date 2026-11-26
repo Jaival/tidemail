@@ -1332,3 +1332,226 @@ async fn failed_send_goes_back_to_drafts() {
     let d = drafts(&h.ro);
     assert_eq!((d.len(), d[0].failed), (1, false));
 }
+
+// ---- Gmail drafts two-way sync (slice 4) ----
+
+fn draft_calls(h: &H) -> Vec<String> {
+    h.gmail.st().draft_calls.clone()
+}
+
+fn raw_of(h: &H, draft: &str) -> String {
+    String::from_utf8(h.gmail.st().draft_raws[draft].clone()).unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn draft_goes_to_gmail_after_idle_and_updates_in_place() {
+    let h = backfilled().await;
+    let rev = tidemail_db::now_ms();
+    h.engine.save_draft(&draft("k", rev, "hi")).unwrap();
+    secs(2).await;
+    assert!(draft_calls(&h).is_empty());
+    until(|| draft_calls(&h) == ["create d1"]).await;
+    assert!(raw_of(&h, "d1").contains("Subject: Lunch\r\n"));
+    let row = |c: &Connection| -> (String, String, Option<i64>) {
+        c.query_row("SELECT gmail_draft_id, gmail_message_id, push_at FROM drafts", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .unwrap()
+    };
+    assert_eq!(row(&h.ro), ("d1".into(), "dm1-1".into(), None));
+    // Typing again: one update after the next idle, same Gmail draft.
+    h.engine.save_draft(&draft("k", rev + 1, "hi there")).unwrap();
+    until(|| draft_calls(&h).len() == 2).await;
+    assert_eq!(draft_calls(&h)[1], "update d1");
+    assert_eq!(row(&h.ro).1, "dm1-1u");
+    // The sync sees Gmail's draft message: not stored as mail, no second draft.
+    secs(20).await;
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id LIKE 'dm%'"), 0);
+    assert_eq!(drafts(&h.ro).len(), 1);
+    assert_eq!(draft_calls(&h).len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn draft_with_a_half_typed_address_stays_local() {
+    let h = backfilled().await;
+    let mail = tidemail_db::types::OutgoingMail {
+        to: "ann@".into(),
+        ..draft("k", tidemail_db::now_ms(), "hi")
+    };
+    h.engine.save_draft(&mail).unwrap();
+    secs(20).await;
+    assert!(draft_calls(&h).is_empty());
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM drafts WHERE push_at IS NULL"), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn draft_saved_to_gmail_is_sent_with_drafts_send() {
+    let h = backfilled().await;
+    let rev = tidemail_db::now_ms();
+    h.engine.save_draft(&draft("k", rev, "hi")).unwrap();
+    until(|| draft_calls(&h) == ["create d1"]).await;
+    h.engine.queue_send(draft("k", rev + 1, "final")).unwrap();
+    until(|| h.gmail.st().sent.len() == 1).await;
+    assert_eq!(draft_calls(&h), ["create d1", "send d1"]);
+    let raw = String::from_utf8(h.gmail.st().sent[0].clone()).unwrap();
+    assert!(raw.contains("Subject: Lunch\r\n"));
+    until(|| count(&h.ro, "SELECT count(*) FROM drafts") == 0).await;
+    assert!(h.gmail.st().drafts.is_empty());
+    // Its Gmail message is now sent mail: stored once, as mail.
+    secs(20).await;
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id = 'dm1-1'"), 1);
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM outbox"), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn draft_deleted_in_gmail_before_send_goes_as_a_new_message() {
+    let h = backfilled().await;
+    let rev = tidemail_db::now_ms();
+    h.engine.save_draft(&draft("k", rev, "hi")).unwrap();
+    until(|| draft_calls(&h) == ["create d1"]).await;
+    h.engine.queue_send(draft("k", rev + 1, "final")).unwrap();
+    h.gmail.drop_draft("d1");
+    until(|| h.gmail.st().sent.len() == 1).await;
+    until(|| count(&h.ro, "SELECT count(*) FROM outbox") == 0).await;
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM drafts"), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn discarded_draft_is_deleted_in_gmail_after_the_undo_window() {
+    let h = backfilled().await;
+    let rev = tidemail_db::now_ms();
+    h.engine.save_draft(&draft("k", rev, "hi")).unwrap();
+    until(|| draft_calls(&h) == ["create d1"]).await;
+    // Undo inside the window: nothing happens in Gmail.
+    h.engine.discard_draft(&draft("k", rev + 1, "hi")).unwrap();
+    secs(2).await;
+    assert!(h.engine.restore_draft("k").unwrap().is_some());
+    secs(10).await;
+    assert!(!draft_calls(&h).iter().any(|c| c.starts_with("delete")));
+    h.engine.discard_draft(&draft("k", rev + 2, "hi")).unwrap();
+    until(|| draft_calls(&h).iter().any(|c| c == "delete d1")).await;
+    assert!(h.gmail.st().drafts.is_empty());
+    until(|| count(&h.ro, "SELECT count(*) FROM drafts") == 0).await;
+    assert_eq!(h.engine.restore_draft("k").unwrap(), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn emptied_draft_is_deleted_in_gmail() {
+    let h = backfilled().await;
+    h.engine.save_draft(&draft("k", tidemail_db::now_ms(), "hi")).unwrap();
+    until(|| draft_calls(&h) == ["create d1"]).await;
+    h.engine.delete_draft("k").unwrap();
+    assert!(drafts(&h.ro).is_empty());
+    until(|| draft_calls(&h).iter().any(|c| c == "delete d1")).await;
+    until(|| count(&h.ro, "SELECT count(*) FROM drafts") == 0).await;
+}
+
+fn gmail_draft(id: &str, thread: &str, subject: &str, html: &str) -> FakeMsg {
+    FakeMsg {
+        id: id.into(),
+        thread_id: thread.into(),
+        labels: label_set(&[]),
+        date: tidemail_db::now_ms(),
+        from: "me@example.com".into(),
+        to: "zoe@example.org".into(),
+        cc: "yan@example.org".into(),
+        reply_to: String::new(),
+        subject: subject.into(),
+        html: Some(html.into()),
+        text: None,
+        attachments: vec![],
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn gmail_drafts_come_in_follow_edits_and_go_when_deleted() {
+    let (h, t) = with_reply_thread().await;
+    // A new message and a reply in "tr", written in Gmail.
+    h.gmail.put_draft("g1", gmail_draft("gm1", "gt1", "Plans", "<p>Hello <b>Zoe</b></p>"));
+    h.gmail.put_draft("g2", gmail_draft("gm2", "tr", "Re: Lunch", "<p>One works</p>"));
+    until(|| drafts(&h.ro).len() == 2).await;
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id LIKE 'gm%'"), 0);
+    let id_of = |subject: &str| -> i64 {
+        h.ro.query_row("SELECT id FROM drafts WHERE subject = ?1", [subject], |r| r.get(0))
+            .unwrap()
+    };
+    let new = h.engine.open_draft(id_of("Plans")).unwrap().unwrap();
+    assert_eq!((new.to.as_str(), new.cc.as_str()), ("zoe@example.org", "yan@example.org"));
+    assert!(new.body.contains("Hello") && new.body.contains("Zoe") && !new.body.contains('<'));
+    assert!(new.simplified && new.reply.is_none());
+    let reply = h.engine.open_draft(id_of("Re: Lunch")).unwrap().unwrap();
+    assert_eq!(reply.reply.as_ref().map(|r| r.thread_id), Some(t));
+    assert!(tidemail_db::read::get_thread(&h.ro, t).unwrap().unwrap().thread.has_draft);
+    // Nothing goes back to Gmail for drafts that came from it.
+    secs(10).await;
+    assert!(draft_calls(&h).is_empty());
+
+    // Edited in Gmail: same local draft, new text.
+    h.gmail.put_draft("g1", gmail_draft("gm1b", "gt1", "Plans v2", "<p>Changed</p>"));
+    until(|| count(&h.ro, "SELECT count(*) FROM drafts WHERE subject = 'Plans v2'") == 1).await;
+    let edited = h.engine.open_draft(id_of("Plans v2")).unwrap().unwrap();
+    assert_eq!(
+        (edited.draft_key.as_str(), edited.body.as_str()),
+        (new.draft_key.as_str(), "Changed")
+    );
+    assert_eq!(drafts(&h.ro).len(), 2);
+
+    // Edited here: pushed to the same Gmail draft.
+    let mine = tidemail_db::types::OutgoingMail {
+        body: "Changed here".into(),
+        draft_rev: edited.draft_rev + 1,
+        simplified: false,
+        ..edited
+    };
+    h.engine.save_draft(&mine).unwrap();
+    until(|| draft_calls(&h) == ["update g1"]).await;
+    assert_eq!(count(&h.ro, "SELECT sync_state FROM drafts WHERE subject = 'Plans v2'"), 0);
+    secs(20).await;
+    assert_eq!(drafts(&h.ro).len(), 2);
+
+    // Deleted (or sent) in Gmail: gone here.
+    h.gmail.drop_draft("g2");
+    until(|| drafts(&h.ro).len() == 1).await;
+    assert!(!tidemail_db::read::get_thread(&h.ro, t).unwrap().unwrap().thread.has_draft);
+}
+
+#[tokio::test(start_paused = true)]
+async fn draft_messages_stored_before_slice_4_are_removed() {
+    let g = FakeGmail::new();
+    big_mailbox(&g);
+    // Label m0 DRAFT, as an older build stored Gmail drafts as mail.
+    let h = setup(cfg(), true, g);
+    until(|| backfill_done(&h.ro)).await;
+    h.ro.execute(
+        "INSERT OR IGNORE INTO labels (account_id, gmail_id, label_key, name, is_system) \
+         VALUES (1, 'DRAFT', 'DRAFT', 'Drafts', 1)",
+        [],
+    )
+    .unwrap();
+    let label: i64 = h
+        .ro
+        .query_row("SELECT id FROM labels WHERE gmail_id = 'DRAFT'", [], |r| r.get(0))
+        .unwrap();
+    let m: i64 = h
+        .ro
+        .query_row("SELECT id FROM messages WHERE gmail_id = 'm0'", [], |r| r.get(0))
+        .unwrap();
+    h.ro.execute(
+        "INSERT INTO message_labels (message_id, label_id) VALUES (?1, ?2)",
+        [m, label],
+    )
+    .unwrap();
+    // The next start imports drafts and drops it.
+    let again = Engine::start_on(
+        Handle::current(),
+        h.path.clone(),
+        h.rec.clone(),
+        Some(Arc::new(FakeProvider {
+            api: h.gmail.clone(),
+            email: "me@example.com".into(),
+        })),
+        cfg(),
+    );
+    until(|| count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id = 'm0'") == 0).await;
+    drop(again);
+}

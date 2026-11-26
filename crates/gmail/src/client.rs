@@ -5,7 +5,7 @@ use std::{sync::Arc, time::Duration};
 use serde::de::DeserializeOwned;
 
 use crate::{
-    cost, AttachmentBody, Error, HistoryList, LabelList, Message, MessageList, Profile, Quota,
+    cost, AttachmentBody, Draft, DraftList, Error, HistoryList, LabelList, Message, MessageList, Profile, Quota,
     Thread, TokenSource,
 };
 
@@ -295,6 +295,50 @@ impl GmailClient {
         self.post(cost::MESSAGES_SEND, "messages/send", &body).await
     }
 
+    pub async fn list_drafts(&self, page_token: Option<&str>) -> Result<DraftList, Error> {
+        let query: Vec<_> = page_token.map(|t| ("pageToken", t.to_string())).into_iter().collect();
+        self.get(cost::DRAFTS_LIST, "drafts", &query).await
+    }
+
+    /// `drafts.create` with a raw RFC 822 message.
+    pub async fn create_draft(&self, raw: &[u8], thread_id: Option<&str>) -> Result<Draft, Error> {
+        self.post(cost::DRAFTS_CREATE, "drafts", &draft_body(None, raw, thread_id))
+            .await
+    }
+
+    /// `drafts.update`: replaces the draft's message (Gmail gives it a new id).
+    pub async fn update_draft(
+        &self,
+        id: &str,
+        raw: &[u8],
+        thread_id: Option<&str>,
+    ) -> Result<Draft, Error> {
+        let url = format!("{}/gmail/v1/users/me/drafts/{id}", self.base);
+        let body = draft_body(Some(id), raw, thread_id);
+        let resp = self
+            .send(cost::DRAFTS_UPDATE, |h| h.put(&url).json(&body))
+            .await?;
+        resp.json().await.map_err(|e| Error::Parse(e.to_string()))
+    }
+
+    /// `drafts.send` with the final content. Like `send_message`, not
+    /// retried after a server error.
+    pub async fn send_draft(
+        &self,
+        id: &str,
+        raw: &[u8],
+        thread_id: Option<&str>,
+    ) -> Result<Message, Error> {
+        self.post(cost::DRAFTS_SEND, "drafts/send", &draft_body(Some(id), raw, thread_id))
+            .await
+    }
+
+    pub async fn delete_draft(&self, id: &str) -> Result<(), Error> {
+        let url = format!("{}/gmail/v1/users/me/drafts/{id}", self.base);
+        self.send(cost::DRAFTS_DELETE, |h| h.delete(&url)).await?;
+        Ok(())
+    }
+
     pub async fn untrash_thread(&self, thread_id: &str) -> Result<Thread, Error> {
         self.post(
             cost::THREADS_UNTRASH,
@@ -303,6 +347,20 @@ impl GmailClient {
         )
         .await
     }
+}
+
+/// Body of `drafts.create` / `update` / `send`.
+fn draft_body(id: Option<&str>, raw: &[u8], thread_id: Option<&str>) -> serde_json::Value {
+    use base64::{engine::general_purpose::URL_SAFE, Engine};
+    let mut message = serde_json::json!({ "raw": URL_SAFE.encode(raw) });
+    if let Some(t) = thread_id {
+        message["threadId"] = t.into();
+    }
+    let mut body = serde_json::json!({ "message": message });
+    if let Some(id) = id {
+        body["id"] = id.into();
+    }
+    body
 }
 
 /// `(format name, query pairs)` for `messages.get`; shared with the batch builder.

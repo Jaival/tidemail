@@ -3,6 +3,7 @@
 //! Also the body prefetch worker.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,7 +16,7 @@ use tokio::time::Instant;
 use crate::actions::reapply_pending;
 use crate::api::{ApiError, Format, GmailApi, RemoteMessage};
 use crate::store::{self, INLINE_MAX};
-use crate::{Error, Inner, Result};
+use crate::{drafts, Error, Inner, Result};
 
 type Db = Arc<Mutex<Connection>>;
 
@@ -65,6 +66,11 @@ struct AccountLoop {
     wake: Arc<tokio::sync::Notify>,
     initialized: bool,
     last_poll: Option<Instant>,
+    /// Gmail drafts may have changed: run `drafts::import` (set at start,
+    /// and when the sync sees a draft message change).
+    drafts_stale: AtomicBool,
+    /// Next draft push / delete (engine clock, ms).
+    next_draft: Option<i64>,
 }
 
 pub async fn run_account(inner: Arc<Inner>, account_id: i64) {
@@ -82,6 +88,8 @@ pub async fn run_account(inner: Arc<Inner>, account_id: i64) {
         db,
         initialized: false,
         last_poll: None,
+        drafts_stale: AtomicBool::new(true),
+        next_draft: None,
     };
     let mut backoff = Duration::from_secs(5);
     loop {
@@ -94,9 +102,13 @@ pub async fn run_account(inner: Arc<Inner>, account_id: i64) {
             Ok(Step::Idle) => {
                 inner.set_state(account_id, AccountSyncState::Idle);
                 backoff = Duration::from_secs(5);
-                let next = a.last_poll.map_or(Duration::ZERO, |t| {
+                let mut next = a.last_poll.map_or(Duration::ZERO, |t| {
                     inner.cfg.poll_interval.saturating_sub(t.elapsed())
                 });
+                if let Some(due) = a.next_draft {
+                    let wait = (due - inner.clock.now_ms()).max(0) as u64;
+                    next = next.min(Duration::from_millis(wait));
+                }
                 tokio::select! {
                     _ = tokio::time::sleep(next) => {}
                     _ = a.wake.notified() => {}
@@ -151,6 +163,7 @@ impl AccountLoop {
         }
         // Bodies of recent mail arrive alongside the metadata backfill, not
         // after it (a big mailbox takes hours of metadata).
+        self.drafts(&*api).await?;
         let listed = self.backfill_page(&*api).await?;
         let bodies = self.body_batch(&*api).await?;
         if listed || bodies || self.resanitize_batch(&*api).await? {
@@ -218,6 +231,22 @@ impl AccountLoop {
             params![self.id, self.inner.clock.now_ms()],
         )?;
         self.inner.notifier.status_changed(self.inner.status());
+        Ok(())
+    }
+
+    // ---- drafts (slice 4) ----
+
+    async fn drafts(&mut self, api: &dyn GmailApi) -> Result<()> {
+        let inner = &self.inner;
+        if self.drafts_stale.swap(false, Ordering::Relaxed) {
+            if let Err(e) = drafts::import(inner, &self.db, self.id, api).await {
+                self.drafts_stale.store(true, Ordering::Relaxed);
+                return Err(e);
+            }
+        }
+        drafts::delete_due(inner, &self.db, self.id, api).await?;
+        drafts::push_due(inner, &self.db, self.id, api).await?;
+        self.next_draft = drafts::next_due(&lock(&self.db), self.id)?;
         Ok(())
     }
 
@@ -359,8 +388,22 @@ impl AccountLoop {
                 .collect();
             {
                 let mut conn = lock(&self.db);
-                let tx = conn.transaction()?;
+                // Draft messages are drafts (`drafts::import`), not mail. A
+                // draft's message that changed or went: sent or edited
+                // elsewhere.
+                let mut stale = false;
                 for m in &fetched {
+                    stale |= m.label_ids.iter().any(|l| l == "DRAFT")
+                        || drafts::is_draft_message(&conn, self.id, &m.id)?;
+                }
+                for g in &gone {
+                    stale |= drafts::is_draft_message(&conn, self.id, g)?;
+                }
+                if stale {
+                    self.drafts_stale.store(true, Ordering::Relaxed);
+                }
+                let tx = conn.transaction()?;
+                for m in fetched.iter().filter(|m| !m.label_ids.iter().any(|l| l == "DRAFT")) {
                     if let Some(t) = thread_by_gmail(&tx, self.id, &m.thread_id)? {
                         affected.touch(&tx, t)?;
                     }
@@ -377,6 +420,11 @@ impl AccountLoop {
         }
         if !deleted.is_empty() {
             let mut conn = lock(&self.db);
+            for g in deleted {
+                if drafts::is_draft_message(&conn, self.id, g)? {
+                    self.drafts_stale.store(true, Ordering::Relaxed);
+                }
+            }
             let tx = conn.transaction()?;
             for g in deleted {
                 self.delete_local(&tx, g, &mut affected)?;

@@ -21,6 +21,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0008_outbox.sql"),
     include_str!("../migrations/0009_message_headers.sql"),
     include_str!("../migrations/0010_drafts.sql"),
+    include_str!("../migrations/0011_drafts_sync.sql"),
 ];
 
 /// Schema version this build expects.

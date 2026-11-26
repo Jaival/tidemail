@@ -7,7 +7,8 @@
 //! - Retry 429 / 403 `rateLimitExceeded` inside the adapter (quota is 250
 //!   units/user/s) and only return `ApiError::RateLimited` when giving up.
 //! - Return `ApiError::Offline` for transport errors, `ApiError::Auth` for
-//!   401 / revoked tokens, `ApiError::HistoryExpired` for 404 on `history.list`.
+//!   401 / revoked tokens, `ApiError::HistoryExpired` for 404 on `history.list`,
+//!   `ApiError::NotFound` for 404 on `drafts.update` / `drafts.send`.
 //! - `get_messages` takes at most 50 ids (one batch request). Ids that Gmail
 //!   reports as 404 are left out of the result; any other per-id failure fails
 //!   the whole call.
@@ -26,6 +27,9 @@ pub enum ApiError {
     HistoryExpired,
     #[error("rate limited")]
     RateLimited,
+    /// 404 on a draft (deleted or sent elsewhere).
+    #[error("not found")]
+    NotFound,
     /// Gmail is not set up (`config.toml` missing or invalid).
     #[error("setup: {0}")]
     Setup(String),
@@ -100,6 +104,8 @@ pub struct RemoteMessage {
     pub from: String,
     pub to: String,
     pub cc: String,
+    /// Only drafts carry it (`Format::Full`).
+    pub bcc: String,
     pub subject: String,
     /// Raw `Reply-To`, `Message-ID`, `References`, `In-Reply-To` (empty when
     /// absent). Replies use them.
@@ -124,6 +130,13 @@ pub struct HistoryPage {
     pub next_page_token: Option<String>,
     /// Mailbox history id as of this response.
     pub history_id: String,
+}
+
+/// A Gmail draft: its id and its current message.
+#[derive(Debug, Clone)]
+pub struct RemoteDraft {
+    pub id: String,
+    pub message: MessageRef,
 }
 
 #[derive(Debug, Clone)]
@@ -163,6 +176,21 @@ pub trait GmailApi: Send + Sync {
     async fn threads_untrash(&self, thread_id: &str) -> ApiResult<()>;
     /// `messages.send`; returns Gmail's ids of the sent message.
     async fn messages_send(&self, raw: &[u8], thread_id: Option<&str>) -> ApiResult<MessageRef>;
+    /// `drafts.list`, every page.
+    async fn drafts_list(&self) -> ApiResult<Vec<RemoteDraft>>;
+    async fn drafts_create(&self, raw: &[u8], thread_id: Option<&str>) -> ApiResult<RemoteDraft>;
+    /// `ApiError::NotFound` when the draft is gone.
+    async fn drafts_update(
+        &self,
+        id: &str,
+        raw: &[u8],
+        thread_id: Option<&str>,
+    ) -> ApiResult<RemoteDraft>;
+    /// Sends the draft with this content; `ApiError::NotFound` when it is gone.
+    async fn drafts_send(&self, id: &str, raw: &[u8], thread_id: Option<&str>)
+        -> ApiResult<MessageRef>;
+    /// A draft that is already gone counts as deleted.
+    async fn drafts_delete(&self, id: &str) -> ApiResult<()>;
 }
 
 #[derive(Debug, Clone)]

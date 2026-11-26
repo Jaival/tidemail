@@ -316,6 +316,65 @@ async fn typed_calls_parse_fixtures() {
 }
 
 #[tokio::test]
+async fn drafts_endpoints_send_raw_and_thread() {
+    let server = MockServer::start().await;
+    let c = client(&server).await;
+    let api = "/gmail/v1/users/me";
+    // "hi" in base64url.
+    let message = json!({"raw": "aGk=", "threadId": "t1"});
+    let draft = json!({"id": "r1", "message": {"id": "m1", "threadId": "t1"}});
+    Mock::given(method("GET"))
+        .and(path(format!("{api}/drafts")))
+        .and(query_param("pageToken", "p2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"drafts": [draft]})))
+        .mount(&server)
+        .await;
+    let list = c.list_drafts(Some("p2")).await.unwrap();
+    assert_eq!((list.drafts[0].id.as_str(), list.drafts[0].message.id.as_str()), ("r1", "m1"));
+    assert!(list.next_page_token.is_none());
+
+    Mock::given(method("POST"))
+        .and(path(format!("{api}/drafts")))
+        .and(wiremock::matchers::body_json(json!({"message": message})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(draft.clone()))
+        .mount(&server)
+        .await;
+    assert_eq!(c.create_draft(b"hi", Some("t1")).await.unwrap().id, "r1");
+
+    Mock::given(method("PUT"))
+        .and(path(format!("{api}/drafts/r1")))
+        .and(wiremock::matchers::body_json(json!({"id": "r1", "message": message})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(draft))
+        .mount(&server)
+        .await;
+    assert_eq!(c.update_draft("r1", b"hi", Some("t1")).await.unwrap().message.id, "m1");
+
+    Mock::given(method("POST"))
+        .and(path(format!("{api}/drafts/send")))
+        .and(wiremock::matchers::body_json(json!({"id": "r1", "message": {"raw": "aGk="}})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "m1", "threadId": "t1"})))
+        .mount(&server)
+        .await;
+    assert_eq!(c.send_draft("r1", b"hi", None).await.unwrap().id, "m1");
+
+    Mock::given(method("DELETE"))
+        .and(path(format!("{api}/drafts/r1")))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&server)
+        .await;
+    c.delete_draft("r1").await.unwrap();
+    Mock::given(method("DELETE"))
+        .and(path(format!("{api}/drafts/gone")))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({"error": {"code": 404}})))
+        .mount(&server)
+        .await;
+    assert!(matches!(
+        c.delete_draft("gone").await,
+        Err(Error::Api { status: 404, .. })
+    ));
+}
+
+#[tokio::test]
 async fn history_404_is_history_expired() {
     let server = MockServer::start().await;
     let c = client(&server).await;

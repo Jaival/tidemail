@@ -70,6 +70,8 @@ pub struct Compose {
     /// Set for reply / reply all / forward; its `quote` is the collapsed one.
     reply: Option<ReplyRef>,
     error: Option<SharedString>,
+    /// Opened from a draft edited in Gmail (its HTML became plain text).
+    simplified: bool,
     /// `drafts.key` of this form.
     draft_key: String,
     /// Revision of the last draft write.
@@ -152,6 +154,7 @@ impl Compose {
             subject,
             body,
             error: None,
+            simplified: mail.simplified,
             draft_key,
             rev,
             has_draft,
@@ -267,6 +270,7 @@ impl Compose {
             reply: self.reply.clone(),
             draft_key: self.draft_key.clone(),
             draft_rev: 0,
+            simplified: self.simplified,
         }
     }
 
@@ -452,6 +456,16 @@ impl Render for Compose {
                             .child(self.row("Bcc", input(&self.bcc), cx))
                     })
                     .child(self.row("Subject", input(&self.subject), cx))
+                    .when(self.simplified, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .pt_2()
+                                .text_size(px(ui::TEXT_SM))
+                                .text_color(c.muted_fg)
+                                .child("Edited outside Tidemail; formatting simplified."),
+                        )
+                    })
                     .child(
                         div()
                             .flex_1()

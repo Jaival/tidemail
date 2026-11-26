@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use tidemail_gmail as gm;
 use tidemail_sync::api::{
     ApiError, ApiResult, Format, GmailApi, GmailProvider, HistoryPage, IdPage, MessageRef, Profile,
-    RemoteAttachment, RemoteBody, RemoteLabel, RemoteMessage, SignedInAccount,
+    RemoteAttachment, RemoteDraft, RemoteBody, RemoteLabel, RemoteMessage, SignedInAccount,
 };
 
 /// Rounds of resubmitting per-part rate-limited batch calls before giving up.
@@ -28,6 +28,24 @@ fn map_err(e: gm::Error) -> ApiError {
         gm::Error::RateLimited => ApiError::RateLimited,
         gm::Error::Config(e) => ApiError::Setup(e),
         e => ApiError::Other(e.to_string()),
+    }
+}
+
+/// Like `map_err`; 404 is `ApiError::NotFound` (drafts).
+fn map_draft_err(e: gm::Error) -> ApiError {
+    match e {
+        gm::Error::Api { status: 404, .. } => ApiError::NotFound,
+        e => map_err(e),
+    }
+}
+
+fn to_draft(d: gm::Draft) -> RemoteDraft {
+    RemoteDraft {
+        id: d.id,
+        message: MessageRef {
+            id: d.message.id,
+            thread_id: d.message.thread_id,
+        },
     }
 }
 
@@ -72,6 +90,7 @@ fn to_remote(m: gm::Message, format: Format) -> Result<RemoteMessage, gm::Error>
         from: header("From"),
         to: header("To"),
         cc: header("Cc"),
+        bcc: header("Bcc"),
         subject: header("Subject"),
         reply_to: header("Reply-To"),
         message_id: header("Message-ID"),
@@ -321,6 +340,62 @@ impl GmailApi for Api {
             id: m.id,
             thread_id: m.thread_id,
         })
+    }
+
+    async fn drafts_list(&self) -> ApiResult<Vec<RemoteDraft>> {
+        let mut out = Vec::new();
+        let mut token: Option<String> = None;
+        loop {
+            let page = self.0.list_drafts(token.as_deref()).await.map_err(map_err)?;
+            out.extend(page.drafts.into_iter().map(to_draft));
+            token = page.next_page_token;
+            if token.is_none() {
+                return Ok(out);
+            }
+        }
+    }
+
+    async fn drafts_create(&self, raw: &[u8], thread_id: Option<&str>) -> ApiResult<RemoteDraft> {
+        let d = self.0.create_draft(raw, thread_id).await.map_err(map_err)?;
+        Ok(to_draft(d))
+    }
+
+    async fn drafts_update(
+        &self,
+        id: &str,
+        raw: &[u8],
+        thread_id: Option<&str>,
+    ) -> ApiResult<RemoteDraft> {
+        let d = self
+            .0
+            .update_draft(id, raw, thread_id)
+            .await
+            .map_err(map_draft_err)?;
+        Ok(to_draft(d))
+    }
+
+    async fn drafts_send(
+        &self,
+        id: &str,
+        raw: &[u8],
+        thread_id: Option<&str>,
+    ) -> ApiResult<MessageRef> {
+        let m = self
+            .0
+            .send_draft(id, raw, thread_id)
+            .await
+            .map_err(map_draft_err)?;
+        Ok(MessageRef {
+            id: m.id,
+            thread_id: m.thread_id,
+        })
+    }
+
+    async fn drafts_delete(&self, id: &str) -> ApiResult<()> {
+        match self.0.delete_draft(id).await.map_err(map_draft_err) {
+            Err(ApiError::NotFound) => Ok(()),
+            other => other,
+        }
     }
 }
 

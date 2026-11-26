@@ -441,9 +441,34 @@ Local drafts and autosave. Commits `f43a05d` + header fix.
 - Discard from the Drafts list reads the row first (`open_draft`), which also takes a failed send out of the outbox. Fine for now; slice 4 may want a plain read.
 - Sign-out warning "N drafts and M unsent messages" still not done (drafts go with the account by cascade).
 
+## Phase 3 slice 4 status (2026-11-26, branch `phase3`, not pushed)
+
+Gmail drafts two-way sync. Runs in each account's sync loop (`crates/sync/src/drafts.rs`, called from `AccountLoop::drafts`), so pushes and imports of one account never race.
+
+- **Migration 0011**: `drafts.push_at` (engine clock, ms) plus indexes. `sync_state` 1 = came from Gmail (formatting simplified).
+- **Push**: every local write (`save_draft`, `discard_draft`, `queue_send` for after an undo) sets `push_at` = now + 3 s (`DRAFT_PUSH_DELAY`) and wakes the account loop; the idle sleep also waits for the next draft job. Due rows (not sending, not discarded) go out with `drafts.create`, or `drafts.update` when a Gmail id exists (404 → create again). The raw message is the send builder's (`outbox::build`, now shared): your text plus the reply quote, threading headers, `threadId`. `push_at` is cleared only when no newer local write came during the call. A half-typed address (`Error::Invalid`) keeps the draft local until the next save. Offline / sign-in / rate limit stop the step (loop backoff); other errors retry in 60 s. A create that finishes after the row went (sent or deleted) deletes the new Gmail draft.
+- **Send**: a draft with a Gmail id is sent with `drafts.send` (same raw, `threadId`); 404 (deleted elsewhere) falls back to `messages.send`.
+- **Discard / delete**: rows with a Gmail id are not purged locally; after the 5 s undo window the loop calls `drafts.delete`, then deletes the row. `delete_draft` (compose emptied) hides such a row and lets the loop delete it at once. `restore_draft` only works inside the window now (rows with a Gmail id outlive it).
+- **Import**: `drafts.list` at loop start and whenever the sync sees a message with `DRAFT`, or a change to / deletion of a draft's last saved message id. New Gmail draft → new row (`format=full`; text part, else `html_to_text`; To / Cc / Bcc / Subject; a reply when its Gmail thread is stored, `Fwd:` → forward; `simplified`). Message id differs from ours → edited elsewhere → the row is overwritten (same key), unless a newer local edit waits to be pushed (last edit wins). Gone from Gmail → the row goes (one being sent loses its Gmail id; one with unpushed local edits is created again).
+- **Gmail draft messages are not mail**: `apply_remote` skips messages with `DRAFT`; the import deletes ones an older build stored (`messages` + FTS).
+- **API**: `GmailApi::drafts_list / create / update / send / delete`, `ApiError::NotFound`, `RemoteMessage::bcc`. `GmailClient::list_drafts / create_draft / update_draft (PUT) / send_draft / delete_draft`; costs 5 / 10 / 15 / 100 / 10. Adapter maps 404 to `NotFound`; delete of a missing draft is OK.
+- **Compose**: `OutgoingMail::simplified` (serde default); compose shows "Edited outside Tidemail; formatting simplified." under Subject. `StateEvent::ReopenCompose` boxes its mail (clippy `large_enum_variant`).
+- Tests: 8 engine tests (push after idle + update in place and no duplicate import, half-typed address stays local, `drafts.send`, deleted elsewhere then `messages.send`, discard + undo + delete after window, emptied draft deleted, Gmail drafts in / edited / edited here / deleted, old DRAFT messages removed), 1 wiremock test of the five endpoints.
+- Checks: `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` pass.
+- **Not checked against real Gmail**, and the compose note is not checked by screenshot (bench.db has no Gmail drafts). Check: write a draft here, see it in Gmail web after ~3 s; edit it there, reopen here; send it, see one message in Sent and no draft left.
+
+### Open decisions (slice 4)
+
+- An open compose is not refreshed when Gmail's edit comes in; its next save overwrites Gmail's version (last edit wins by time of write).
+- Each push makes the next poll run one `drafts.list` (the sync sees our new draft message). 5 units; fine unless it shows in quota logs.
+- Imported reply drafts keep the quote inline in the body (no collapsed "…"); a reply whose thread is not stored (outside the sync window) imports as a new message, and sending it loses `In-Reply-To` / `threadId`.
+- Attachments of Gmail drafts are dropped on import (slice 7).
+- A Gmail error other than offline / auth on `drafts.delete` still deletes the local row; the next import may bring the draft back.
+- Gmail draft ids are not refetched by the full diff / backfill guard (`messages` lookup), so draft message ids are fetched again on each full diff. Cheap; not handled.
+
 ## Next
 
-1. Phase 3 slice 4: Gmail drafts two-way sync (`drafts.create` / `update` after 3 s idle, import Gmail drafts into `drafts`, `drafts.send`, `drafts.delete` after the discard window). Phase 2 leftovers ("Not done yet") stay open.
+1. Phase 3 slice 5: Markdown to HTML (`pulldown-cmark`, `multipart/alternative`) and per-account signatures; HTML `gmail_quote` for replies; dimmed Markdown markers in the editor. Phase 2 leftovers ("Not done yet") stay open.
 2. Open from 1G-U3b:
    - `plainTextMono` defaults to on (the plan listed the interface font for plain-text mail). On, because plain-text mail is where keys and logs arrive and masking only works in the code font. Flip the default if plain-text letters read worse in mono.
    - Raw headers (the plan's other code-font use) do not exist yet; use the code font when they do.

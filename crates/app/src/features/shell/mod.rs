@@ -90,7 +90,7 @@ impl Shell {
                 },
                 cx,
             ),
-            StateEvent::ReopenCompose(mail) => this.open_compose(mail.clone(), window, cx),
+            StateEvent::ReopenCompose(mail) => this.open_compose((**mail).clone(), window, cx),
             StateEvent::DraftDiscarded { key, reopen } => this.show_toast(
                 Toast {
                     text: "Draft discarded".into(),

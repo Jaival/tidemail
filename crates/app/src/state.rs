@@ -99,7 +99,7 @@ pub enum StateEvent {
     },
     /// Open compose with this message (reply / forward, undo send, edit a
     /// failed send).
-    ReopenCompose(OutgoingMail),
+    ReopenCompose(Box<OutgoingMail>),
     /// A draft was discarded; `key` restores it (undo toast). `reopen`: it
     /// was open in compose, so undo opens it again.
     DraftDiscarded { key: String, reopen: bool },
@@ -312,7 +312,7 @@ impl AppState {
             let _ = this.update(cx, |_, cx| match result {
                 Ok(src) => {
                     let date = format::quote_date(src.date_ms);
-                    cx.emit(StateEvent::ReopenCompose(tidemail_sync::reply_mail(&src, kind, &date)))
+                    cx.emit(StateEvent::ReopenCompose(Box::new(tidemail_sync::reply_mail(&src, kind, &date))))
                 }
                 Err(e) => cx.emit(StateEvent::ActionFailed {
                     text: format!("Cannot reply. {}", format::user_error(&e)).into(),
@@ -350,7 +350,7 @@ impl AppState {
                     cx.emit(StateEvent::ActionFailed {
                         text: format!("Not sent. {}", format::user_error(&e)).into(),
                     });
-                    cx.emit(StateEvent::ReopenCompose(mail));
+                    cx.emit(StateEvent::ReopenCompose(Box::new(mail)));
                 }
             });
         })
@@ -365,7 +365,7 @@ impl AppState {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |_, cx| match result {
-                Ok(Some(mail)) => cx.emit(StateEvent::ReopenCompose(mail)),
+                Ok(Some(mail)) => cx.emit(StateEvent::ReopenCompose(Box::new(mail))),
                 Ok(None) => cx.emit(StateEvent::Notice {
                     text: "Too late to undo: the message is on its way".into(),
                 }),
@@ -433,7 +433,7 @@ impl AppState {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |_, cx| match result {
-                Ok(Some(mail)) if reopen => cx.emit(StateEvent::ReopenCompose(mail)),
+                Ok(Some(mail)) if reopen => cx.emit(StateEvent::ReopenCompose(Box::new(mail))),
                 Ok(Some(_)) => {}
                 Ok(None) => cx.emit(StateEvent::Notice {
                     text: "Too late to undo: the draft is deleted".into(),
@@ -453,7 +453,7 @@ impl AppState {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |_, cx| match result {
-                Ok(Some(mail)) => cx.emit(StateEvent::ReopenCompose(mail)),
+                Ok(Some(mail)) => cx.emit(StateEvent::ReopenCompose(Box::new(mail))),
                 Ok(None) => {}
                 Err(e) => cx.emit(StateEvent::ActionFailed {
                     text: format!("Cannot open the draft. {}", format::user_error(&e)).into(),

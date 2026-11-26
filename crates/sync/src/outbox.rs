@@ -110,6 +110,56 @@ fn confirm(conn: &Connection, id: i64, account_id: i64, sent: &MessageRef) -> Re
     Ok(vec![local_thread, target])
 }
 
+/// A message built from compose's fields.
+pub(crate) struct Built {
+    pub raw: Vec<u8>,
+    pub from: Mailbox,
+    pub to: Vec<Mailbox>,
+    pub cc: Vec<Mailbox>,
+    /// What is sent: your text, then the quote of a reply.
+    pub body: String,
+}
+
+/// The RFC 822 message for `mail` (send, and drafts saved to Gmail).
+/// Address errors are `Error::Invalid`.
+pub(crate) fn build(conn: &Connection, mail: &OutgoingMail, now: i64) -> Result<Built> {
+    let list = |s: &str| parse_addresses(s).map_err(Error::Invalid);
+    let (to, cc, bcc) = (list(&mail.to)?, list(&mail.cc)?, list(&mail.bcc)?);
+    let (email, name): (String, Option<String>) = conn
+        .prepare_cached("SELECT email, display_name FROM accounts WHERE id = ?1")?
+        .query_row([mail.account_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?
+        .ok_or_else(|| Error::NotFound(format!("account {}", mail.account_id)))?;
+    let from = Mailbox {
+        name: name.unwrap_or_default(),
+        email,
+    };
+    let reply = mail.reply.clone().unwrap_or_default();
+    let body = match reply.quote.as_str() {
+        "" => mail.body.clone(),
+        quote => format!("{}\n\n{quote}", mail.body.trim_end()),
+    };
+    let raw = PlainMessage {
+        from: &from,
+        to: &to,
+        cc: &cc,
+        bcc: &bcc,
+        subject: &mail.subject,
+        body: &body,
+        date_ms: now,
+        in_reply_to: &reply.in_reply_to,
+        references: &reply.references,
+    }
+    .to_rfc822();
+    Ok(Built {
+        raw,
+        from,
+        to,
+        cc,
+        body,
+    })
+}
+
 /// `pending, queued_offline, failed` for `SyncStatus`.
 pub fn status(conn: &Connection) -> Result<(u32, u32, Vec<FailedSend>)> {
     let (pending, offline): (u32, u32) = conn
@@ -142,8 +192,8 @@ impl Inner {
     /// come back as `Error::Invalid` before anything is stored.
     pub fn queue_send(&self, mut mail: OutgoingMail) -> Result<SendTicket> {
         let list = |s: &str| parse_addresses(s).map_err(Error::Invalid);
-        let (to, cc, bcc) = (list(&mail.to)?, list(&mail.cc)?, list(&mail.bcc)?);
-        if to.is_empty() && cc.is_empty() && bcc.is_empty() {
+        if list(&mail.to)?.is_empty() && list(&mail.cc)?.is_empty() && list(&mail.bcc)?.is_empty()
+        {
             return Err(Error::Invalid("Add at least one recipient".into()));
         }
         let now = self.clock.now_ms();
@@ -158,40 +208,23 @@ impl Inner {
         }
         let mut conn = self.fg();
         let tx = conn.transaction()?;
-        let (email, name): (String, Option<String>) = tx
-            .prepare_cached("SELECT email, display_name FROM accounts WHERE id = ?1")?
-            .query_row([mail.account_id], |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()?
-            .ok_or_else(|| Error::NotFound(format!("account {}", mail.account_id)))?;
-        let from = Mailbox {
-            name: name.unwrap_or_default(),
-            email,
-        };
+        let Built {
+            raw,
+            from,
+            to,
+            cc,
+            body,
+        } = build(&tx, &mail, now)?;
         let reply = mail.reply.clone().unwrap_or_default();
-        // What is sent: your text, then the quote of a reply.
-        let body = match reply.quote.as_str() {
-            "" => mail.body.clone(),
-            quote => format!("{}\n\n{quote}", mail.body.trim_end()),
-        };
-        let raw = PlainMessage {
-            from: &from,
-            to: &to,
-            cc: &cc,
-            bcc: &bcc,
-            subject: &mail.subject,
-            body: &body,
-            date_ms: now,
-            in_reply_to: &reply.in_reply_to,
-            references: &reply.references,
-        }
-        .to_rfc822();
         tx.prepare_cached(
             "INSERT INTO outbox (account_id, mail_json, raw, next_attempt_at, created_at) \
              VALUES (?1, ?2, ?3, ?4, ?5)",
         )?
         .execute(params![mail.account_id, serde_json::to_string(&mail)?, raw, due, now])?;
         let id = tx.last_insert_rowid();
-        crate::drafts::upsert(&tx, &mail, Some(id))?;
+        // After an undo it goes to Gmail as a draft again.
+        let push_at = now + crate::drafts::DRAFT_PUSH_DELAY.as_millis() as i64;
+        crate::drafts::upsert(&tx, &mail, Some(id), push_at)?;
         let local = format!("{LOCAL_PREFIX}{id}");
         // A reply goes into its original's thread (same account only: a
         // Gmail thread id means nothing to another account).
@@ -339,7 +372,7 @@ impl Inner {
     }
 
     async fn send_queued(&self, db: &Mutex<Connection>, id: i64) -> Result<()> {
-        let (account_id, raw, attempts, gmail_thread, api) = {
+        let (account_id, raw, attempts, gmail_thread, gmail_draft, api) = {
             let conn = db.lock().expect("lock");
             let (account_id, raw, attempts): (i64, Vec<u8>, u32) = conn
                 .prepare_cached("SELECT account_id, raw, attempts FROM outbox WHERE id = ?1")?
@@ -358,12 +391,25 @@ impl Inner {
                 "UPDATE outbox SET attempts = ?2 WHERE id = ?1",
                 params![id, attempts + 1],
             )?;
+            // A draft saved to Gmail is sent with `drafts.send` (Gmail
+            // removes the draft).
+            let gmail_draft: Option<String> = conn
+                .prepare_cached("SELECT gmail_draft_id FROM drafts WHERE outbox_id = ?1")?
+                .query_row([id], |r| r.get(0))
+                .optional()?
+                .flatten();
             let api = self.api_for(&conn, account_id);
-            (account_id, raw, attempts, gmail_thread, api)
+            (account_id, raw, attempts, gmail_thread, gmail_draft, api)
         };
-        let result = match api {
-            Ok(api) => api.messages_send(&raw, gmail_thread.as_deref()).await,
-            Err(e) => Err(e),
+        let thread = gmail_thread.as_deref();
+        let result = match (api, gmail_draft) {
+            (Ok(api), Some(draft)) => match api.drafts_send(&draft, &raw, thread).await {
+                // Deleted or sent elsewhere: send it as a new message.
+                Err(ApiError::NotFound) => api.messages_send(&raw, thread).await,
+                r => r,
+            },
+            (Ok(api), None) => api.messages_send(&raw, thread).await,
+            (Err(e), _) => Err(e),
         };
         let now = self.clock.now_ms();
         let threads = {
