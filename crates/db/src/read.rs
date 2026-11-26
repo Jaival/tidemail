@@ -106,7 +106,7 @@ pub fn thread_row(r: &Row) -> Result<ThreadRow> {
 
 pub fn list_accounts(conn: &Connection) -> Result<Vec<Account>> {
     let mut st = conn.prepare_cached(
-        "SELECT id, email, display_name, color FROM accounts ORDER BY sort_order, id",
+        "SELECT id, email, display_name, color, signature FROM accounts ORDER BY sort_order, id",
     )?;
     let rows = st.query_map([], |r| {
         Ok(Account {
@@ -114,6 +114,7 @@ pub fn list_accounts(conn: &Connection) -> Result<Vec<Account>> {
             email: r.get(1)?,
             display_name: r.get(2)?,
             color: r.get(3)?,
+            signature: r.get(4)?,
         })
     })?;
     rows.collect()

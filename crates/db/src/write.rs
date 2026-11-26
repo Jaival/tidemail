@@ -20,6 +20,13 @@ pub fn insert_account(conn: &Connection, a: &NewAccount) -> Result<i64> {
     Ok(conn.last_insert_rowid())
 }
 
+/// The account's signature (Markdown subset; empty: none).
+pub fn set_signature(conn: &Connection, account_id: i64, signature: &str) -> Result<()> {
+    conn.prepare_cached("UPDATE accounts SET signature = ?2 WHERE id = ?1")?
+        .execute(params![account_id, signature])?;
+    Ok(())
+}
+
 /// Key used in `thread_labels`: system labels are shared across accounts.
 pub fn label_key(account_id: i64, gmail_id: &str, is_system: bool) -> String {
     if is_system {
@@ -290,6 +297,21 @@ mod tests {
     use super::*;
     use crate::read;
     use crate::types::View;
+
+    #[test]
+    fn signature_round_trips() {
+        let conn = crate::open_in_memory().unwrap();
+        let new = |email| NewAccount { email, display_name: None, color: "#f00", sort_order: 0 };
+        let a = insert_account(&conn, &new("a@x.com")).unwrap();
+        insert_account(&conn, &new("b@x.com")).unwrap();
+        set_signature(&conn, a, "Ann\n*Tide*").unwrap();
+        let sigs: Vec<String> = read::list_accounts(&conn)
+            .unwrap()
+            .into_iter()
+            .map(|a| a.signature)
+            .collect();
+        assert_eq!(sigs, ["Ann\n*Tide*", ""]);
+    }
 
     #[test]
     fn recompute_builds_thread_and_labels() {

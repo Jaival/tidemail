@@ -12,6 +12,9 @@ pub struct Account {
     pub email: String,
     pub display_name: Option<String>,
     pub color: String,
+    /// Added under new messages, replies and forwards (Markdown subset).
+    #[serde(default)]
+    pub signature: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

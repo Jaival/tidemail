@@ -398,6 +398,17 @@ impl AppState {
         .detach();
     }
 
+    /// Set an account's signature (here at once, in the database after).
+    pub fn set_signature(&mut self, account_id: i64, signature: String, cx: &mut Context<Self>) {
+        match self.accounts.iter_mut().find(|a| a.id == account_id) {
+            Some(a) if a.signature != signature => a.signature = signature.clone(),
+            _ => return,
+        }
+        self.draft_write("Saving the signature", cx, move |e| {
+            e.set_signature(account_id, &signature)
+        });
+    }
+
     /// Save compose's fields as its draft (`mail.draft_key`, `draft_rev`).
     pub fn save_draft(&mut self, mail: OutgoingMail, cx: &mut Context<Self>) {
         self.draft_write("Saving the draft", cx, move |e| e.save_draft(&mail));

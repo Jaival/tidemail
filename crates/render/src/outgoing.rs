@@ -343,6 +343,9 @@ mod tests {
         let marks: Vec<&str> = markdown_markers(text).into_iter().map(|r| &text[r]).collect();
         assert_eq!(marks, ["**", "**", "_", "_", "`", "`", "[", "](https://f)", "-", ">"]);
         assert!(markdown_markers("plain *text with no close").is_empty());
+        let text = "Hi **Ann**, see _this_ and `code`.\n- one\n> quoted <b>raw</b>\n\n-- \n**Alex**\n_Personal_ - [site](https://a.x)";
+        let marks: Vec<&str> = markdown_markers(text).into_iter().map(|r| &text[r]).collect();
+        assert_eq!(marks, ["**", "**", "_", "_", "`", "`", "-", ">", "**", "**", "_", "_", "[", "](https://a.x)"]);
         // Multi-byte text next to markers keeps char boundaries.
         let text = "**héllo** [ü](https://ü.x)";
         for r in markdown_markers(text) {

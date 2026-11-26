@@ -22,6 +22,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0009_message_headers.sql"),
     include_str!("../migrations/0010_drafts.sql"),
     include_str!("../migrations/0011_drafts_sync.sql"),
+    include_str!("../migrations/0012_account_signature.sql"),
 ];
 
 /// Schema version this build expects.

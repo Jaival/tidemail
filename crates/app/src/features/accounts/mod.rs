@@ -2,12 +2,21 @@
 //! the last 6 months of mail on this PC (`sync::Config::sync_window`). Per
 //! account it shows how far back the mail goes, the backfill progress, and
 //! buttons to download older mail, with what that costs above them.
+//! Each account's signature (Markdown subset) is edited here too; it saves
+//! once typing stops.
 
+use std::time::Duration;
+
+use gpui_kit::component::{
+    input::{Editor, EditorState, InputEvent},
+    ActiveTheme,
+};
 use gpui_kit::{prelude::FluentBuilder, *};
 use tidemail_db::types::{Account, AccountSync};
 
 use crate::{
     actions::OpenThread,
+    features::compose::prose_editor,
     format,
     state::{AppState, Overlay, StateEvent},
     theme::{colors, Colors},
@@ -15,6 +24,8 @@ use crate::{
 };
 
 const DAY_MS: i64 = 86_400_000;
+/// Save a signature this long after the last key.
+const SIGNATURE_SAVE: Duration = Duration::from_millis(500);
 
 /// "Download older mail" choices: label and days back (`None`: all mail).
 const CHOICES: [(&str, Option<i64>); 3] = [
@@ -35,7 +46,10 @@ const DISCLAIMER: [&str; 5] = [
 pub struct AccountsPanel {
     state: Entity<AppState>,
     focus: FocusHandle,
-    _subscription: Subscription,
+    /// Signature field per account id.
+    signatures: Vec<(i64, Entity<EditorState>)>,
+    save: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl AccountsPanel {
@@ -52,14 +66,70 @@ impl AccountsPanel {
         });
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        Self {
+        let mut this = Self {
             state,
             focus,
-            _subscription: sub,
+            signatures: Vec::new(),
+            save: None,
+            _subscriptions: vec![sub],
+        };
+        this.sync_fields(window, cx);
+        this
+    }
+
+    /// A signature field for every account (accounts can come and go).
+    fn sync_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let accounts = self.state.read(cx).accounts.clone();
+        self.signatures.retain(|(id, _)| accounts.iter().any(|a| a.id == *id));
+        for a in accounts {
+            if self.signatures.iter().any(|(id, _)| *id == a.id) {
+                continue;
+            }
+            let text = a.signature.clone();
+            let field = cx.new(|cx| {
+                prose_editor(window, cx)
+                    .placeholder("Signature, e.g. your name and title")
+                    .default_value(text)
+            });
+            let id = a.id;
+            self._subscriptions
+                .push(cx.subscribe(&field, move |this, _, e: &InputEvent, cx| {
+                    if matches!(e, InputEvent::Change) {
+                        this.schedule_save(id, cx);
+                    }
+                }));
+            self.signatures.push((id, field));
         }
     }
 
-    fn close(&self, cx: &mut Context<Self>) {
+    fn schedule_save(&mut self, account_id: i64, cx: &mut Context<Self>) {
+        self.save = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SIGNATURE_SAVE).await;
+            let _ = this.update(cx, |this, cx| this.save_signature(account_id, cx));
+        }));
+    }
+
+    fn save_signature(&mut self, account_id: i64, cx: &mut Context<Self>) {
+        let Some((_, field)) = self.signatures.iter().find(|(id, _)| *id == account_id) else {
+            return;
+        };
+        let text = field.read(cx).value().trim_end().to_string();
+        self.state
+            .update(cx, |s, cx| s.set_signature(account_id, text, cx));
+    }
+
+    /// Save signatures now (the panel is closing).
+    pub fn flush(&mut self, cx: &mut Context<Self>) {
+        if self.save.take().is_some() {
+            let ids: Vec<i64> = self.signatures.iter().map(|(id, _)| *id).collect();
+            for id in ids {
+                self.save_signature(id, cx);
+            }
+        }
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.flush(cx);
         self.state
             .update(cx, |s, cx| s.close_overlay(&Overlay::Accounts, cx));
     }
@@ -168,11 +238,36 @@ impl AccountsPanel {
                         })),
                 )
             })
+            .when_some(
+                self.signatures.iter().find(|(i, _)| *i == id).map(|(_, f)| f),
+                |d, field| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .text_size(px(ui::TEXT_SM))
+                                    .child("Signature (bold, italic, links as in mail):"),
+                            )
+                            .child(
+                                div().h(px(84.)).child(
+                                    Editor::new(field)
+                                        .font_family(cx.theme().font_family.clone())
+                                        .text_size(px(ui::TEXT_SM + 1.))
+                                        .h_full(),
+                                ),
+                            ),
+                    )
+                },
+            )
     }
 }
 
 impl Render for AccountsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_fields(window, cx);
         let c = *colors(cx);
         let now = tidemail_db::now_ms();
         let (accounts, status) = {

@@ -11,6 +11,14 @@
 //! typing stops and when it closes (Esc). Every write carries the form's
 //! `draft_key` and a newer revision, so writes that finish out of order
 //! keep the newest text. A form with nothing of yours in it is not kept.
+//!
+//! Markdown (slice 5): the body is the Markdown subset, its markers dimmed
+//! (`markdown`); the send builder renders it to HTML. A new form gets the
+//! account's signature under an empty first line; changing From swaps it.
+
+mod markdown;
+
+pub use markdown::prose_editor;
 
 use std::{
     cell::Cell,
@@ -25,6 +33,7 @@ use gpui_kit::component::{
 use gpui_kit::{prelude::FluentBuilder, *};
 use tidemail_db::types::{OutgoingMail, ReplyKind, ReplyRef};
 use tidemail_gmail::compose::parse_addresses;
+use tidemail_render::outgoing;
 
 use crate::{
     actions::{FocusNextField, FocusPrevField, SendMail},
@@ -47,10 +56,10 @@ pub enum ComposeEvent {
     Close,
 }
 
-/// Nothing of yours to keep: no text, and for a new message no recipient
-/// or subject either.
-fn blank(m: &OutgoingMail) -> bool {
-    m.body.trim().is_empty()
+/// Nothing of yours to keep: no text (the account's `signature` does not
+/// count), and for a new message no recipient or subject either.
+fn blank(m: &OutgoingMail, signature: &str) -> bool {
+    outgoing::swap_signature(&m.body, signature, "").trim().is_empty()
         && (m.reply.is_some()
             || m.to.is_empty() && m.cc.is_empty() && m.bcc.is_empty() && m.subject.is_empty())
 }
@@ -107,30 +116,36 @@ impl Compose {
         let cc = field("Cc", &mail.cc, window, cx);
         let bcc = field("Bcc", &mail.bcc, window, cx);
         let subject = field("Subject", &mail.subject, window, cx);
-        // Slice 0 setup: a code editor made into a prose editor.
-        let body_text = mail.body.clone();
         let has_draft = !mail.draft_key.is_empty();
+        // A new form (not a draft, not undo send) gets the signature.
+        let signature = state
+            .read(cx)
+            .account(mail.account_id)
+            .map(|a| a.signature.clone())
+            .unwrap_or_default();
+        let body_text = match has_draft {
+            true => mail.body.clone(),
+            false => outgoing::with_signature(&mail.body, &signature),
+        };
         let draft_key = match has_draft {
             true => mail.draft_key.clone(),
             false => tidemail_db::new_draft_key(),
         };
         let rev = mail.draft_rev;
+        // As opened: an untouched new form (only the signature) is blank.
         let initial = OutgoingMail {
             draft_key: draft_key.clone(),
             draft_rev: 0,
+            body: body_text.clone(),
             ..mail.clone()
         };
         let body = cx.new(|cx| {
-            EditorState::new(window, cx)
-                .soft_wrap(true)
-                .line_number(false)
-                .folding(false)
-                .indent_guides(false)
-                .auto_close(false)
-                .smart_indent(false)
+            prose_editor(window, cx)
                 .placeholder("Write your message")
                 .default_value(body_text)
         });
+        // The caret starts above the signature (and a forwarded original).
+        body.update(cx, |b, cx| b.set_selected_range(0..0, cx));
         if mail.to.is_empty() {
             to.update(cx, |i, cx| i.focus(window, cx));
         } else {
@@ -194,7 +209,7 @@ impl Compose {
     pub fn save(&mut self, cx: &mut Context<Self>) -> bool {
         self.autosave = None;
         let mail = self.mail(cx);
-        if blank(&mail) {
+        if blank(&mail, &self.signature(cx)) {
             if self.has_draft {
                 let key = self.draft_key.clone();
                 self.state.update(cx, |s, cx| s.delete_draft(key, cx));
@@ -217,13 +232,18 @@ impl Compose {
     pub fn for_discard(&mut self, cx: &mut Context<Self>) -> Option<OutgoingMail> {
         self.autosave = None;
         let mail = self.mail(cx);
-        if !self.has_draft && blank(&mail) {
+        if !self.has_draft && blank(&mail, &self.signature(cx)) {
             return None;
         }
         Some(OutgoingMail {
             draft_rev: self.next_rev(),
             ..mail
         })
+    }
+
+    fn signature(&self, cx: &App) -> String {
+        let s = self.state.read(cx);
+        s.account(self.account_id).map(|a| a.signature.clone()).unwrap_or_default()
     }
 
     /// When the form (with the caret in it) was first painted.
@@ -314,13 +334,21 @@ impl Compose {
         order[next].focus(window, cx);
     }
 
-    fn cycle_account(&mut self, cx: &mut Context<Self>) {
+    /// Next account as From; its signature replaces the old one.
+    fn cycle_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let accounts = &self.state.read(cx).accounts;
-        if let Some(i) = accounts.iter().position(|a| a.id == self.account_id) {
-            self.account_id = accounts[(i + 1) % accounts.len()].id;
-            self.schedule_save(cx);
-            cx.notify();
+        let Some(i) = accounts.iter().position(|a| a.id == self.account_id) else {
+            return;
+        };
+        let (old, next) = (&accounts[i], &accounts[(i + 1) % accounts.len()]);
+        let text = self.body.read(cx).value().to_string();
+        let swapped = outgoing::swap_signature(&text, &old.signature, &next.signature);
+        self.account_id = next.id;
+        if swapped != text {
+            self.body.update(cx, |b, cx| b.replace_all(swapped, window, cx));
         }
+        self.schedule_save(cx);
+        cx.notify();
     }
 
     fn row(&self, label: &'static str, field: AnyElement, cx: &App) -> Div {
@@ -415,7 +443,7 @@ impl Render for Compose {
                             .when(many, |d| {
                                 d.cursor_pointer()
                                     .hover(|d| d.text_color(c.accent))
-                                    .on_click(cx.listener(|this, _, _, cx| this.cycle_account(cx)))
+                                    .on_click(cx.listener(|this, _, window, cx| this.cycle_account(window, cx)))
                             })
                             .child(from)
                             .into_any_element(),

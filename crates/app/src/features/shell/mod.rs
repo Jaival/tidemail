@@ -176,7 +176,12 @@ impl Shell {
             Some(Overlay::Accounts) => Some(self.accounts.take().unwrap_or_else(|| {
                 cx.new(|cx| AccountsPanel::new(self.state.clone(), window, cx))
             })),
-            _ => None,
+            _ => {
+                if let Some(panel) = self.accounts.take() {
+                    panel.update(cx, |p, cx| p.flush(cx));
+                }
+                None
+            }
         };
         self.picker =
             top.and_then(|o| palette::open(&o, &self.state, window, cx).map(|picker| (o, picker)));

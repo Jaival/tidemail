@@ -350,6 +350,10 @@ fn palette_items(state: &Entity<AppState>, cx: &App) -> Vec<Item> {
         items.push(Item::new("Accounts and sync…", move |_, cx| {
             accounts.update(cx, |s, cx| s.push_overlay(Overlay::Accounts, cx))
         }));
+        let signatures = state.clone();
+        items.push(Item::new("Signatures…", move |_, cx| {
+            signatures.update(cx, |s, cx| s.push_overlay(Overlay::Accounts, cx))
+        }));
         items.push(Item::new("Add account…", move |_, cx| {
             state.update(cx, |s, cx| s.add_account(cx))
         }));

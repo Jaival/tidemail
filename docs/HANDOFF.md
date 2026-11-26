@@ -466,9 +466,29 @@ Gmail drafts two-way sync. Runs in each account's sync loop (`crates/sync/src/dr
 - A Gmail error other than offline / auth on `drafts.delete` still deletes the local row; the next import may bring the draft back.
 - Gmail draft ids are not refetched by the full diff / backfill guard (`messages` lookup), so draft message ids are fetched again on each full diff. Cheap; not handled.
 
+## Phase 3 slice 5 status (2026-11-27, branch `phase3`, not pushed)
+
+Markdown to HTML and signatures.
+
+- **Render** (`tidemail_render::outgoing`, `pulldown-cmark` 0.13, no default features + `html`): `markdown_html` renders the subset; raw HTML becomes text; a soft line break is `<br>`; headings stay as `# text` (not in the subset); links and images keep only http / https / mailto (an image becomes a link). `compose_html(body, quote)`: your text, the signature (after the last `-- ` line) in `div.gmail_signature`, a forwarded original (from the `Forwarded` marker line) as escaped text in `div.gmail_quote`, and the reply quote as Gmail's `gmail_quote` / `gmail_attr` / `blockquote` (one `> ` level removed). `markdown_markers` gives the byte ranges compose dims.
+- **MIME**: `PlainMessage::html` set → `multipart/alternative` (text, then HTML; both base64; boundary `=_tidemail_<date hex>`). The text part is the Markdown source plus the plain quote, as before. Sends and Gmail draft pushes both go through `outbox::build`, so both carry HTML. The local sent copy stores the sanitized HTML (the reader shows it formatted).
+- **Signatures**: migration 0012 `accounts.signature` (`Account::signature`, `write::set_signature`, `Engine::set_signature`, `AppState::set_signature`). Edited in the Accounts overlay (one prose editor per account, saved 500 ms after typing and when the panel closes); Ctrl+K "Signatures…" opens it. A new form (new, reply, reply all, forward; not a reopened draft or undo send) gets `\n\n-- \n<signature>` (above a forwarded original), caret at the top. Changing From swaps an unedited signature block. A body with only the signature counts as blank (no draft kept).
+- **Editor**: `features/compose/markdown.rs`: `prose_editor` (slice 0 settings) with an `InputHighlighter` that dims markers in `muted_fg`; slice 6 adds squiggles to it.
+- Tests: render 5 (subset + escaping, unsafe links, signature insert / swap, HTML with signature / forward / quote, markers), gmail 1 (multipart), sync reply test checks both parts and the stored HTML, db 1 (signature round trip).
+- Checked by screenshot (Tide dark, release): signature panel and typing in it (Enter stays in the field), compose with the signature and dimmed `**` `_` `` ` `` `-` `>` `[`…`](url)`, signature still there after a restart, sent copy in the reader (bold, italic, code, list, link, `<b>` shown as text, signature).
+- Checks: `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` pass.
+- **Not checked against real Gmail**: how Gmail web and other clients show the HTML part.
+
+### Open decisions (slice 5)
+
+- An expanded reply quote ("…" clicked) sits in the body after the signature, so the HTML puts it inside `gmail_signature` as a Markdown blockquote. Collapsed quotes (the default) are fine. Fix: insert the expanded quote as its own part, or keep a marker line.
+- An edited signature block is not swapped when From changes (only an exact match is).
+- The bench has no "open compose to caret paint" / 5,000-word keystroke runs yet (ADR budgets); the highlighter parses the whole text per edit (sub-ms in the unit test sizes; measure in the bench).
+- Seen in the screenshot, not from this slice: the Sent header says "1072 unread" (it counts unread threads that have a sent message). Check whether Sent should show a count at all.
+
 ## Next
 
-1. Phase 3 slice 5: Markdown to HTML (`pulldown-cmark`, `multipart/alternative`) and per-account signatures; HTML `gmail_quote` for replies; dimmed Markdown markers in the editor. Phase 2 leftovers ("Not done yet") stay open.
+1. Phase 3 slice 6: spell check (Windows `ISpellChecker`, squiggles from the `prose_editor` highlighter, F7, context menu). Phase 2 leftovers ("Not done yet") stay open.
 2. Open from 1G-U3b:
    - `plainTextMono` defaults to on (the plan listed the interface font for plain-text mail). On, because plain-text mail is where keys and logs arrive and masking only works in the code font. Flip the default if plain-text letters read worse in mono.
    - Raw headers (the plan's other code-font use) do not exist yet; use the code font when they do.

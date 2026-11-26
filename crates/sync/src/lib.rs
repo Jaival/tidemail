@@ -332,6 +332,12 @@ impl Engine {
         Ok(())
     }
 
+    /// Set the account's signature (compose adds it when it opens).
+    pub fn set_signature(&self, account_id: i64, signature: &str) -> Result<()> {
+        tidemail_db::write::set_signature(&self.inner.fg(), account_id, signature)?;
+        Ok(())
+    }
+
     /// Browser sign-in, insert the account, start its backfill.
     pub async fn add_account(&self) -> Result<Account> {
         let inner = self.inner.clone();
