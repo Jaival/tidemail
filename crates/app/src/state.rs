@@ -54,6 +54,8 @@ pub enum Overlay {
     },
     /// "Go to label": every label, for tabs and the rail (`g l`).
     GoPicker,
+    /// Installed spell check languages.
+    SpellLanguagePicker,
     /// Theme, accent and fonts (`features::appearance`); `fonts` opens the Fonts tab.
     Appearance { fonts: bool },
     /// How much mail each account keeps; download older mail (`features::accounts`).
@@ -103,6 +105,9 @@ pub enum StateEvent {
     /// A draft was discarded; `key` restores it (undo toast). `reopen`: it
     /// was open in compose, so undo opens it again.
     DraftDiscarded { key: String, reopen: bool },
+    /// "Spell check language…" picked this language (the open compose
+    /// switches to it).
+    SpellLanguage(String),
 }
 
 pub struct AppState {
@@ -125,6 +130,8 @@ pub struct AppState {
     pub compose_thread: Option<i64>,
     pub status: SyncStatus,
     pub settings: Settings,
+    /// Spell check language of the open compose (the picker checks it).
+    pub spell_language: Option<String>,
     settings_path: PathBuf,
     overlays: Vec<Overlay>,
     labels_reload: Option<Task<()>>,
@@ -161,6 +168,7 @@ impl AppState {
             compose_thread: None,
             status,
             settings,
+            spell_language: None,
             settings_path,
             overlays: Vec::new(),
             labels_reload: None,
@@ -552,6 +560,15 @@ impl AppState {
         } else {
             self.spec().display_font
         }
+    }
+
+    /// "Spell check language…": the open compose uses it, and it is the
+    /// default from now on.
+    pub fn set_spell_language(&mut self, tag: String, cx: &mut Context<Self>) {
+        self.settings.spell_language = Some(tag.clone());
+        self.spell_language = Some(tag.clone());
+        self.save_settings(cx);
+        cx.emit(StateEvent::SpellLanguage(tag));
     }
 
     pub fn set_prefetch(&mut self, n: u32, cx: &mut Context<Self>) {

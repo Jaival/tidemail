@@ -1,6 +1,7 @@
 //! Every keyboard action and its default key. The Ctrl+K palette lists this table.
 
-use gpui_kit::{actions, App, KeyBinding};
+use gpui_kit::{actions, Action, App, KeyBinding};
+use serde::Deserialize;
 
 actions!(
     tidemail,
@@ -29,8 +30,19 @@ actions!(
         FocusNextField,
         FocusPrevField,
         DiscardDraft,
+        NextMisspelling,
+        SpellMenu,
+        SpellAdd,
+        SpellIgnore,
     ]
 );
+
+/// Spell menu: replace the misspelled word at the caret with `text`.
+#[derive(Clone, PartialEq, Deserialize, Action)]
+#[action(namespace = tidemail, no_json)]
+pub struct SpellReplace {
+    pub text: String,
+}
 
 /// Key context of the shell root; all bindings apply inside it.
 pub const CONTEXT: &str = "Tidemail";
@@ -66,6 +78,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("a", "Reply all"),
     ("f", "Forward"),
     ("Ctrl+Shift+D", "Discard draft"),
+    ("F7", "Next misspelling"),
     ("Esc", "Close reader"),
     ("Ctrl+Z", "Undo"),
 ];
@@ -111,5 +124,8 @@ pub fn bind_keys(cx: &mut App) {
         // The shell handles it: the open compose, else the selected draft.
         KeyBinding::new("ctrl-shift-d", DiscardDraft, Some("TidemailCompose")),
         KeyBinding::new("ctrl-shift-d", DiscardDraft, c),
+        KeyBinding::new("f7", NextMisspelling, Some("TidemailCompose")),
+        // Replaces the editor's code actions (same depth, registered later).
+        KeyBinding::new("ctrl-.", SpellMenu, Some(COMPOSE_INPUT)),
     ]);
 }

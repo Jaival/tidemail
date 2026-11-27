@@ -15,19 +15,29 @@
 //! Markdown (slice 5): the body is the Markdown subset, its markers dimmed
 //! (`markdown`); the send builder renders it to HTML. A new form gets the
 //! account's signature under an empty first line; changing From swaps it.
+//!
+//! Spell check (slice 6): 300 ms after typing stops, lines not checked yet
+//! go to Windows (`crate::spell`); results are cached per line text, so the
+//! highlighter in `markdown` draws squiggles that follow edits. F7 selects
+//! the next misspelling; Ctrl+. and right-click open the suggestions menu.
 
 mod markdown;
 
 pub use markdown::prose_editor;
+use markdown::Spell;
 
 use std::{
     cell::Cell,
+    collections::HashSet,
+    ops::Range,
     rc::Rc,
     time::{Duration, Instant},
 };
 
+use gpui_kit::base::input::{Copy, Cut, Paste, SelectAll};
 use gpui_kit::component::{
     input::{Editor, EditorState, Escape, Input, InputEvent, InputState},
+    native_menu::NativeMenu,
     ActiveTheme,
 };
 use gpui_kit::{prelude::FluentBuilder, *};
@@ -36,8 +46,12 @@ use tidemail_gmail::compose::parse_addresses;
 use tidemail_render::outgoing;
 
 use crate::{
-    actions::{FocusNextField, FocusPrevField, SendMail},
-    state::AppState,
+    actions::{
+        FocusNextField, FocusPrevField, NextMisspelling, SendMail, SpellAdd, SpellIgnore,
+        SpellMenu, SpellReplace,
+    },
+    spell,
+    state::{AppState, StateEvent},
     theme::colors,
     ui,
 };
@@ -47,6 +61,8 @@ use crate::{
 pub const CONTEXT: &str = "TidemailCompose";
 /// Save the draft this long after the last change.
 const AUTOSAVE: Duration = Duration::from_millis(500);
+/// Spell check this long after the last change.
+const SPELL_DELAY: Duration = Duration::from_millis(300);
 /// Widest the form gets, like the reader column.
 const COLUMN_MAX: f32 = 760.0;
 
@@ -90,6 +106,11 @@ pub struct Compose {
     /// A draft row exists for this form (opened from one, or saved since).
     has_draft: bool,
     autosave: Option<Task<()>>,
+    /// Spell results the body's highlighter draws.
+    spell: Spell,
+    /// Spell check language (`None` until resolved, or none installed).
+    spell_lang: Option<String>,
+    spell_task: Option<Task<()>>,
     /// First paint of the form (bench: open compose to caret paint).
     painted: Rc<Cell<Option<Instant>>>,
     _subscriptions: Vec<Subscription>,
@@ -139,8 +160,9 @@ impl Compose {
             body: body_text.clone(),
             ..mail.clone()
         };
+        let spell = Spell::default();
         let body = cx.new(|cx| {
-            prose_editor(window, cx)
+            prose_editor(window, cx, Some(spell.clone()))
                 .placeholder("Write your message")
                 .default_value(body_text)
         });
@@ -155,7 +177,27 @@ impl Compose {
             .into_iter()
             .map(|i| cx.subscribe(i, |this, _, e: &InputEvent, cx| this.changed(e, cx)))
             .collect();
-        subs.push(cx.subscribe(&body, |this, _, e: &InputEvent, cx| this.changed(e, cx)));
+        subs.push(cx.subscribe(&body, |this, _, e: &InputEvent, cx| {
+            if matches!(e, InputEvent::Change) {
+                this.schedule_spell(SPELL_DELAY, cx);
+            }
+            this.changed(e, cx)
+        }));
+        subs.push(cx.subscribe_in(&state, window, |this, _, e: &StateEvent, window, cx| {
+            if let StateEvent::SpellLanguage(tag) = e {
+                this.set_language(tag.clone(), cx);
+                this.body.update(cx, |b, cx| b.focus(window, cx));
+            }
+        }));
+        // The language: last picked, else Windows' (installed ones only).
+        let wish = state.read(cx).settings.spell_language.clone();
+        let resolve = cx.spawn(async move |this, cx| {
+            let installed = spell::languages().await;
+            let wishes: Vec<String> = wish.into_iter().chain(spell::windows_language()).collect();
+            if let Some(lang) = spell::pick_language(&wishes, &installed) {
+                let _ = this.update(cx, |this, cx| this.set_language(lang, cx));
+            }
+        });
         Self {
             state,
             focus: cx.focus_handle(),
@@ -174,6 +216,9 @@ impl Compose {
             rev,
             has_draft,
             autosave: None,
+            spell,
+            spell_lang: None,
+            spell_task: Some(resolve),
             painted: Rc::default(),
             _subscriptions: subs,
         }
@@ -191,6 +236,182 @@ impl Compose {
             cx.background_executor().timer(AUTOSAVE).await;
             let _ = this.update(cx, |this, cx| this.save(cx));
         }));
+    }
+
+    fn set_language(&mut self, lang: String, cx: &mut Context<Self>) {
+        if self.spell_lang.as_ref() != Some(&lang) {
+            self.spell.borrow_mut().cache.clear();
+        }
+        self.spell_lang = Some(lang.clone());
+        self.state.update(cx, |s, _| s.spell_language = Some(lang));
+        self.schedule_spell(Duration::ZERO, cx);
+    }
+
+    /// Check the lines not in the cache after `delay`, then redraw.
+    fn schedule_spell(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        let Some(lang) = self.spell_lang.clone() else {
+            return;
+        };
+        self.spell_task = Some(cx.spawn(async move |this, cx| {
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
+            let Ok(lines) = this.update(cx, |this, cx| this.spell_todo(cx)) else {
+                return;
+            };
+            let results = match lines.is_empty() {
+                true => Vec::new(),
+                false => spell::check(lang.clone(), lines.clone()).await,
+            };
+            let _ = this.update(cx, |this, cx| this.spell_done(&lang, lines, results, cx));
+        }));
+    }
+
+    /// Masked lines with something to check and no cached result.
+    fn spell_todo(&self, cx: &App) -> Vec<String> {
+        let text = self.body.read(cx).value().to_string();
+        let marks = self.spell.borrow();
+        let mut out: Vec<String> = Vec::new();
+        for line in spell::masked_lines(&text) {
+            if line.checkable() && !marks.cache.contains_key(&line.masked) && !out.contains(&line.masked) {
+                out.push(line.masked);
+            }
+        }
+        out
+    }
+
+    fn spell_done(
+        &mut self,
+        lang: &str,
+        lines: Vec<String>,
+        results: Vec<Vec<Range<usize>>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.spell_lang.as_deref() != Some(lang) {
+            return;
+        }
+        let text = self.body.read(cx).value().to_string();
+        let caret = self.body.read(cx).cursor();
+        let current = spell::masked_lines(&text);
+        {
+            let mut marks = self.spell.borrow_mut();
+            for (line, errors) in lines.into_iter().zip(results) {
+                marks.cache.insert(line, errors);
+            }
+            // Old line versions pile up while you type: keep the live ones.
+            if marks.cache.len() > 2 * current.len() + 200 {
+                let live: HashSet<&str> = current.iter().map(|l| l.masked.as_str()).collect();
+                marks.cache.retain(|k, _| live.contains(k.as_str()));
+            }
+            // The word under the caret stays unmarked.
+            let held = current.iter().rev().find(|l| l.start <= caret).and_then(|l| {
+                let at = caret - l.start;
+                let r = marks.cache.get(&l.masked)?.iter().find(|r| r.start <= at && at <= r.end)?;
+                Some((l.masked.clone(), r.clone()))
+            });
+            marks.held = held;
+        }
+        self.redraw_spell(cx);
+    }
+
+    fn redraw_spell(&self, cx: &mut Context<Self>) {
+        let spell = self.spell.clone();
+        self.body.update(cx, |b, cx| markdown::refresh(b, spell, cx));
+    }
+
+    /// The squiggled word that holds the selection (or caret), and its text.
+    fn misspelled_at(&self, cx: &App) -> Option<(Range<usize>, String)> {
+        let body = self.body.read(cx);
+        let sel = body.selected_range();
+        let r = self
+            .spell
+            .borrow()
+            .current
+            .iter()
+            .find(|r| r.start <= sel.start && sel.end <= r.end)?
+            .clone();
+        let word = body.value().get(r.clone())?.to_string();
+        Some((r, word))
+    }
+
+    /// F7: select the next misspelling after the selection (wraps).
+    fn next_misspelling(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.spell.borrow().current.clone();
+        let at = self.body.read(cx).selected_range().end;
+        let Some(r) = current.iter().find(|r| r.start >= at).or(current.first()).cloned() else {
+            return;
+        };
+        self.body.update(cx, |b, cx| {
+            b.set_selected_range(r, cx);
+            b.focus(window, cx);
+        });
+    }
+
+    /// Suggestions, Add, Ignore (on a squiggled word), then the edit items.
+    fn spell_menu(&self, cx: &App) -> NativeMenu {
+        let mut menu = NativeMenu::new();
+        if let (Some((_, word)), Some(lang)) = (self.misspelled_at(cx), self.spell_lang.clone()) {
+            // A short COM call on the spell thread; the menu needs its items now.
+            let suggestions = futures::executor::block_on(spell::suggest(lang, word));
+            if suggestions.is_empty() {
+                menu = menu.menu_with_disabled("No suggestions", true, Box::new(SpellIgnore));
+            }
+            for text in suggestions {
+                menu = menu.menu(text.clone(), Box::new(SpellReplace { text }));
+            }
+            menu = menu
+                .separator()
+                .menu("Add to dictionary", Box::new(SpellAdd))
+                .menu("Ignore in this draft", Box::new(SpellIgnore))
+                .separator();
+        }
+        menu.menu("Cut", Box::new(Cut))
+            .menu("Copy", Box::new(Copy))
+            .menu("Paste", Box::new(Paste))
+            .separator()
+            .menu("Select all", Box::new(SelectAll))
+    }
+
+    /// Ctrl+.: the spell menu at the caret, on a squiggled word.
+    fn show_spell_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.misspelled_at(cx).is_none() {
+            return;
+        }
+        // Caret of the last frame (what completion popups anchor to).
+        let at = match self.body.read(cx).cursor_layout() {
+            Some((caret, _)) => caret.bottom_left(),
+            None => window.mouse_position(),
+        };
+        self.spell_menu(cx).show(at, window, cx);
+    }
+
+    fn spell_replace(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((r, _)) = self.misspelled_at(cx) else {
+            return;
+        };
+        let text = text.to_owned();
+        self.body.update(cx, |b, cx| {
+            b.set_selected_range(r, cx);
+            b.replace(text, window, cx);
+        });
+    }
+
+    fn spell_add(&mut self, cx: &mut Context<Self>) {
+        let (Some((_, word)), Some(lang)) = (self.misspelled_at(cx), self.spell_lang.clone()) else {
+            return;
+        };
+        spell::add(lang, word.clone());
+        for (line, errors) in self.spell.borrow_mut().cache.iter_mut() {
+            errors.retain(|r| line.get(r.clone()) != Some(word.as_str()));
+        }
+        self.redraw_spell(cx);
+    }
+
+    fn spell_ignore(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, word)) = self.misspelled_at(cx) {
+            self.spell.borrow_mut().ignored.insert(word);
+            self.redraw_spell(cx);
+        }
     }
 
     /// The draft key of this form (the shell matches reopened drafts by it).
@@ -385,6 +606,7 @@ impl Render for Compose {
             .unwrap_or_default();
         let many = s.accounts.len() > 1;
         let painted = self.painted.clone();
+        let me = cx.weak_entity();
         let (title, inline) = match self.reply.as_ref().map(|r| r.kind) {
             None => ("New message", false),
             Some(ReplyKind::Reply) => ("Reply", true),
@@ -411,6 +633,15 @@ impl Render for Compose {
             .on_action(cx.listener(|this, _: &FocusPrevField, window, cx| {
                 this.move_focus(false, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &NextMisspelling, window, cx| {
+                this.next_misspelling(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SpellMenu, window, cx| this.show_spell_menu(window, cx)))
+            .on_action(cx.listener(|this, a: &SpellReplace, window, cx| {
+                this.spell_replace(&a.text, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SpellAdd, _, cx| this.spell_add(cx)))
+            .on_action(cx.listener(|this, _: &SpellIgnore, _, cx| this.spell_ignore(cx)))
             .child(
                 div()
                     .size_full()
@@ -501,6 +732,10 @@ impl Render for Compose {
                             .pt_3()
                             .child(
                                 Editor::new(&self.body)
+                                    .context_menu(move |menu, _, cx| match me.upgrade() {
+                                        Some(c) => c.read(cx).spell_menu(cx),
+                                        None => menu,
+                                    })
                                     .font_family(font)
                                     .text_size(px(ui::TEXT_LG))
                                     .h_full(),

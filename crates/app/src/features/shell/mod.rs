@@ -52,6 +52,9 @@ pub struct Shell {
     /// Compose form: a new message in the reader's place, a reply / forward
     /// inline at the bottom of the reader.
     compose: Option<(Entity<Compose>, Subscription)>,
+    /// The compose field that had focus when an overlay opened over it;
+    /// focus goes back there when the last overlay closes.
+    compose_focus: Option<FocusHandle>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -149,6 +152,7 @@ impl Shell {
             toast: None,
             toast_timer: None,
             compose: None,
+            compose_focus: None,
             _subscriptions: vec![sub, leave, observe],
         }
     }
@@ -165,6 +169,10 @@ impl Shell {
         };
         if shown == top {
             return;
+        }
+        if shown.is_none() {
+            let focused = self.compose().is_some_and(|c| c.read(cx).focused(window, cx));
+            self.compose_focus = window.focused(cx).filter(|_| focused);
         }
         self.appearance = match top {
             Some(Overlay::Appearance { fonts }) => Some(self.appearance.take().unwrap_or_else(|| {
@@ -186,7 +194,10 @@ impl Shell {
         self.picker =
             top.and_then(|o| palette::open(&o, &self.state, window, cx).map(|picker| (o, picker)));
         if self.picker.is_none() && self.appearance.is_none() && self.accounts.is_none() {
-            self.focus.focus(window, cx);
+            match self.compose_focus.take().filter(|_| self.compose.is_some()) {
+                Some(field) => field.focus(window, cx),
+                None => self.focus.focus(window, cx),
+            }
         }
         cx.notify();
     }

@@ -301,6 +301,7 @@ fn shortcut_action(keys: &str) -> Option<Box<dyn Action>> {
         "a" => Box::new(ReplyAll),
         "f" => Box::new(Forward),
         "Ctrl+Shift+D" => Box::new(DiscardDraft),
+        "F7" => Box::new(NextMisspelling),
         "Esc" => Box::new(CloseReader),
         "Ctrl+Z" => Box::new(Undo),
         _ => return None,
@@ -354,6 +355,10 @@ fn palette_items(state: &Entity<AppState>, cx: &App) -> Vec<Item> {
         items.push(Item::new("Signatures…", move |_, cx| {
             signatures.update(cx, |s, cx| s.push_overlay(Overlay::Accounts, cx))
         }));
+        let spell = state.clone();
+        items.push(Item::new("Spell check language…", move |_, cx| {
+            spell.update(cx, |s, cx| s.push_overlay(Overlay::SpellLanguagePicker, cx))
+        }));
         items.push(Item::new("Add account…", move |_, cx| {
             state.update(cx, |s, cx| s.add_account(cx))
         }));
@@ -390,6 +395,27 @@ fn palette_items(state: &Entity<AppState>, cx: &App) -> Vec<Item> {
         );
     }
     items
+}
+
+/// Installed spell check languages; the open compose's one is checked.
+fn spell_items(state: &Entity<AppState>, cx: &App) -> Vec<Item> {
+    let current = state.read(cx).spell_language.clone();
+    let installed = crate::spell::installed();
+    if installed.is_empty() {
+        return vec![Item::new("No spell check languages installed in Windows", |_, _| {})];
+    }
+    installed
+        .iter()
+        .map(|tag| {
+            let (state, t) = (state.clone(), tag.clone());
+            Item::new(crate::spell::display_name(tag), move |_, cx| {
+                let t = t.clone();
+                state.update(cx, |s, cx| s.set_spell_language(t, cx))
+            })
+            .detail(tag.clone())
+            .checked(current.as_deref() == Some(tag.as_str()))
+        })
+        .collect()
 }
 
 /// User labels of the thread's account; those in `on` are on the thread now.
@@ -523,6 +549,7 @@ pub fn open(
             account_id,
         } => ("Move to…", move_items(state, *thread_id, *account_id, cx)),
         Overlay::GoPicker => ("Go to label…", go_items(state, cx)),
+        Overlay::SpellLanguagePicker => ("Spell check language…", spell_items(state, cx)),
         Overlay::Toast | Overlay::Appearance { .. } | Overlay::Accounts => return None,
     };
     let picker = cx.new(|cx| {

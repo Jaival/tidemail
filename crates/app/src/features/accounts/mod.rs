@@ -87,7 +87,7 @@ impl AccountsPanel {
             }
             let text = a.signature.clone();
             let field = cx.new(|cx| {
-                prose_editor(window, cx)
+                prose_editor(window, cx, None)
                     .placeholder("Signature, e.g. your name and title")
                     .default_value(text)
             });

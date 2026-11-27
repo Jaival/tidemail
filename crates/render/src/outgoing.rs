@@ -275,9 +275,39 @@ pub fn markdown_markers(text: &str) -> Vec<Range<usize>> {
     out
 }
 
+/// Byte ranges of inline code and code blocks in `text` (ticks and fences
+/// included), which spell check skips. Ascending.
+pub fn code_ranges(text: &str) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for (event, range) in Parser::new_ext(text, Options::empty()).into_offset_iter() {
+        if matches!(event, Event::Code(_) | Event::Start(Tag::CodeBlock(_))) {
+            match out.last_mut() {
+                Some(r) if r.end >= range.start => r.end = r.end.max(range.end),
+                _ => out.push(range),
+            }
+        }
+    }
+    out
+}
+
+/// Byte offset where the forwarded original starts (its marker line).
+pub fn forward_start(body: &str) -> Option<usize> {
+    line_start(body, |l| l == FORWARD_MARKER)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_and_forward_ranges() {
+        let t = "See `teh x` and\n\n```\nfn mian()\n```\nok\n---------- Forwarded message ---------\nFrom: a";
+        let r = code_ranges(t);
+        assert_eq!(&t[r[0].clone()], "`teh x`");
+        assert!(t[r[1].clone()].contains("fn mian()"), "{r:?}");
+        assert_eq!(&t[forward_start(t).unwrap()..][..10], "----------");
+        assert_eq!(forward_start("no forward"), None);
+    }
 
     #[test]
     fn subset_renders_and_html_is_escaped() {

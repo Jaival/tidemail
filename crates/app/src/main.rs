@@ -18,6 +18,7 @@ mod gmail_adapter;
 mod preset;
 mod settings;
 mod single_instance;
+mod spell;
 mod state;
 mod theme;
 mod tray;

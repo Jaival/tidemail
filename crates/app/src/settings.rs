@@ -59,6 +59,8 @@ pub struct Settings {
     pub headings_use_ui_font: bool,
     /// Plain-text mail bodies draw in the code font (else the interface font).
     pub plain_text_mono: bool,
+    /// Last spell check language picked (BCP 47); `None`: the Windows one.
+    pub spell_language: Option<String>,
 }
 
 impl Default for Settings {
@@ -75,6 +77,7 @@ impl Default for Settings {
             mask_secrets: true,
             headings_use_ui_font: false,
             plain_text_mono: true,
+            spell_language: None,
         }
     }
 }
@@ -121,6 +124,7 @@ impl Settings {
             mask_secrets: field(v, "maskSecrets").unwrap_or(d.mask_secrets),
             headings_use_ui_font: field(v, "headingsUseUiFont").unwrap_or(d.headings_use_ui_font),
             plain_text_mono: field(v, "plainTextMono").unwrap_or(d.plain_text_mono),
+            spell_language: field::<String>(v, "spellLanguage").filter(|s| !s.is_empty()),
         }
     }
 
