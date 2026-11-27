@@ -24,6 +24,9 @@ pub(crate) const METADATA_HEADERS: [&str; 9] = [
     "In-Reply-To",
 ];
 
+/// Raw messages above this go through the upload URI.
+pub const UPLOAD_OVER: usize = 4 << 20;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessageFormat {
     /// Labels, snippet and the headers in `METADATA_HEADERS`.
@@ -97,6 +100,7 @@ pub struct GmailClient {
     tokens: Arc<TokenSource>,
     pub(crate) quota: Quota,
     retry: RetryPolicy,
+    upload_over: usize,
 }
 
 impl GmailClient {
@@ -107,6 +111,7 @@ impl GmailClient {
             tokens,
             quota: Quota::default(),
             retry: RetryPolicy::default(),
+            upload_over: UPLOAD_OVER,
         }
     }
 
@@ -118,6 +123,12 @@ impl GmailClient {
 
     pub fn with_retry(mut self, retry: RetryPolicy) -> Self {
         self.retry = retry;
+        self
+    }
+
+    /// Size above which raw messages use the upload URI (for tests).
+    pub fn with_upload_over(mut self, bytes: usize) -> Self {
+        self.upload_over = bytes;
         self
     }
 
@@ -287,12 +298,8 @@ impl GmailClient {
     /// server error (it may have been sent); 401 and rate limits are retried
     /// because Gmail rejected those requests.
     pub async fn send_message(&self, raw: &[u8], thread_id: Option<&str>) -> Result<Message, Error> {
-        use base64::{engine::general_purpose::URL_SAFE, Engine};
-        let mut body = serde_json::json!({ "raw": URL_SAFE.encode(raw) });
-        if let Some(t) = thread_id {
-            body["threadId"] = t.into();
-        }
-        self.post(cost::MESSAGES_SEND, "messages/send", &body).await
+        self.write_message(cost::MESSAGES_SEND, reqwest::Method::POST, "messages/send", None, raw, thread_id)
+            .await
     }
 
     pub async fn list_drafts(&self, page_token: Option<&str>) -> Result<DraftList, Error> {
@@ -302,7 +309,7 @@ impl GmailClient {
 
     /// `drafts.create` with a raw RFC 822 message.
     pub async fn create_draft(&self, raw: &[u8], thread_id: Option<&str>) -> Result<Draft, Error> {
-        self.post(cost::DRAFTS_CREATE, "drafts", &draft_body(None, raw, thread_id))
+        self.write_message(cost::DRAFTS_CREATE, reqwest::Method::POST, "drafts", Some(None), raw, thread_id)
             .await
     }
 
@@ -313,12 +320,9 @@ impl GmailClient {
         raw: &[u8],
         thread_id: Option<&str>,
     ) -> Result<Draft, Error> {
-        let url = format!("{}/gmail/v1/users/me/drafts/{id}", self.base);
-        let body = draft_body(Some(id), raw, thread_id);
-        let resp = self
-            .send(cost::DRAFTS_UPDATE, |h| h.put(&url).json(&body))
-            .await?;
-        resp.json().await.map_err(|e| Error::Parse(e.to_string()))
+        let path = format!("drafts/{id}");
+        self.write_message(cost::DRAFTS_UPDATE, reqwest::Method::PUT, &path, Some(Some(id)), raw, thread_id)
+            .await
     }
 
     /// `drafts.send` with the final content. Like `send_message`, not
@@ -329,8 +333,72 @@ impl GmailClient {
         raw: &[u8],
         thread_id: Option<&str>,
     ) -> Result<Message, Error> {
-        self.post(cost::DRAFTS_SEND, "drafts/send", &draft_body(Some(id), raw, thread_id))
+        self.write_message(cost::DRAFTS_SEND, reqwest::Method::POST, "drafts/send", Some(Some(id)), raw, thread_id)
             .await
+    }
+
+    /// Send a raw message to `path`. `draft`: `None` for a `Message` body,
+    /// `Some(id)` for a `Draft` body (`id` set for update / send). Messages
+    /// over `upload_over` bytes go through the upload URI as
+    /// `multipart/related` (JSON metadata, then the raw `message/rfc822`):
+    /// the JSON `raw` path stops near 5 MB (docs/research/gmail-upload-size-limits.md).
+    async fn write_message<T: DeserializeOwned>(
+        &self,
+        units: u32,
+        method: reqwest::Method,
+        path: &str,
+        draft: Option<Option<&str>>,
+        raw: &[u8],
+        thread_id: Option<&str>,
+    ) -> Result<T, Error> {
+        use base64::{engine::general_purpose::URL_SAFE, Engine};
+        let upload = raw.len() > self.upload_over;
+        let mut message = serde_json::json!({});
+        if !upload {
+            message["raw"] = URL_SAFE.encode(raw).into();
+        }
+        if let Some(t) = thread_id {
+            message["threadId"] = t.into();
+        }
+        // Fixed key order (`serde_json/preserve_order` may be on in the workspace).
+        let meta = match draft {
+            None => message,
+            Some(None) => serde_json::json!({ "message": message }),
+            Some(Some(id)) => serde_json::json!({ "id": id, "message": message }),
+        };
+        let resp = if upload {
+            let url = format!("{}/upload/gmail/v1/users/me/{path}", self.base);
+            // `=_` never occurs in JSON here or in our own MIME lines.
+            let boundary = "=_tidemail_upload";
+            let mut body = format!(
+                "--{boundary}
+Content-Type: application/json; charset=UTF-8
+
+{meta}
+                 --{boundary}
+Content-Type: message/rfc822
+
+"
+            )
+            .into_bytes();
+            body.extend_from_slice(raw);
+            body.extend_from_slice(format!("
+--{boundary}--
+").as_bytes());
+
+            let kind = format!("multipart/related; boundary=\"{boundary}\"");
+            self.send(units, |h| {
+                h.request(method.clone(), &url)
+                    .query(&[("uploadType", "multipart")])
+                    .header(reqwest::header::CONTENT_TYPE, &kind)
+                    .body(body.clone())
+            })
+            .await?
+        } else {
+            let url = format!("{}/gmail/v1/users/me/{path}", self.base);
+            self.send(units, |h| h.request(method.clone(), &url).json(&meta)).await?
+        };
+        resp.json().await.map_err(|e| Error::Parse(e.to_string()))
     }
 
     pub async fn delete_draft(&self, id: &str) -> Result<(), Error> {
@@ -347,20 +415,6 @@ impl GmailClient {
         )
         .await
     }
-}
-
-/// Body of `drafts.create` / `update` / `send`.
-fn draft_body(id: Option<&str>, raw: &[u8], thread_id: Option<&str>) -> serde_json::Value {
-    use base64::{engine::general_purpose::URL_SAFE, Engine};
-    let mut message = serde_json::json!({ "raw": URL_SAFE.encode(raw) });
-    if let Some(t) = thread_id {
-        message["threadId"] = t.into();
-    }
-    let mut body = serde_json::json!({ "message": message });
-    if let Some(id) = id {
-        body["id"] = id.into();
-    }
-    body
 }
 
 /// `(format name, query pairs)` for `messages.get`; shared with the batch builder.

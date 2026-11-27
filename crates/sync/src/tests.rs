@@ -1585,3 +1585,164 @@ async fn draft_messages_stored_before_slice_4_are_removed() {
     until(|| count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id = 'm0'") == 0).await;
     drop(again);
 }
+
+// ---- attachments (slice 7) ----
+
+fn src_file(h: &H, name: &str, data: &[u8]) -> PathBuf {
+    let dir = h.dir.join("src");
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join(name);
+    std::fs::write(&p, data).unwrap();
+    p
+}
+
+fn outbox_dir(h: &H, key: &str) -> PathBuf {
+    h.dir.join("outbox").join(key)
+}
+
+#[tokio::test(start_paused = true)]
+async fn attached_files_are_copied_pushed_sent_and_swept() {
+    let h = backfilled().await;
+    let src = src_file(&h, "plan.pdf", b"%PDF-plan");
+    let a = h.engine.attach_file("k".into(), src.clone()).await.unwrap();
+    assert_eq!((a.filename.as_str(), a.mime_type.as_str(), a.size), ("plan.pdf", "application/pdf", 9));
+    assert!(PathBuf::from(&a.path).starts_with(outbox_dir(&h, "k")));
+    // Same name twice: two files.
+    let b = h.engine.attach_file("k".into(), src.clone()).await.unwrap();
+    assert_ne!(a.path, b.path);
+    // The copy does not depend on the original.
+    std::fs::remove_file(&src).unwrap();
+    let rev = tidemail_db::now_ms();
+    let with = tidemail_db::types::OutgoingMail {
+        attachments: vec![a.clone()],
+        ..draft("k", rev, "see file")
+    };
+    h.engine.save_draft(&with).unwrap();
+    let id: i64 = h.ro.query_row("SELECT id FROM drafts", [], |r| r.get(0)).unwrap();
+    assert_eq!(h.engine.open_draft(id).unwrap().unwrap().attachments, vec![a.clone()]);
+    // Gmail's draft carries the file.
+    until(|| draft_calls(&h) == ["create d1"]).await;
+    let pushed = raw_of(&h, "d1");
+    assert!(pushed.contains("Content-Type: multipart/mixed"), "{pushed}");
+    assert!(pushed.contains("filename=\"plan.pdf\""));
+    // An older write does not change the file list.
+    h.engine.save_draft(&draft("k", rev - 1, "old")).unwrap();
+    assert_eq!(h.engine.open_draft(id).unwrap().unwrap().attachments.len(), 1);
+
+    h.engine
+        .queue_send(tidemail_db::types::OutgoingMail { draft_rev: rev + 1, ..with })
+        .unwrap();
+    until(|| h.gmail.st().sent.len() == 1).await;
+    let raw = String::from_utf8(h.gmail.st().sent[0].clone()).unwrap();
+    use base64::Engine as _;
+    assert!(raw.contains(&base64::engine::general_purpose::STANDARD.encode(b"%PDF-plan")));
+    // Sent: the draft and its folder go; the copy (now with Gmail's id) is
+    // marked for a full fetch, which lists its attachments.
+    until(|| count(&h.ro, "SELECT count(*) FROM drafts") == 0).await;
+    assert!(!outbox_dir(&h, "k").exists());
+    assert_eq!(
+        count(&h.ro, "SELECT count(*) FROM messages WHERE has_attachment = 1 AND gmail_id = 'dm1-1'"),
+        1
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn attachments_over_25_mb_are_refused() {
+    let h = backfilled().await;
+    let big = tidemail_db::types::OutgoingAttachment {
+        filename: "big.bin".into(),
+        mime_type: "application/octet-stream".into(),
+        size: crate::files::MAX_TOTAL,
+        path: "nowhere".into(),
+    };
+    let small = tidemail_db::types::OutgoingAttachment { size: 1, ..big.clone() };
+    let mail = tidemail_db::types::OutgoingMail {
+        attachments: vec![big, small],
+        ..draft("k", 1, "hi")
+    };
+    assert!(matches!(h.engine.queue_send(mail), Err(crate::Error::Invalid(_))));
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM outbox"), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn discarded_draft_files_go_after_the_undo_window() {
+    let h = backfilled().await;
+    let src = src_file(&h, "a.txt", b"a");
+    let a = h.engine.attach_file("k".into(), src).await.unwrap();
+    let mail = tidemail_db::types::OutgoingMail {
+        attachments: vec![a],
+        ..draft("k", 1, "hi")
+    };
+    h.engine.save_draft(&mail).unwrap();
+    h.engine.discard_draft(&tidemail_db::types::OutgoingMail { draft_rev: 2, ..mail }).unwrap();
+    assert!(outbox_dir(&h, "k").exists());
+    secs(6).await;
+    // The next draft write purges the discarded row and its files.
+    h.engine.save_draft(&draft("other", 3, "x")).unwrap();
+    assert!(!outbox_dir(&h, "k").exists());
+    // A key with files but no row yet (compose has not saved) is kept.
+    let b = h.engine.attach_file("fresh".into(), src_file(&h, "b.txt", b"b")).await.unwrap();
+    h.engine.delete_draft("other").unwrap();
+    assert!(PathBuf::from(&b.path).exists());
+}
+
+#[tokio::test(start_paused = true)]
+async fn forward_carries_the_originals_files() {
+    let h = backfilled().await;
+    let message: i64 = h
+        .ro
+        .query_row(
+            "SELECT message_id FROM attachments WHERE filename = 'report.pdf'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let files = h.engine.forward_attachments(message, "kf".into()).await.unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].filename, "report.pdf");
+    assert_eq!(std::fs::read(&files[0].path).unwrap(), b"bytes-of-att3");
+    assert!(PathBuf::from(&files[0].path).starts_with(outbox_dir(&h, "kf")));
+    // Inline images are not forwarded.
+    let inline: i64 = h
+        .ro
+        .query_row("SELECT message_id FROM attachments WHERE filename = 'sig.png'", [], |r| r.get(0))
+        .unwrap();
+    assert!(h.engine.forward_attachments(inline, "kg".into()).await.unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn gmail_draft_files_come_in() {
+    let h = backfilled().await;
+    let mut m = gmail_draft("gm1", "gt1", "Files", "<p>See</p>");
+    m.attachments = vec![
+        RemoteAttachment {
+            part_id: "2".into(),
+            filename: "notes.txt".into(),
+            mime_type: "text/plain".into(),
+            size: 5,
+            data: Some(b"notes".to_vec()),
+            ..Default::default()
+        },
+        RemoteAttachment {
+            part_id: "3".into(),
+            attachment_id: Some("big".into()),
+            filename: "deck.pdf".into(),
+            mime_type: "application/pdf".into(),
+            size: 12,
+            ..Default::default()
+        },
+    ];
+    h.gmail.put_draft("g1", m);
+    until(|| drafts(&h.ro).len() == 1).await;
+    let id: i64 = h.ro.query_row("SELECT id FROM drafts", [], |r| r.get(0)).unwrap();
+    let mail = h.engine.open_draft(id).unwrap().unwrap();
+    let got: Vec<(String, Vec<u8>)> = mail
+        .attachments
+        .iter()
+        .map(|a| (a.filename.clone(), std::fs::read(&a.path).unwrap()))
+        .collect();
+    assert_eq!(
+        got,
+        [("notes.txt".into(), b"notes".to_vec()), ("deck.pdf".into(), b"bytes-of-big".to_vec())]
+    );
+}

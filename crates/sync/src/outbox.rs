@@ -14,7 +14,7 @@ use tidemail_gmail::compose::{field_text, parse_addresses, Mailbox, PlainMessage
 use tidemail_search::fts::{self, FtsRow};
 
 use crate::api::{ApiError, MessageRef};
-use crate::{store, Error, Inner, Result};
+use crate::{files, store, Error, Inner, Result};
 
 const OFFLINE_RETRY: Duration = Duration::from_secs(10);
 const AUTH_RETRY: Duration = Duration::from_secs(60);
@@ -75,8 +75,11 @@ fn confirm(conn: &Connection, id: i64, account_id: i64, sent: &MessageRef) -> Re
         write::recompute_thread(conn, local_thread)?;
         return Ok(vec![local_thread]);
     }
+    // With files: fetch Gmail's copy (`format=full`) so the reader lists
+    // them as attachments of the sent message.
     conn.execute(
-        "UPDATE messages SET gmail_id = ?2 WHERE id = ?1",
+        "UPDATE messages SET gmail_id = ?2, \
+         body_state = CASE WHEN has_attachment = 1 THEN 0 ELSE body_state END WHERE id = ?1",
         params![message, sent.id],
     )?;
     let existing: Option<i64> = conn
@@ -142,6 +145,7 @@ pub(crate) fn build(conn: &Connection, mail: &OutgoingMail, now: i64) -> Result<
         quote => format!("{}\n\n{quote}", mail.body.trim_end()),
     };
     let html = tidemail_render::outgoing::compose_html(&mail.body, &reply.quote);
+    let data = files::read_all(&mail.attachments)?;
     let raw = PlainMessage {
         from: &from,
         to: &to,
@@ -153,6 +157,7 @@ pub(crate) fn build(conn: &Connection, mail: &OutgoingMail, now: i64) -> Result<
         date_ms: now,
         in_reply_to: &reply.in_reply_to,
         references: &reply.references,
+        attachments: &files::parts(&mail.attachments, &data),
     }
     .to_rfc822();
     Ok(Built {
@@ -201,6 +206,7 @@ impl Inner {
         {
             return Err(Error::Invalid("Add at least one recipient".into()));
         }
+        files::check_total(&mail.attachments)?;
         let now = self.clock.now_ms();
         let due = now + self.cfg.send_delay.as_millis() as i64;
         // The message stays a (hidden) draft until Gmail has it: a failed
@@ -231,6 +237,7 @@ impl Inner {
         // After an undo it goes to Gmail as a draft again.
         let push_at = now + crate::drafts::DRAFT_PUSH_DELAY.as_millis() as i64;
         crate::drafts::upsert(&tx, &mail, Some(id), push_at)?;
+        self.row_written(&mail.draft_key);
         let local = format!("{LOCAL_PREFIX}{id}");
         // A reply goes into its original's thread (same account only: a
         // Gmail thread id means nothing to another account).
@@ -266,7 +273,7 @@ impl Inner {
                 internal_date: now,
                 is_unread: false,
                 is_starred: false,
-                has_attachment: false,
+                has_attachment: !mail.attachments.is_empty(),
                 body_state: BodyState::Stored,
             },
         )?;
@@ -436,6 +443,7 @@ impl Inner {
                     let tx = conn.transaction()?;
                     let t = confirm(&tx, id, account_id, &sent)?;
                     tx.commit()?;
+                    self.sweep_files(&conn);
                     t
                 }
                 Err(e @ (ApiError::Offline(_) | ApiError::Auth(_))) => {

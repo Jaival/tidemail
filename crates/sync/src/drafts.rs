@@ -22,7 +22,7 @@ use tidemail_db::types::{OutgoingMail, ReplyKind, ReplyRef};
 use tidemail_db::write;
 
 use crate::api::{ApiError, Format, GmailApi, RemoteDraft, RemoteMessage};
-use crate::{outbox, store, Error, Inner, Result};
+use crate::{files, outbox, store, Error, Inner, Result};
 
 /// Discard can be undone this long.
 pub const DISCARD_UNDO: Duration = Duration::from_secs(5);
@@ -67,7 +67,7 @@ pub(crate) fn upsert(
         None => None,
     };
     let reply = mail.reply.as_ref().map(serde_json::to_string).transpose()?;
-    conn.prepare_cached(
+    let written = conn.prepare_cached(
         "INSERT INTO drafts (key, account_id, thread_id, to_addr, cc, bcc, subject, body, \
          reply_json, snippet, updated_at, outbox_id, push_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
@@ -100,6 +100,10 @@ pub(crate) fn upsert(
             .prepare_cached("SELECT id FROM drafts WHERE key = ?1")?
             .query_row([&mail.draft_key], |r| r.get(0))?,
     };
+    // The files are part of the revision: replaced only when it won.
+    if written > 0 {
+        files::store(conn, id, &mail.attachments)?;
+    }
     Ok((id, existing.is_none()))
 }
 
@@ -141,6 +145,7 @@ fn load(conn: &Connection, id: i64) -> Result<Option<OutgoingMail>> {
         draft_key: key,
         draft_rev: rev,
         simplified: state == 1,
+        attachments: files::load(conn, id)?,
     }))
 }
 
@@ -164,11 +169,14 @@ impl Inner {
     /// to Gmail wait for the sync loop (`drafts.delete` first).
     fn purge_discarded(&self, conn: &Connection) -> Result<()> {
         let before = self.clock.now_ms() - ms(DISCARD_UNDO);
-        conn.execute(
+        let n = conn.execute(
             "DELETE FROM drafts WHERE discarded_at IS NOT NULL AND discarded_at <= ?1 \
              AND gmail_draft_id IS NULL",
             [before],
         )?;
+        if n > 0 {
+            self.sweep_files(conn);
+        }
         Ok(())
     }
 
@@ -191,6 +199,7 @@ impl Inner {
             let conn = self.fg();
             self.purge_discarded(&conn)?;
             let (_, new) = upsert(&conn, mail, None, self.push_at())?;
+            self.row_written(&mail.draft_key);
             (new, thread_of(&conn, &mail.draft_key)?)
         };
         self.drafts_changed(thread, new);
@@ -215,6 +224,9 @@ impl Inner {
                  AND gmail_draft_id IS NOT NULL",
                 params![key, self.clock.now_ms() - ms(DISCARD_UNDO)],
             )?;
+            if n > 0 {
+                self.sweep_files(&conn);
+            }
             (thread, account, n + hidden > 0)
         };
         if deleted {
@@ -233,6 +245,7 @@ impl Inner {
             let conn = self.fg();
             self.purge_discarded(&conn)?;
             upsert(&conn, mail, None, self.push_at())?;
+            self.row_written(&mail.draft_key);
             conn.execute(
                 "UPDATE drafts SET discarded_at = ?2 WHERE key = ?1",
                 params![mail.draft_key, self.clock.now_ms()],
@@ -441,10 +454,12 @@ pub(crate) async fn delete_due(
             // The local row goes anyway; the next import may bring it back.
             Err(e) => eprintln!("tidemail-sync: draft {id} not deleted in Gmail: {e}"),
         }
-        lock(db).execute(
+        let conn = lock(db);
+        conn.execute(
             "DELETE FROM drafts WHERE id = ?1 AND discarded_at IS NOT NULL",
             [id],
         )?;
+        inner.sweep_files(&conn);
     }
     Ok(())
 }
@@ -491,10 +506,12 @@ fn remote_fields(conn: &Connection, account_id: i64, m: &RemoteMessage) -> Resul
             in_reply_to: m.in_reply_to.clone(),
             references: m.references.clone(),
             quote: String::new(),
+            source_message: None,
         }),
         draft_key: tidemail_db::new_draft_key(),
         draft_rev: m.internal_date_ms,
         simplified: true,
+        attachments: Vec::new(),
     })
 }
 
@@ -572,6 +589,24 @@ pub(crate) async fn import(
     for chunk in changed.chunks(50) {
         let ids: Vec<String> = chunk.iter().map(|r| r.message.id.clone()).collect();
         let fetched = api.get_messages(&ids, Format::Full).await?;
+        // The draft's files (not inline images: the body is text here).
+        let mut data: HashMap<String, Vec<(String, String, Vec<u8>)>> = HashMap::new();
+        for m in &fetched {
+            let list = m.body.as_ref().map(|b| b.attachments.as_slice()).unwrap_or_default();
+            for a in list.iter().filter(|a| !a.is_inline && !a.filename.is_empty()) {
+                let bytes = match (&a.data, &a.attachment_id) {
+                    (Some(d), _) => d.clone(),
+                    (None, Some(id)) => api.get_attachment(&m.id, id).await?,
+                    (None, None) => continue,
+                };
+                data.entry(m.id.clone()).or_default().push((
+                    a.filename.clone(),
+                    a.mime_type.clone(),
+                    bytes,
+                ));
+            }
+        }
+        let base = inner.data_dir();
         let conn = lock(db);
         for r in chunk {
             // Gone since the list: the next import sees it.
@@ -592,6 +627,9 @@ pub(crate) async fn import(
                 mail.draft_key = key;
                 mail.draft_rev = mail.draft_rev.max(l.updated_at + 1);
                 threads.extend(l.thread);
+            }
+            for (name, mime, bytes) in data.get(&m.id).into_iter().flatten() {
+                mail.attachments.push(files::write_in(&base, &mail.draft_key, name, mime, bytes)?);
             }
             store_remote(&conn, &mail, r)?;
             touched = true;
@@ -618,6 +656,9 @@ pub(crate) async fn import(
                 threads.extend(l.thread);
             }
         }
+    }
+    if touched {
+        inner.sweep_files(&lock(db));
     }
     if touched || !threads.is_empty() {
         threads.sort_unstable();

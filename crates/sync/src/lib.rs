@@ -15,6 +15,7 @@ pub use reply::reply_mail;
 #[cfg(test)]
 mod fake;
 mod drafts;
+mod files;
 mod outbox;
 mod reply;
 mod store;
@@ -23,14 +24,14 @@ mod syncer;
 mod tests;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use tidemail_db::rusqlite::{params, Connection, OptionalExtension};
 use tidemail_db::types::{
     Account, AccountSync, AccountSyncState, ActionRequest, ActionTicket, Backfill, FailedAction,
-    OutgoingMail, ReplySource, SendTicket, SyncStatus,
+    OutgoingAttachment, OutgoingMail, ReplySource, SendTicket, SyncStatus,
 };
 use tokio::runtime::{Handle, Runtime};
 use tokio::sync::{mpsc, Notify};
@@ -144,6 +145,8 @@ pub(crate) struct Inner {
     pub prefetch_tx: mpsc::Sender<i64>,
     pub tasks: Mutex<HashMap<i64, tokio::task::JoinHandle<()>>>,
     pub handle: Handle,
+    /// Draft keys with copied files but no draft row yet (`files::sweep`).
+    pub fresh_keys: Mutex<HashSet<String>>,
 }
 
 pub struct Engine {
@@ -213,7 +216,10 @@ impl Engine {
             prefetch_tx,
             tasks: Mutex::default(),
             handle: handle.clone(),
+            fresh_keys: Mutex::default(),
         });
+        // Files of drafts that went while the app was closed.
+        inner.sweep_files(&inner.fg());
         if inner.provider.is_some() {
             let i = inner.clone();
             handle.spawn(async move {
@@ -371,6 +377,33 @@ impl Engine {
             .map_err(|e| Error::NotFound(e.to_string()))?
     }
 
+    /// Copy a file into draft `draft_key` (compose's picker and drag-and-drop).
+    pub async fn attach_file(&self, draft_key: String, src: PathBuf) -> Result<OutgoingAttachment> {
+        let inner = self.inner.clone();
+        inner
+            .handle
+            .clone()
+            .spawn_blocking(move || inner.attach_file(&draft_key, &src))
+            .await
+            .map_err(|e| Error::NotFound(e.to_string()))?
+    }
+
+    /// The files of message `message_id` (not inline images), downloaded
+    /// and copied into draft `draft_key`: a forward sends them.
+    pub async fn forward_attachments(
+        &self,
+        message_id: i64,
+        draft_key: String,
+    ) -> Result<Vec<OutgoingAttachment>> {
+        let inner = self.inner.clone();
+        inner
+            .handle
+            .clone()
+            .spawn(async move { inner.forward_attachments(message_id, &draft_key).await })
+            .await
+            .map_err(|e| Error::NotFound(e.to_string()))?
+    }
+
     /// Download to the attachment cache (with Mark-of-the-Web); returns the path.
     pub async fn download_attachment(&self, attachment_id: i64) -> Result<PathBuf> {
         let inner = self.inner.clone();
@@ -388,6 +421,48 @@ pub(crate) const ACCOUNT_COLORS: &[&str] = &[
 ];
 
 impl Inner {
+    /// The Tidemail data folder (next to the database).
+    pub fn data_dir(&self) -> PathBuf {
+        self.db_path.parent().map(PathBuf::from).unwrap_or_default()
+    }
+
+    /// Delete outbox files of drafts that are gone. Logged, never fatal.
+    pub fn sweep_files(&self, conn: &Connection) {
+        let fresh = self.fresh_keys.lock().expect("lock").clone();
+        if let Err(e) = files::sweep(&self.data_dir(), conn, &fresh) {
+            eprintln!("tidemail-sync: outbox sweep: {e}");
+        }
+    }
+
+    /// The draft row of `key` exists now: the sweep can rely on it.
+    pub fn row_written(&self, key: &str) {
+        self.fresh_keys.lock().expect("lock").remove(key);
+    }
+
+    fn attach_file(&self, key: &str, src: &Path) -> Result<OutgoingAttachment> {
+        self.fresh_keys.lock().expect("lock").insert(key.to_owned());
+        files::copy_in(&self.data_dir(), key, src)
+    }
+
+    async fn forward_attachments(&self, message_id: i64, key: &str) -> Result<Vec<OutgoingAttachment>> {
+        let list: Vec<(i64, String, String)> = self
+            .fg()
+            .prepare_cached(
+                "SELECT id, filename, mime_type FROM attachments WHERE message_id = ?1 \
+                 AND is_inline = 0 AND filename != '' ORDER BY id",
+            )?
+            .query_map([message_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        self.fresh_keys.lock().expect("lock").insert(key.to_owned());
+        let mut out = Vec::new();
+        for (id, filename, mime) in list {
+            let cached = self.download_attachment(id).await?;
+            let data = std::fs::read(&cached)?;
+            out.push(files::write_in(&self.data_dir(), key, &filename, &mime, &data)?);
+        }
+        Ok(out)
+    }
+
     pub fn fg(&self) -> MutexGuard<'_, Connection> {
         self.fg.lock().expect("fg connection poisoned")
     }

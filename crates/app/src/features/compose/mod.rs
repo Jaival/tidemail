@@ -20,6 +20,10 @@
 //! go to Windows (`crate::spell`); results are cached per line text, so the
 //! highlighter in `markdown` draws squiggles that follow edits. F7 selects
 //! the next misspelling; Ctrl+. and right-click open the suggestions menu.
+//!
+//! Attachments (slice 7): the "Attach" button / Ctrl+Shift+A (file picker)
+//! and files dropped on the form are copied into the draft's outbox folder
+//! by the engine; 25 MB in total. A new forward copies the original's files.
 
 mod markdown;
 
@@ -30,6 +34,7 @@ use std::{
     cell::Cell,
     collections::HashSet,
     ops::Range,
+    path::PathBuf,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -41,14 +46,14 @@ use gpui_kit::component::{
     ActiveTheme,
 };
 use gpui_kit::{prelude::FluentBuilder, *};
-use tidemail_db::types::{OutgoingMail, ReplyKind, ReplyRef};
+use tidemail_db::types::{OutgoingAttachment, OutgoingMail, ReplyKind, ReplyRef};
 use tidemail_gmail::compose::parse_addresses;
 use tidemail_render::outgoing;
 
 use crate::{
     actions::{
-        FocusNextField, FocusPrevField, NextMisspelling, SendMail, SpellAdd, SpellIgnore,
-        SpellMenu, SpellReplace,
+        AttachFile, FocusNextField, FocusPrevField, NextMisspelling, SendMail, SpellAdd,
+        SpellIgnore, SpellMenu, SpellReplace,
     },
     spell,
     state::{AppState, StateEvent},
@@ -65,6 +70,18 @@ const AUTOSAVE: Duration = Duration::from_millis(500);
 const SPELL_DELAY: Duration = Duration::from_millis(300);
 /// Widest the form gets, like the reader column.
 const COLUMN_MAX: f32 = 760.0;
+/// Gmail's limit for attached files (`tidemail_sync` checks it again).
+const MAX_ATTACH: i64 = 25 * 1024 * 1024;
+const TOO_BIG: &str = "Attachments are over 25 MB (Gmail's limit)";
+
+/// `12 KB`, `3.4 MB`.
+fn size_text(bytes: i64) -> String {
+    match bytes {
+        b if b < 1024 => format!("{b} B"),
+        b if b < 1024 * 1024 => format!("{} KB", (b + 1023) / 1024),
+        b => format!("{:.1} MB", b as f64 / (1024.0 * 1024.0)),
+    }
+}
 
 pub enum ComposeEvent {
     Send(Box<OutgoingMail>),
@@ -73,9 +90,12 @@ pub enum ComposeEvent {
 }
 
 /// Nothing of yours to keep: no text (the account's `signature` does not
-/// count), and for a new message no recipient or subject either.
+/// count) and no files, and for a new message no recipient or subject
+/// either. Forwarded files alone do not count (an untouched forward).
 fn blank(m: &OutgoingMail, signature: &str) -> bool {
+    let forwarded = m.reply.as_ref().is_some_and(|r| r.kind == ReplyKind::Forward);
     outgoing::swap_signature(&m.body, signature, "").trim().is_empty()
+        && (m.attachments.is_empty() || forwarded)
         && (m.reply.is_some()
             || m.to.is_empty() && m.cc.is_empty() && m.bcc.is_empty() && m.subject.is_empty())
 }
@@ -113,6 +133,11 @@ pub struct Compose {
     spell_task: Option<Task<()>>,
     /// First paint of the form (bench: open compose to caret paint).
     painted: Rc<Cell<Option<Instant>>>,
+    /// Files sent with the message (copies in the outbox folder).
+    attachments: Vec<OutgoingAttachment>,
+    /// Copies (or a forward's downloads) still running.
+    copying: usize,
+    copy_tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -198,6 +223,33 @@ impl Compose {
                 let _ = this.update(cx, |this, cx| this.set_language(lang, cx));
             }
         });
+        // A new forward: the original's files come along.
+        let mut copy_tasks = Vec::new();
+        let forward_of = mail.reply.as_ref().and_then(|r| r.source_message).filter(|_| !has_draft);
+        if let Some(message) = forward_of {
+            let engine = state.read(cx).engine.clone();
+            let key = draft_key.clone();
+            let task = cx.background_spawn(async move { engine.forward_attachments(message, key).await });
+            copy_tasks.push(cx.spawn(async move |this, cx| {
+                let result = task.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.copying -= 1;
+                    match result {
+                        Ok(files) => {
+                            this.attachments.extend(files.clone());
+                            // As opened: the forward is still untouched.
+                            this.saved.attachments.extend(files);
+                        }
+                        Err(e) => {
+                            this.error = Some(
+                                format!("Files of the original not attached. {}", crate::format::user_error(&e)).into(),
+                            )
+                        }
+                    }
+                    cx.notify();
+                });
+            }));
+        }
         Self {
             state,
             focus: cx.focus_handle(),
@@ -220,8 +272,125 @@ impl Compose {
             spell_lang: None,
             spell_task: Some(resolve),
             painted: Rc::default(),
+            attachments: mail.attachments,
+            copying: copy_tasks.len(),
+            copy_tasks,
             _subscriptions: subs,
         }
+    }
+
+    /// Ctrl+Shift+A / "Attach": the Windows file picker.
+    fn pick_files(&mut self, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach".into()),
+        });
+        self.copy_tasks.push(cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = picked.await {
+                let _ = this.update(cx, |this, cx| this.add_files(paths, cx));
+            }
+        }));
+    }
+
+    /// Copy files into the draft (picker or drop). Folders are skipped;
+    /// the whole set is refused when it would pass 25 MB.
+    fn add_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let files: Vec<(PathBuf, i64)> = paths
+            .into_iter()
+            .filter_map(|p| {
+                let meta = std::fs::metadata(&p).ok().filter(|m| m.is_file())?;
+                Some((p, meta.len() as i64))
+            })
+            .collect();
+        let total: i64 = self.attachments.iter().map(|a| a.size).sum::<i64>()
+            + files.iter().map(|(_, n)| n).sum::<i64>();
+        if total > MAX_ATTACH {
+            return self.fail(TOO_BIG.into(), cx);
+        }
+        let engine = self.state.read(cx).engine.clone();
+        for (path, _) in files {
+            let (engine, key) = (engine.clone(), self.draft_key.clone());
+            let task = cx.background_spawn(async move { engine.attach_file(key, path).await });
+            self.copying += 1;
+            self.copy_tasks.push(cx.spawn(async move |this, cx| {
+                let result = task.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.copying -= 1;
+                    match result {
+                        Ok(file) => {
+                            this.attachments.push(file);
+                            this.error = None;
+                            this.schedule_save(cx);
+                        }
+                        Err(e) => this.fail(format!("Not attached. {}", crate::format::user_error(&e)), cx),
+                    }
+                    cx.notify();
+                });
+            }));
+        }
+        self.copy_tasks.retain(|t| !t.is_ready());
+        cx.notify();
+    }
+
+    fn remove_file(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i < self.attachments.len() {
+            self.attachments.remove(i);
+            self.schedule_save(cx);
+            cx.notify();
+        }
+    }
+
+    /// The file chips under the body: name, size, remove.
+    fn attachment_row(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if self.attachments.is_empty() && self.copying == 0 {
+            return None;
+        }
+        let c = colors(cx);
+        let total: i64 = self.attachments.iter().map(|a| a.size).sum();
+        let mut row = div().flex_none().pt_2().flex().flex_wrap().gap_2();
+        for (i, a) in self.attachments.iter().enumerate() {
+            row = row.child(
+                div()
+                    .h(px(26.))
+                    .pl_2()
+                    .pr_1()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(c.border)
+                    .text_size(px(ui::TEXT_SM))
+                    .child(div().max_w(px(220.)).truncate().child(a.filename.clone()))
+                    .child(div().text_color(c.muted_fg).child(size_text(a.size)))
+                    .child(
+                        div()
+                            .id(("compose-remove-file", i))
+                            .px_1()
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .text_color(c.muted_fg)
+                            .hover(|d| d.bg(c.hover).text_color(c.fg))
+                            .on_click(cx.listener(move |this, _, _, cx| this.remove_file(i, cx)))
+                            .child("×"),
+                    ),
+            );
+        }
+        let status = match self.copying {
+            0 => format!("{} of 25 MB", size_text(total)),
+            n => format!("Attaching {n} file{}…", if n == 1 { "" } else { "s" }),
+        };
+        Some(row.child(
+            div()
+                .h(px(26.))
+                .flex()
+                .items_center()
+                .text_size(px(ui::TEXT_SM))
+                .text_color(c.muted_fg)
+                .child(status),
+        ))
     }
 
     /// A field changed: save the draft once typing stops.
@@ -512,6 +681,7 @@ impl Compose {
             draft_key: self.draft_key.clone(),
             draft_rev: 0,
             simplified: self.simplified,
+            attachments: self.attachments.clone(),
         }
     }
 
@@ -526,6 +696,9 @@ impl Compose {
         }
         if count == 0 {
             return self.fail("Add at least one recipient".into(), cx);
+        }
+        if self.copying > 0 {
+            return self.fail("Wait until the files are attached".into(), cx);
         }
         self.autosave = None;
         let mail = OutgoingMail {
@@ -596,7 +769,9 @@ impl Compose {
 
 impl Render for Compose {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let attachments = self.attachment_row(cx);
         let c = colors(cx);
+        let drop_bg = c.hover;
         let font = cx.theme().font_family.clone();
         let input = |i: &Entity<InputState>| Input::new(i).appearance(false).into_any_element();
         let s = self.state.read(cx);
@@ -642,6 +817,11 @@ impl Render for Compose {
             }))
             .on_action(cx.listener(|this, _: &SpellAdd, _, cx| this.spell_add(cx)))
             .on_action(cx.listener(|this, _: &SpellIgnore, _, cx| this.spell_ignore(cx)))
+            .on_action(cx.listener(|this, _: &AttachFile, _, cx| this.pick_files(cx)))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.add_files(paths.paths().to_vec(), cx)
+            }))
+            .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_bg))
             .child(
                 div()
                     .size_full()
@@ -765,6 +945,7 @@ impl Render for Compose {
                                 .child("…"),
                         )
                     })
+                    .children(attachments)
                     .child(
                         div()
                             .flex_none()
@@ -775,6 +956,10 @@ impl Render for Compose {
                             .child(
                                 ui::button("compose-send", "Send", true, c)
                                     .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
+                            )
+                            .child(
+                                ui::button("compose-attach", "Attach", false, c)
+                                    .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
                             )
                             .child(ui::key_hint(&["Ctrl", "Enter"], "Send", cx))
                             .child(ui::key_hint(&["Esc"], "Save draft", cx))

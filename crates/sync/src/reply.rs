@@ -80,6 +80,7 @@ pub fn reply_mail(src: &ReplySource, kind: ReplyKind, date: &str) -> OutgoingMai
             in_reply_to: h.message_id.clone(),
             references: references(&h.references, &h.in_reply_to, &h.message_id),
             quote,
+            source_message: (kind == ReplyKind::Forward).then_some(src.message_id),
         }),
         ..OutgoingMail::default()
     }
@@ -156,6 +157,7 @@ impl Inner {
                     account_id: last.account_id,
                     account_email: r.get(0)?,
                     thread_id,
+                    message_id: last.id,
                     from_name: r.get(1)?,
                     from_email: r.get(2)?,
                     date_ms: r.get(3)?,

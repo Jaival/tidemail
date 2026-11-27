@@ -317,10 +317,50 @@ impl Forwarded<'_> {
     }
 }
 
+/// A file sent with a message.
+pub struct AttachmentPart<'a> {
+    pub filename: &'a str,
+    pub mime_type: &'a str,
+    pub data: &'a [u8],
+}
+
+/// `Content-Type` / `Content-Disposition` parameters for a file name:
+/// quoted ASCII, else RFC 2047 in `name` (old clients) and RFC 2231 in
+/// `filename*`.
+fn filename_params(name: &str) -> (String, String) {
+    let clean: String = name
+        .chars()
+        .map(|c| if c.is_control() || c == '"' || c == '\\' { '_' } else { c })
+        .collect();
+    if clean.is_ascii() {
+        return (format!("name=\"{clean}\""), format!("filename=\"{clean}\""));
+    }
+    let mut pct = String::new();
+    for b in clean.bytes() {
+        if b.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&b) {
+            pct.push(b as char);
+        } else {
+            pct.push_str(&format!("%{b:02X}"));
+        }
+    }
+    (
+        format!("name=\"{}\"", encoded_words(&clean).join(" ")),
+        format!("filename*=UTF-8''{pct}"),
+    )
+}
+
+fn base64_lines(out: &mut String, data: &[u8]) {
+    let encoded = STANDARD.encode(data);
+    for line in encoded.as_bytes().chunks(76) {
+        out.push_str(std::str::from_utf8(line).expect("base64 is ASCII"));
+        out.push_str("\r\n");
+    }
+}
+
 /// An outgoing message: plain text, or `multipart/alternative` (text + HTML)
-/// when `html` is set. Bcc stays in the headers: Gmail delivers to it and
-/// removes it from what recipients get. `in_reply_to` / `references` are
-/// left out when empty.
+/// when `html` is set, inside `multipart/mixed` when there are attachments.
+/// Bcc stays in the headers: Gmail delivers to it and removes it from what
+/// recipients get. `in_reply_to` / `references` are left out when empty.
 pub struct PlainMessage<'a> {
     pub from: &'a Mailbox,
     pub to: &'a [Mailbox],
@@ -333,6 +373,7 @@ pub struct PlainMessage<'a> {
     pub date_ms: i64,
     pub in_reply_to: &'a str,
     pub references: &'a str,
+    pub attachments: &'a [AttachmentPart<'a>],
 }
 
 impl PlainMessage<'_> {
@@ -367,31 +408,81 @@ impl PlainMessage<'_> {
             header("References", &folded.join("\r\n "));
         }
         header("MIME-Version", "1.0");
+        // `=_` never occurs in base64 lines.
+        let mixed = format!("=_tidemail_m_{:x}", self.date_ms);
+        if !self.attachments.is_empty() {
+            out.push_str(&format!(
+                "Content-Type: multipart/mixed; boundary=\"{mixed}\"\r\n\r\n--{mixed}\r\n"
+            ));
+        }
         let part = |out: &mut String, kind: &str, text: &str| {
             out.push_str(&format!("Content-Type: text/{kind}; charset=UTF-8\r\n"));
             out.push_str("Content-Transfer-Encoding: base64\r\n\r\n");
             let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
-            let encoded = STANDARD.encode(text.as_bytes());
-            for line in encoded.as_bytes().chunks(76) {
-                out.push_str(std::str::from_utf8(line).expect("base64 is ASCII"));
-                out.push_str("\r\n");
-            }
+            base64_lines(out, text.as_bytes());
         };
         if self.html.is_empty() {
             part(&mut out, "plain", self.body);
+        } else {
+            let boundary = format!("=_tidemail_{:x}", self.date_ms);
+            out.push_str(&format!(
+                "Content-Type: multipart/alternative; boundary=\"{boundary}\"\r\n\r\n"
+            ));
+            for (kind, text) in [("plain", self.body), ("html", self.html)] {
+                out.push_str(&format!("--{boundary}\r\n"));
+                part(&mut out, kind, text);
+            }
+            out.push_str(&format!("--{boundary}--\r\n"));
+        }
+        if self.attachments.is_empty() {
             return out.into_bytes();
         }
-        // `=_` never occurs in base64 lines.
-        let boundary = format!("=_tidemail_{:x}", self.date_ms);
-        out.push_str(&format!(
-            "Content-Type: multipart/alternative; boundary=\"{boundary}\"\r\n\r\n"
-        ));
-        for (kind, text) in [("plain", self.body), ("html", self.html)] {
-            out.push_str(&format!("--{boundary}\r\n"));
-            part(&mut out, kind, text);
+        for a in self.attachments {
+            let (name, filename) = filename_params(a.filename);
+            let mime = if a.mime_type.is_empty() {
+                "application/octet-stream"
+            } else {
+                a.mime_type
+            };
+            out.push_str(&format!(
+                "--{mixed}\r\nContent-Type: {mime}; {name}\r\n\
+                 Content-Disposition: attachment; {filename}\r\n\
+                 Content-Transfer-Encoding: base64\r\n\r\n"
+            ));
+            base64_lines(&mut out, a.data);
         }
-        out.push_str(&format!("--{boundary}--\r\n"));
+        out.push_str(&format!("--{mixed}--\r\n"));
         out.into_bytes()
+    }
+}
+
+/// MIME type from a file name's extension (what compose attaches).
+pub fn mime_for(filename: &str) -> &'static str {
+    let ext = filename.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("pdf") => "application/pdf",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("svg") => "image/svg+xml",
+        Some("txt" | "log") => "text/plain",
+        Some("csv") => "text/csv",
+        Some("htm" | "html") => "text/html",
+        Some("md") => "text/markdown",
+        Some("json") => "application/json",
+        Some("xml") => "application/xml",
+        Some("zip") => "application/zip",
+        Some("ics") => "text/calendar",
+        Some("doc") => "application/msword",
+        Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        Some("xls") => "application/vnd.ms-excel",
+        Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        Some("ppt") => "application/vnd.ms-powerpoint",
+        Some("pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        Some("mp3") => "audio/mpeg",
+        Some("mp4") => "video/mp4",
+        _ => "application/octet-stream",
     }
 }
 
@@ -460,6 +551,7 @@ mod tests {
             date_ms: 0,
             in_reply_to: "",
             references: "",
+            attachments: &[],
         }
         .to_rfc822();
         let raw = String::from_utf8(raw).unwrap();
@@ -490,6 +582,7 @@ mod tests {
             date_ms: 255,
             in_reply_to: "",
             references: "",
+            attachments: &[],
         }
         .to_rfc822();
         let raw = String::from_utf8(raw).unwrap();
@@ -625,9 +718,60 @@ mod tests {
             date_ms: 0,
             in_reply_to: "<b@x>",
             references: "<a@x> <b@x>",
+            attachments: &[],
         }
         .to_rfc822();
         let raw = String::from_utf8(raw).unwrap();
         assert!(raw.contains("Subject: Re: Lunch\r\nIn-Reply-To: <b@x>\r\nReferences: <a@x>\r\n <b@x>\r\n"));
+    }
+    #[test]
+    fn builds_multipart_mixed_with_files() {
+        let from = Mailbox { name: String::new(), email: "me@x.io".into() };
+        let to = parse_addresses("ann@x.io").unwrap();
+        let files = [
+            AttachmentPart { filename: "a.pdf", mime_type: "application/pdf", data: b"%PDF" },
+            AttachmentPart { filename: "Grüße \"1\".txt", mime_type: "", data: &[0, 255] },
+        ];
+        let raw = PlainMessage {
+            from: &from,
+            to: &to,
+            cc: &[],
+            bcc: &[],
+            subject: "Files",
+            body: "Here\n",
+            html: "<p>Here</p>",
+            date_ms: 255,
+            in_reply_to: "",
+            references: "",
+            attachments: &files,
+        }
+        .to_rfc822();
+        let raw = String::from_utf8(raw).unwrap();
+        assert!(raw.is_ascii());
+        let (head, body) = raw.split_once("\r\n\r\n").unwrap();
+        assert!(head.ends_with("Content-Type: multipart/mixed; boundary=\"=_tidemail_m_ff\""));
+        let parts: Vec<&str> = body.split("--=_tidemail_m_ff").collect();
+        assert_eq!(parts.len(), 5, "{body}");
+        assert_eq!(parts[4], "--\r\n");
+        assert!(parts[1].starts_with("\r\nContent-Type: multipart/alternative; boundary=\"=_tidemail_ff\""));
+        assert!(parts[1].contains("--=_tidemail_ff--\r\n"));
+        let file = |p: &str| {
+            let (h, b) = p.split_once("\r\n\r\n").unwrap();
+            (h.to_owned(), STANDARD.decode(b.replace("\r\n", "")).unwrap())
+        };
+        let (h, data) = file(parts[2]);
+        assert_eq!(
+            h,
+            "\r\nContent-Type: application/pdf; name=\"a.pdf\"\r\n\
+             Content-Disposition: attachment; filename=\"a.pdf\"\r\n\
+             Content-Transfer-Encoding: base64"
+        );
+        assert_eq!(data, b"%PDF");
+        let (h, data) = file(parts[3]);
+        assert!(h.contains("Content-Type: application/octet-stream; name=\"=?UTF-8?B?"), "{h}");
+        assert!(h.contains("filename*=UTF-8''Gr%C3%BC%C3%9Fe%20_1_.txt"), "{h}");
+        assert_eq!(data, [0, 255]);
+        assert_eq!(mime_for("X.JPG"), "image/jpeg");
+        assert_eq!(mime_for("noext"), "application/octet-stream");
     }
 }

@@ -178,6 +178,20 @@ pub struct OutgoingMail {
     /// was simplified to plain text. Compose shows a note.
     #[serde(default)]
     pub simplified: bool,
+    /// Files sent with it, copied to the outbox folder (slice 7).
+    #[serde(default)]
+    pub attachments: Vec<OutgoingAttachment>,
+}
+
+/// A file attached in compose. `path` is Tidemail's own copy
+/// (`<data>\outbox\<draft key>\<n>\<name>`), so the original can move.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutgoingAttachment {
+    pub filename: String,
+    pub mime_type: String,
+    pub size: i64,
+    pub path: String,
 }
 
 /// A local draft, for the Drafts view and the "Draft" block of a thread.
@@ -218,6 +232,10 @@ pub struct ReplyRef {
     /// Quoted original, sent under the body. Compose shows it collapsed
     /// behind "…"; expanding moves it into the body (then this is empty).
     pub quote: String,
+    /// A forward: the message forwarded (compose copies its files in when
+    /// the form opens).
+    #[serde(default)]
+    pub source_message: Option<i64>,
 }
 
 /// Raw headers of a stored message that `messages` does not keep
@@ -239,6 +257,8 @@ pub struct ReplySource {
     /// The account's own address (left out of reply all).
     pub account_email: String,
     pub thread_id: i64,
+    /// The message answered (its attachments go with a forward).
+    pub message_id: i64,
     pub from_name: String,
     pub from_email: String,
     pub date_ms: i64,

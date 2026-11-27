@@ -375,6 +375,52 @@ async fn drafts_endpoints_send_raw_and_thread() {
 }
 
 #[tokio::test]
+async fn large_messages_use_the_upload_uri() {
+    let server = MockServer::start().await;
+    let c = client(&server).await.with_upload_over(4);
+    let raw = b"Subject: big
+
+body";
+    let up = "/upload/gmail/v1/users/me";
+    let meta = |m: &str| {
+        format!("Content-Type: application/json; charset=UTF-8
+
+{m}
+")
+    };
+    for (verb, p, m) in [
+        ("POST", "messages/send", r#"{"threadId":"t1"}"#),
+        ("POST", "drafts", r#"{"message":{"threadId":"t1"}}"#),
+        ("PUT", "drafts/r1", r#"{"id":"r1","message":{"threadId":"t1"}}"#),
+        ("POST", "drafts/send", r#"{"id":"r1","message":{"threadId":"t1"}}"#),
+    ] {
+        Mock::given(method(verb))
+            .and(path(format!("{up}/{p}")))
+            .and(query_param("uploadType", "multipart"))
+            .and(header("content-type", "multipart/related; boundary=\"=_tidemail_upload\""))
+            .and(body_string_contains(meta(m)))
+            .and(body_string_contains(
+                "Content-Type: message/rfc822
+
+Subject: big
+
+body
+--=_tidemail_upload--",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({"id": "r1", "threadId": "t1", "message": {"id": "m1", "threadId": "t1"}}),
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    c.send_message(raw, Some("t1")).await.unwrap();
+    c.create_draft(raw, Some("t1")).await.unwrap();
+    c.update_draft("r1", raw, Some("t1")).await.unwrap();
+    c.send_draft("r1", raw, Some("t1")).await.unwrap();
+}
+
+#[tokio::test]
 async fn history_404_is_history_expired() {
     let server = MockServer::start().await;
     let c = client(&server).await;

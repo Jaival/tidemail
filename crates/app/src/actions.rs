@@ -31,6 +31,7 @@ actions!(
         FocusPrevField,
         DiscardDraft,
         NextMisspelling,
+        AttachFile,
         SpellMenu,
         SpellAdd,
         SpellIgnore,
@@ -79,6 +80,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("f", "Forward"),
     ("Ctrl+Shift+D", "Discard draft"),
     ("F7", "Next misspelling"),
+    ("Ctrl+Shift+A", "Attach files"),
     ("Esc", "Close reader"),
     ("Ctrl+Z", "Undo"),
 ];
@@ -125,6 +127,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-d", DiscardDraft, Some("TidemailCompose")),
         KeyBinding::new("ctrl-shift-d", DiscardDraft, c),
         KeyBinding::new("f7", NextMisspelling, Some("TidemailCompose")),
+        KeyBinding::new("ctrl-shift-a", AttachFile, Some("TidemailCompose")),
         // Replaces the editor's code actions (same depth, registered later).
         KeyBinding::new("ctrl-.", SpellMenu, Some(COMPOSE_INPUT)),
     ]);
