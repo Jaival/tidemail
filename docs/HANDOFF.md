@@ -486,9 +486,33 @@ Markdown to HTML and signatures.
 - The bench has no "open compose to caret paint" / 5,000-word keystroke runs yet (ADR budgets); the highlighter parses the whole text per edit (sub-ms in the unit test sizes; measure in the bench).
 - Seen in the screenshot, not from this slice: the Sent header says "1072 unread" (it counts unread threads that have a sent message). Check whether Sent should show a count at all.
 
+## Phase 3 slice 6 status (2026-11-27, branch `phase3`, not pushed)
+
+Spell check. Commit `d646275`.
+
+- **Engine** (`crates/app/src/spell.rs`): Windows `ISpellChecker` through the `windows` 0.62 crate (`Win32_Globalization`, `Win32_System_Com`). One worker thread (`tidemail-spell`, MTA) owns the factory and one checker per language; jobs go over a channel and answer on `oneshot`s (`check`, `suggest`, `add`, `languages`). No COM / no language installed: checks return nothing (no squiggles, no error). `CORRECTIVE_ACTION_DELETE` (repeated word) is not marked.
+- **What is checked** (`masked_lines`): the body split into lines with skipped bytes blanked to spaces (same byte offsets): the forwarded original (from its marker line), quote lines (`>`), inline code / code blocks (`outgoing::code_ranges`, new), Markdown markers (so `](url)` too), URLs (`://`, `www.`, `mailto:`; `[text](url)` keeps `text`), email addresses, ALL-CAPS words (2+ letters) and words with digits. The collapsed reply quote is not in the body, so it is never checked. Your signature is checked.
+- **When**: compose resolves the language on open, then checks; after each body change it waits 300 ms, sends only lines whose masked text has no cached result (so only changed paragraphs), and caches results per masked line text. The highlighter (`compose/markdown.rs`) looks lines up in that cache on every edit, so squiggles follow text moves at once; an edited line loses its squiggles until its recheck. The word under the caret when a check lands stays unmarked (`SpellMarks::held`) until the next check.
+- **Squiggles**: wavy underline in the theme's danger colour from our `InputHighlighter` (merged with the dimmed markers); results land through `markdown::refresh` (reinstalls the highlighter factory: one whole-text parse).
+- **Keys and menu**: F7 (`NextMisspelling`, compose context, in the palette) selects the next misspelling after the selection, wrapping. Ctrl+. (`SpellMenu`, overrides the editor's code actions) and right-click (`Editor::context_menu`) show a native menu: up to 5 suggestions (`SpellReplace`), "Add to dictionary" (Windows user dictionary; the word's squiggles go from the cache at once), "Ignore in this draft" (exact, case-sensitive text; kept while the form is open), then Cut / Copy / Paste / Select all. Off a squiggle, right-click shows only the edit items and Ctrl+. does nothing.
+- **Language**: Ctrl+K "Spell check language…" (`Overlay::SpellLanguagePicker`) lists installed languages by Windows display name with the tag as detail; the open compose's language is checked. Picking switches the open compose (cache cleared, recheck) and saves `spellLanguage` in `settings.json` as the default. Default: last pick, else the Windows display language, else the user locale; an uninstalled wish falls back to an installed one with the same primary tag (`en-IN` → first `en-*`), else the first installed.
+- **Shell**: when an overlay opens over a focused compose, focus goes back to that field when the last overlay closes (before: to the shell). Needed for F7 / language from Ctrl+K; also makes Ctrl+K inside compose return to the field.
+- Tests: spell 4 (skip rules, offsets kept for multi-byte text, language pick + display name, real Windows check + suggestions; the last skips itself without an English checker), markdown 1 (squiggles from the cache, held and ignored), render 1 (`code_ranges`, `forward_start`).
+- Checked by screenshot (release, bench.db): Tide dark: "Thsi" / "sentense" squiggled; NASA, v2, `www.teh.io` and the `>` line not; "wrod" unmarked with the caret on it, marked after the caret left. Ctrl+Home, F7 selects "Thsi"; Ctrl+. then Down Enter replaced it with "This". Command light: F7, Ctrl+., "Ignore in this draft" cleared "Teh" (lowercase "teh" stays marked); the language picker lists installed languages with en-GB checked (shot showed tags; display names added after, checked by unit test only). The native menu itself is not in the shots (`PrintWindow` captures the app window only).
+- Checks: `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` pass.
+
+### Open decisions (slice 6)
+
+- The language is per open form, not stored with the draft (no column); a reopened draft uses the current default. The ADR says per draft. Add a `drafts.spell_language` column if it matters.
+- Right-click / Ctrl+. ask Windows for suggestions on the UI thread (blocks on the spell thread, a few ms; longer if a big check is running). Precompute per misspelling if menus feel slow.
+- "Ignore in this draft" is case-sensitive and lasts while the form is open (not saved with the draft).
+- Repeated words ("the the") are not marked.
+- No 5,000-word keystroke bench yet; the highlighter now parses Markdown three times per edit (markers, code, masked lines). Measure with the ADR budget before slice 8.
+- Not checked: IME composition with squiggles; right-click while text is selected across a squiggle.
+
 ## Next
 
-1. Phase 3 slice 6: spell check (Windows `ISpellChecker`, squiggles from the `prose_editor` highlighter, F7, context menu). Phase 2 leftovers ("Not done yet") stay open.
+1. Phase 3 slice 7: attachments (picker, drag-and-drop, 25 MB, outbox copies, forward the original's attachments, Gmail draft attachments). Phase 2 leftovers ("Not done yet") stay open.
 2. Open from 1G-U3b:
    - `plainTextMono` defaults to on (the plan listed the interface font for plain-text mail). On, because plain-text mail is where keys and logs arrive and masking only works in the code font. Flip the default if plain-text letters read worse in mono.
    - Raw headers (the plan's other code-font use) do not exist yet; use the code font when they do.

@@ -117,7 +117,7 @@ mode with diagnostics squiggles, code actions, completion provider,
 3. Local drafts and autosave. Done 2026-11-25 (HANDOFF "slice 3 status").
 4. Gmail drafts two-way sync. Done 2026-11-26 (HANDOFF "slice 4 status").
 5. Markdown to HTML and signatures. Done 2026-11-27 (HANDOFF "slice 5 status").
-6. Spell check.
+6. Spell check. Done 2026-11-27 (HANDOFF "slice 6 status").
 7. Attachments.
 8. Autocomplete.
 
