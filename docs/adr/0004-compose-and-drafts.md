@@ -77,6 +77,8 @@ mode with diagnostics squiggles, code actions, completion provider,
 ### Attachments
 
 - File picker and drag-and-drop, 25 MB total (Gmail limit).
+- Messages over 4 MB go through Gmail's upload URI (`multipart/related`); the
+  JSON `raw` path stops near 5 MB (`docs/research/gmail-upload-size-limits.md`).
 
 ### Spell check
 
@@ -118,7 +120,7 @@ mode with diagnostics squiggles, code actions, completion provider,
 4. Gmail drafts two-way sync. Done 2026-11-26 (HANDOFF "slice 4 status").
 5. Markdown to HTML and signatures. Done 2026-11-27 (HANDOFF "slice 5 status").
 6. Spell check. Done 2026-11-27 (HANDOFF "slice 6 status").
-7. Attachments.
+7. Attachments. Done 2026-11-27 (HANDOFF "slice 7 status").
 8. Autocomplete.
 
 ## Consequences

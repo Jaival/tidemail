@@ -510,9 +510,35 @@ Spell check. Commit `d646275`.
 - No 5,000-word keystroke bench yet; the highlighter now parses Markdown three times per edit (markers, code, masked lines). Measure with the ADR budget before slice 8.
 - Not checked: IME composition with squiggles; right-click while text is selected across a squiggle.
 
+## Phase 3 slice 7 status (2026-11-27, branch `phase3`, not pushed)
+
+Attachments. Commits `86ecfa3`, `b3555fb`.
+
+- **Compose**: "Attach" button and Ctrl+Shift+A (also in Ctrl+K) open the Windows file picker (several files); files dropped on the form are attached too (the form tints while dragging). Chips under the body: name, size, × to remove; then "N MB of 25 MB", or "Attaching N files…" while copies run. Send waits for running copies ("Wait until the files are attached"). Over 25 MB in total is refused before copying. Ctrl+Shift+A is also bound at `COMPOSE_INPUT` depth: the input crate binds it to select-to-line-start (Shift+Home still does that).
+- **Copies** (`crates/sync/src/files.rs`): `Engine::attach_file(key, path)` copies to `<data>\outbox\<draft key>\<n>\<safe name>` (one folder per file, so equal names do not clash). `OutgoingMail::attachments` (`OutgoingAttachment`: filename, mime type, size, path; serde default). Migration 0013 `draft_attachments` (draft_id, position, …); `drafts::upsert` replaces the set only when its revision wins.
+- **Sweep**: folders whose key has no `drafts` row are deleted at engine start, after a purge / delete of drafts, after Gmail confirms a send, after `delete_due` and after an import that changed rows. Keys that got files this session but have no row yet (`Inner::fresh_keys`) are kept.
+- **MIME** (`tidemail_gmail::compose`): `PlainMessage::attachments` → `multipart/mixed` (body part, then each file base64, `Content-Disposition: attachment`; non-ASCII names as RFC 2231 `filename*` plus RFC 2047 `name`). `mime_for` maps extensions. `outbox::build` reads the copies (a missing copy is `Error::Invalid`: the draft stays local, the send is refused).
+- **Gmail upload**: `GmailClient` sends raw messages over 4 MB (`UPLOAD_OVER`) to `/upload/gmail/v1/users/me/{messages/send, drafts, drafts/{id}, drafts/send}?uploadType=multipart` (JSON metadata, then `message/rfc822`). Smaller ones keep the JSON `raw` path. Research note: `docs/research/gmail-upload-size-limits.md`.
+- **Sent copy**: `has_attachment` set; when Gmail confirms, its `body_state` goes to 0 so the body pass fetches Gmail's copy (`format=full`) and the reader lists the files. Before that, the local copy shows no file chips.
+- **Forward**: `ReplyRef::source_message` (serde default). A new forward calls `Engine::forward_attachments(message, key)`: downloads (cache) the original's non-inline files and copies them into the draft. Inline images are not forwarded. An untouched forward with only its files is still "blank" (no draft kept).
+- **Gmail drafts**: the import downloads a draft's non-inline files (`attachments.get` or inline data) into the draft's folder.
+- Tests: gmail 2 (`multipart/mixed` with RFC 2231 names, upload URI for all four calls), sync 5 (copy, push, send, sweep, revision; 25 MB refused; discard sweep + fresh key kept; forward files; Gmail draft files). `cargo build`, clippy `-D warnings`, `cargo test --workspace` pass.
+- Checked by screenshot (release, bench.db copy, Tide dark): a draft with `Q4 plan.pdf` (13 B) and `photo.jpg` (2.3 MB) reopened from Drafts shows both chips and "2.3 MB of 25 MB". Clicking "Attach" opens the Windows "Open" dialog (found by window class `#32770`). Not in shots: picking through the dialog and drag-and-drop (SendKeys into the native dialog was unreliable; the draft was seeded into the db copy).
+- **Not checked against real Gmail**: upload URI, `filename*` display, Gmail's attachment list on the sent message.
+
+### Open decisions (slice 7)
+
+- Migration 0013 is taken: plan 005 (one folder per received attachment) must renumber its migration to 0014.
+- The local sent copy shows no attachment chips until Gmail confirms and the body pass refetches it.
+- `outbox::build` reads up to 25 MB of files while holding the DB lock (send and draft push). Fine on SSD; move the read out of the lock if the UI stutters on big sends.
+- Each draft push re-uploads all files (Gmail has no partial update). A 20 MB draft costs 20 MB per idle pause while typing. Consider a longer push delay when files are attached.
+- Files removed from a draft stay in its folder until the draft goes.
+- Inline images of a forwarded original are dropped (the forward body is text).
+- Drop target is the whole form; no "Drop files here" hint text, only the tint.
+
 ## Next
 
-1. Phase 3 slice 7: attachments (picker, drag-and-drop, 25 MB, outbox copies, forward the original's attachments, Gmail draft attachments). Phase 2 leftovers ("Not done yet") stay open.
+1. Phase 3 slice 8: autocomplete (To / Cc / Bcc from local mail, ADR 0004). Phase 2 leftovers ("Not done yet") stay open.
 2. Open from 1G-U3b:
    - `plainTextMono` defaults to on (the plan listed the interface font for plain-text mail). On, because plain-text mail is where keys and logs arrive and masking only works in the code font. Flip the default if plain-text letters read worse in mono.
    - Raw headers (the plan's other code-font use) do not exist yet; use the code font when they do.
