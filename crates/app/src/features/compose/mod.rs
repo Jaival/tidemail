@@ -288,9 +288,13 @@ impl Compose {
             prompt: Some("Attach".into()),
         });
         self.copy_tasks.push(cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = picked.await {
-                let _ = this.update(cx, |this, cx| this.add_files(paths, cx));
-            }
+            let result = picked.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(Ok(Some(paths))) => this.add_files(paths, cx),
+                Ok(Ok(None)) => {}
+                Ok(Err(e)) => this.fail(format!("The file picker failed: {e}"), cx),
+                Err(_) => this.fail("The file picker closed.".into(), cx),
+            });
         }));
     }
 

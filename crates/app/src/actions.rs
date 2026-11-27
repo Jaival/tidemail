@@ -128,6 +128,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-d", DiscardDraft, c),
         KeyBinding::new("f7", NextMisspelling, Some("TidemailCompose")),
         KeyBinding::new("ctrl-shift-a", AttachFile, Some("TidemailCompose")),
+        // The input binds it to "select to line start" (Shift+Home does too).
+        KeyBinding::new("ctrl-shift-a", AttachFile, Some(COMPOSE_INPUT)),
         // Replaces the editor's code actions (same depth, registered later).
         KeyBinding::new("ctrl-.", SpellMenu, Some(COMPOSE_INPUT)),
     ]);
