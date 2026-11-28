@@ -15,5 +15,5 @@ Use the single-context layout with root `CONTEXT.md` and `docs/adr/`. See `docs/
 ## Checks
 
 - Build: `cargo build --workspace`
-- Lint: `cargo clippy --workspace --all-targets`
+- Lint: `cargo clippy --workspace --all-targets -- -D warnings`
 - Test: `cargo test --workspace`; narrow with `cargo test -p <crate>`

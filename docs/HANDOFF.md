@@ -74,7 +74,7 @@ Cold launch breakdown: process start to page navigation start is about 390–460
   - `features/list`: `uniform_list`, 64 px rows, account dots in unified views, keyset paging (100 rows, loads 30 rows ahead), refresh once per burst of `DataChanged`, opens the next row when the opened thread leaves the view, prefetch of the next N threads on open.
   - `features/reader`: stub (native subject + per-message sender/date/snippet). `features/search`: title-bar slot stub. `features/status`: one-line stub. `features/palette`: empty.
   - `bench.rs`: `--bench` runs 100 j/k steps (press until `Reader::shown()` equals the opened thread), then 600 scroll frames (192 px per frame), writes JSON, quits.
-- `crates/bench`: new `bench-all` bin (Rust bench, then 3 app launches on DB copies in `%TEMP%	idemail-bench`).
+- `crates/bench`: new `bench-all` bin (Rust bench, then 3 app launches on DB copies in `%TEMP%\tidemail-bench`).
 - Checked by hand (scripted): window paints, j opens rows and marks them read, close hides (process stays), second launch exits in ~40 ms and shows the first window, title-bar controls render (needs `with_assets`).
 - `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release` pass.
 - `#[allow(dead_code)]` on `mod actions/format/settings/state` in `main.rs`: API waiting for 1G-B. Remove when 1G-B lands.
