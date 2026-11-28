@@ -896,6 +896,36 @@ async fn download_attachment_saves_file_once() {
     let _ = &h.path;
 }
 
+#[tokio::test(start_paused = true)]
+async fn same_name_attachments_get_separate_files() {
+    let h = backfilled().await;
+    let rw = tidemail_db::open(&h.path).unwrap();
+    let message_id: i64 = rw
+        .query_row("SELECT id FROM messages WHERE gmail_id = 'm1'", [], |r| r.get(0))
+        .unwrap();
+    let mut ids = Vec::new();
+    for (part, data) in [("x1", b"first".as_slice()), ("x2", b"second".as_slice())] {
+        rw.execute(
+            "INSERT INTO attachments (message_id, part_id, filename, mime_type, size, is_inline)
+             VALUES (?1, ?2, 'same.txt', 'text/plain', 5, 0)",
+            tidemail_db::rusqlite::params![message_id, part],
+        )
+        .unwrap();
+        let id = rw.last_insert_rowid();
+        rw.execute(
+            "INSERT INTO inline_blobs (attachment_id, data) VALUES (?1, ?2)",
+            tidemail_db::rusqlite::params![id, data],
+        )
+        .unwrap();
+        ids.push(id);
+    }
+    let a = h.engine.download_attachment(ids[0]).await.unwrap();
+    let b = h.engine.download_attachment(ids[1]).await.unwrap();
+    assert_ne!(a, b);
+    assert_eq!(std::fs::read(&a).unwrap(), b"first");
+    assert_eq!(std::fs::read(&b).unwrap(), b"second");
+}
+
 // ---- sync window ----
 
 const DAY_MIN: i64 = 24 * 60;

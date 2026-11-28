@@ -378,6 +378,10 @@ impl Reader {
             let result = engine.download_attachment(id).await;
             let _ = this.update(cx, |this, cx| {
                 this.notice = match result {
+                    Ok(path) if runs_code(&path) => {
+                        cx.reveal_path(&path);
+                        Some("This file type can run programs. It is shown in its folder; open it only if you trust the sender.".into())
+                    }
                     Ok(path) => {
                         cx.open_with_system(&path);
                         None
@@ -880,5 +884,33 @@ impl Render for Reader {
                     ),
             )
             .into_any_element()
+    }
+}
+
+/// File types Windows runs (or that run code) when opened. These are shown
+/// selected in Explorer instead: the user decides, with Mark-of-the-Web.
+fn runs_code(path: &std::path::Path) -> bool {
+    const RISKY: &[&str] = &[
+        "exe", "com", "scr", "pif", "msi", "msp", "bat", "cmd", "ps1", "psm1", "vbs", "vbe",
+        "js", "jse", "wsf", "wsh", "hta", "lnk", "url", "reg", "cpl", "jar", "appref-ms",
+        "application", "msc", "scf", "inf", "chm", "iso", "img", "vhd", "vhdx",
+    ];
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| RISKY.iter().any(|r| e.eq_ignore_ascii_case(r)))
+}
+
+#[cfg(test)]
+mod runs_code_tests {
+    use super::runs_code;
+    use std::path::Path;
+
+    #[test]
+    fn flags_risky_types_only() {
+        assert!(runs_code(Path::new("a.EXE")));
+        assert!(runs_code(Path::new("x.lnk")));
+        assert!(!runs_code(Path::new("report.pdf")));
+        assert!(!runs_code(Path::new("noext")));
+        assert!(!runs_code(Path::new("photo.jpg")));
     }
 }

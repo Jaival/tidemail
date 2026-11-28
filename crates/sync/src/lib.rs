@@ -757,8 +757,14 @@ impl Inner {
             }
         };
         let base = self.db_path.parent().map(PathBuf::from).unwrap_or_default();
-        let path =
-            tidemail_render::save_attachment_in(&base, account_id, message_id, &filename, &data)?;
+        let path = tidemail_render::save_attachment_in(
+            &base,
+            account_id,
+            message_id,
+            attachment_id,
+            &filename,
+            &data,
+        )?;
         self.fg()
             .prepare_cached("UPDATE attachments SET local_path = ?2 WHERE id = ?1")?
             .execute(params![attachment_id, path.to_string_lossy()])?;

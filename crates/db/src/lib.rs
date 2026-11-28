@@ -24,6 +24,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0011_drafts_sync.sql"),
     include_str!("../migrations/0012_account_signature.sql"),
     include_str!("../migrations/0013_draft_attachments.sql"),
+    include_str!("../migrations/0014_attachments_own_folder.sql"),
 ];
 
 /// Schema version this build expects.
@@ -156,5 +157,32 @@ mod tests {
             .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r.get(0))
             .unwrap();
         assert_eq!(violations, 0);
+    }
+
+    #[test]
+    fn upgrade_clears_old_attachment_paths() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        super::configure(&conn).unwrap();
+        migrate_to(&mut conn, 13);
+        conn.execute_batch(
+            "INSERT INTO accounts (id, email, color, sort_order) VALUES (1, 'a@x.io', '#123456', 0);
+             INSERT INTO threads (id, account_id, gmail_id, last_date, subject, snippet, participants,
+                                  message_count, unread_count, has_attachment, is_starred)
+               VALUES (1, 1, 't1', 0, 's', '', '', 1, 0, 1, 0);
+             INSERT INTO messages (id, account_id, gmail_id, thread_id, from_name, from_email, to_text,
+                                   subject, snippet, internal_date, is_unread, is_starred,
+                                   has_attachment, body_state)
+               VALUES (1, 1, 'm1', 1, 'A', 'a@x.io', '', 's', '', 0, 0, 0, 1, 0);
+             INSERT INTO attachments (id, message_id, part_id, filename, mime_type, size, is_inline, local_path)
+               VALUES (1, 1, '1', 'old.txt', 'text/plain', 3, 0, 'C:\\old.txt');",
+        )
+        .unwrap();
+
+        super::migrate(&mut conn).unwrap();
+
+        let path: Option<String> = conn
+            .query_row("SELECT local_path FROM attachments WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(path, None);
     }
 }
