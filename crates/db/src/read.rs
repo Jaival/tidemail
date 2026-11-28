@@ -300,9 +300,30 @@ pub fn get_body(conn: &Connection, message_id: i64) -> Result<Option<Body>> {
     .optional()
 }
 
+/// Drafts and unsent messages that signing out of the account deletes.
+pub fn sign_out_losses(conn: &Connection, account_id: i64) -> Result<(i64, i64)> {
+    let drafts = conn.query_row(
+        "SELECT count(*) FROM drafts WHERE account_id = ?1 AND outbox_id IS NULL          AND discarded_at IS NULL",
+        [account_id],
+        |r| r.get(0),
+    )?;
+    let unsent = conn.query_row(
+        "SELECT count(*) FROM outbox WHERE account_id = ?1",
+        [account_id],
+        |r| r.get(0),
+    )?;
+    Ok((drafts, unsent))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sign_out_losses_counts_nothing_for_empty_account() {
+        let conn = crate::open_in_memory().unwrap();
+        assert_eq!(sign_out_losses(&conn, 1).unwrap(), (0, 0));
+    }
 
     fn plan(conn: &Connection, sql: &str) -> String {
         let mut st = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();

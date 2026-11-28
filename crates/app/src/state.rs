@@ -56,6 +56,13 @@ pub enum Overlay {
     GoPicker,
     /// Installed spell check languages.
     SpellLanguagePicker,
+    /// "Sign out?" with what it deletes; the only path to `sign_out`.
+    SignOutConfirm {
+        account_id: i64,
+        email: String,
+        drafts: i64,
+        unsent: i64,
+    },
     /// Theme, accent and fonts (`features::appearance`); `fonts` opens the Fonts tab.
     Appearance { fonts: bool },
     /// How much mail each account keeps; download older mail (`features::accounts`).
@@ -360,6 +367,24 @@ impl AppState {
                     });
                     cx.emit(StateEvent::ReopenCompose(Box::new(mail)));
                 }
+            });
+        })
+        .detach();
+    }
+
+    /// Count what sign-out deletes, then ask (ADR 0004).
+    pub fn confirm_sign_out(&mut self, account_id: i64, email: String, cx: &mut Context<Self>) {
+        let task = self.db.read(cx, move |c| read::sign_out_losses(c, account_id));
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok((drafts, unsent)) => this.push_overlay(
+                    Overlay::SignOutConfirm { account_id, email, drafts, unsent },
+                    cx,
+                ),
+                Err(e) => cx.emit(StateEvent::ActionFailed {
+                    text: format!("Sign-out failed. {e}").into(),
+                }),
             });
         })
         .detach();

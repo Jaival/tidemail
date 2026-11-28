@@ -365,10 +365,11 @@ fn palette_items(state: &Entity<AppState>, cx: &App) -> Vec<Item> {
         }));
     }
     for a in &state.read(cx).accounts {
-        let (id, state) = (a.id, state.clone());
+        let (id, state, email) = (a.id, state.clone(), a.email.clone());
         items.push(
             Item::new(format!("Sign out: {}", a.email), move |_, cx| {
-                state.update(cx, |s, cx| s.sign_out(id, cx))
+                let email = email.clone();
+                state.update(cx, |s, cx| s.confirm_sign_out(id, email, cx))
             })
             .dot(Some(format::parse_color(&a.color))),
         );
@@ -396,6 +397,25 @@ fn palette_items(state: &Entity<AppState>, cx: &App) -> Vec<Item> {
         );
     }
     items
+}
+
+/// Cancel first (the picker selects item 0, so a double Enter keeps the account), then sign out.
+fn sign_out_items(state: &Entity<AppState>, account_id: i64, drafts: i64, unsent: i64) -> Vec<Item> {
+    let plural = |n: i64, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let label = if drafts + unsent == 0 {
+        "Sign out and remove this account's mail from this PC".to_string()
+    } else {
+        format!(
+            "Sign out and delete {} and {}",
+            plural(drafts, "draft", "drafts"),
+            plural(unsent, "unsent message", "unsent messages"),
+        )
+    };
+    let state = state.clone();
+    vec![
+        Item::new("Cancel", |_, _| {}),
+        Item::new(label, move |_, cx| state.update(cx, |s, cx| s.sign_out(account_id, cx))),
+    ]
 }
 
 /// Installed spell check languages; the open compose's one is checked.
@@ -551,6 +571,9 @@ pub fn open(
         } => ("Move to…", move_items(state, *thread_id, *account_id, cx)),
         Overlay::GoPicker => ("Go to label…", go_items(state, cx)),
         Overlay::SpellLanguagePicker => ("Spell check language…", spell_items(state, cx)),
+        Overlay::SignOutConfirm { account_id, drafts, unsent, .. } => {
+            ("Sign out?", sign_out_items(state, *account_id, *drafts, *unsent))
+        }
         Overlay::Toast | Overlay::Appearance { .. } | Overlay::Accounts => return None,
     };
     let picker = cx.new(|cx| {
