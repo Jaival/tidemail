@@ -536,6 +536,19 @@ Attachments. Commits `86ecfa3`, `b3555fb`.
 - Inline images of a forwarded original are dropped (the forward body is text).
 - Drop target is the whole form; no "Drop files here" hint text, only the tint.
 
+## Fix plans 001–003, 005, 006, 010 (2026-11-28, branch `phase3`, not pushed)
+
+Plans in `plans/` (untracked; status in `plans/README.md`). 184 tests, clippy `-D warnings`, build pass.
+
+- 001: AGENTS.md lint is `-- -D warnings`; `.github/workflows/ci.yml` (windows-latest: build, clippy, test). First CI run not watched yet: if `fxc.exe` is missing, set `GPUI_FXC_PATH` on the Build step.
+- 002: `crates/db` test `upgrades_v5_database_with_rows` and helper `migrate_to` (extend for data-changing migrations).
+- 003: Gmail HTTP client 15 s connect / 60 s read timeouts; `ApiError::MaybeSent` (send may have reached Gmail) cannot be undone.
+- 005: received attachments saved under one folder per `attachment_id`; migration 0014 clears `attachments.local_path`; risky types are revealed in Explorer, not opened.
+- 006: display names with control characters are RFC 2047 encoded; `In-Reply-To` is one token. `AttachmentPart::mime_type` is not sanitized (only from `mime_for` today).
+- 010: sign-out opens a confirm overlay with draft and unsent counts. Not checked visually; `sign_out_losses` test covers only the empty case.
+- `cargo fmt --check` fails on files untouched by these plans (e.g. `bench.rs`).
+- Remaining plans: 004, 007, 008, 009, 011–014.
+
 ## Next
 
 1. Phase 3 slice 8: autocomplete (To / Cc / Bcc from local mail, ADR 0004). Phase 2 leftovers ("Not done yet") stay open.
