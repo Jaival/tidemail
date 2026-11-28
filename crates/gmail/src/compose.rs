@@ -16,7 +16,7 @@ impl Mailbox {
         if self.name.is_empty() {
             return self.email.clone();
         }
-        let name = if self.name.is_ascii() {
+        let name = if self.name.is_ascii() && !self.name.chars().any(|c| c.is_control()) {
             let escaped = self.name.replace('\\', "\\\\").replace('"', "\\\"");
             format!("\"{escaped}\"")
         } else {
@@ -399,8 +399,9 @@ impl PlainMessage<'_> {
             }
         }
         header("Subject", &header_text(self.subject));
-        if !self.in_reply_to.is_empty() {
-            header("In-Reply-To", self.in_reply_to);
+        // One token: a line break from a received header cannot start a new header.
+        if let Some(id) = self.in_reply_to.split_whitespace().next() {
+            header("In-Reply-To", id);
         }
         if !self.references.is_empty() {
             // One id per line keeps long chains under the line limit.
@@ -724,6 +725,34 @@ mod tests {
         let raw = String::from_utf8(raw).unwrap();
         assert!(raw.contains("Subject: Re: Lunch\r\nIn-Reply-To: <b@x>\r\nReferences: <a@x>\r\n <b@x>\r\n"));
     }
+    #[test]
+    fn header_values_cannot_add_lines() {
+        let from = Mailbox { name: String::new(), email: "me@x.io".into() };
+        let to = vec![Mailbox { name: "Ann\r\nBcc: evil@x.io".into(), email: "ann@x.io".into() }];
+        let files = [AttachmentPart {
+            filename: "a\r\nBcc: evil@x.io\r\n--x.txt",
+            mime_type: "",
+            data: b"x",
+        }];
+        let raw = PlainMessage {
+            from: &from,
+            to: &to,
+            cc: &[],
+            bcc: &[],
+            subject: "Re: Lunch",
+            body: "Yes",
+            html: "",
+            date_ms: 0,
+            in_reply_to: "<b@x>\r\nBcc: evil@x.io",
+            references: "",
+            attachments: &files,
+        }
+        .to_rfc822();
+        let raw = String::from_utf8(raw).unwrap();
+        assert!(!raw.lines().any(|l| l.starts_with("Bcc:") || l.starts_with("--x")), "{raw}");
+        assert!(raw.contains("In-Reply-To: <b@x>\r\n"));
+    }
+
     #[test]
     fn builds_multipart_mixed_with_files() {
         let from = Mailbox { name: String::new(), email: "me@x.io".into() };
