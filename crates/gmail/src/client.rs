@@ -9,6 +9,17 @@ use crate::{
     Thread, TokenSource,
 };
 
+/// HTTP client for Gmail and token calls. Without timeouts a stalled
+/// connection blocks the caller (one outbox task) until restart. The read
+/// timeout is per read, so big attachment downloads still finish.
+pub(crate) fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(60))
+        .build()
+        .expect("HTTP client") // same failure `Client::new()` panics on
+}
+
 pub(crate) const GOOGLE_API_BASE: &str = "https://gmail.googleapis.com";
 /// Headers asked for in `format=metadata`. More headers cost no quota
 /// (`messages.get` is 5 units either way). Reply / threading use the last four.
@@ -106,7 +117,7 @@ pub struct GmailClient {
 impl GmailClient {
     pub fn new(tokens: Arc<TokenSource>) -> Self {
         Self {
-            http: reqwest::Client::new(),
+            http: http_client(),
             base: GOOGLE_API_BASE.to_string(),
             tokens,
             quota: Quota::default(),

@@ -69,6 +69,9 @@ pub fn user_error(e: &tidemail_sync::Error) -> String {
             tidemail_gmail::config_path().display()
         ),
         E::Api(A::Offline(_)) | E::Gmail(G::Http(_)) => "Offline. Try again when connected".into(),
+        E::Api(A::MaybeSent(_)) => {
+            "Connection lost while sending. Tidemail will retry; check Sent before sending again".into()
+        }
         E::Api(A::Auth(_)) | E::Gmail(G::Auth(_) | G::AuthExpired) => {
             "Google sign-in failed or expired. Sign in again".into()
         }

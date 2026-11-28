@@ -39,6 +39,14 @@ fn map_draft_err(e: gm::Error) -> ApiError {
     }
 }
 
+/// For sends: a transport error after connecting may mean Gmail has the message.
+fn map_send_err(e: gm::Error) -> ApiError {
+    match e {
+        gm::Error::Http(e) if !e.is_connect() => ApiError::MaybeSent(e.to_string()),
+        e => map_draft_err(e),
+    }
+}
+
 fn to_draft(d: gm::Draft) -> RemoteDraft {
     RemoteDraft {
         id: d.id,
@@ -335,7 +343,7 @@ impl GmailApi for Api {
             .0
             .send_message(raw, thread_id)
             .await
-            .map_err(map_err)?;
+            .map_err(map_send_err)?;
         Ok(MessageRef {
             id: m.id,
             thread_id: m.thread_id,
@@ -384,7 +392,7 @@ impl GmailApi for Api {
             .0
             .send_draft(id, raw, thread_id)
             .await
-            .map_err(map_draft_err)?;
+            .map_err(map_send_err)?;
         Ok(MessageRef {
             id: m.id,
             thread_id: m.thread_id,

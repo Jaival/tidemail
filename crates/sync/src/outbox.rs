@@ -446,6 +446,15 @@ impl Inner {
                     self.sweep_files(&conn);
                     t
                 }
+                Err(e @ ApiError::MaybeSent(_)) => {
+                    // Gmail may have it: keep `attempts` raised so `cancel_send` refuses.
+                    // Retry like offline mail.
+                    conn.execute(
+                        "UPDATE outbox SET offline = 1, next_attempt_at = ?2, last_error = ?3 WHERE id = ?1",
+                        params![id, now + OFFLINE_RETRY.as_millis() as i64, e.to_string()],
+                    )?;
+                    thread_of(&conn)?
+                }
                 Err(e @ (ApiError::Offline(_) | ApiError::Auth(_))) => {
                     // Not the message's fault: the attempt does not count.
                     let wait = match e {

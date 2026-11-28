@@ -9,6 +9,8 @@
 //! - Return `ApiError::Offline` for transport errors, `ApiError::Auth` for
 //!   401 / revoked tokens, `ApiError::HistoryExpired` for 404 on `history.list`,
 //!   `ApiError::NotFound` for 404 on `drafts.update` / `drafts.send`.
+//! - `messages_send` / `drafts_send` return `ApiError::MaybeSent` for a
+//!   transport error after the connection was made.
 //! - `get_messages` takes at most 50 ids (one batch request). Ids that Gmail
 //!   reports as 404 are left out of the result; any other per-id failure fails
 //!   the whole call.
@@ -21,6 +23,10 @@ use async_trait::async_trait;
 pub enum ApiError {
     #[error("offline: {0}")]
     Offline(String),
+    /// Transport error after the request reached the network (timeout, reset):
+    /// a send may have been accepted. Only `messages_send` / `drafts_send` return it.
+    #[error("connection lost while sending: {0}")]
+    MaybeSent(String),
     #[error("authorization failed: {0}")]
     Auth(String),
     #[error("history expired")]

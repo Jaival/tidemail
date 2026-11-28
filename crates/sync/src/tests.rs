@@ -1064,6 +1064,21 @@ async fn offline_send_waits_then_goes_out() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn send_that_may_have_reached_gmail_cannot_be_taken_back() {
+    use tidemail_db::types::SendState;
+    let h = backfilled().await;
+    h.gmail.st().fail_send = Some(ApiError::MaybeSent("timed out".into()));
+    let ticket = h.engine.queue_send(mail("ann@example.com")).unwrap();
+    secs(12).await;
+    assert_eq!(send_state(&h.ro, ticket.thread_id), Some(SendState::Queued));
+    assert_eq!(count(&h.ro, "SELECT attempts FROM outbox"), 1);
+    assert!(h.engine.cancel_send(ticket.outbox_id).unwrap().is_none());
+    h.gmail.st().fail_send = None;
+    until(|| h.gmail.st().sent.len() == 1).await;
+    until(|| count(&h.ro, "SELECT count(*) FROM outbox") == 0).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn failed_send_shows_and_retries() {
     use tidemail_db::types::SendState;
     let h = backfilled().await;
