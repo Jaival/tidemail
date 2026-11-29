@@ -14,8 +14,14 @@ use tidemail_sync::api::{
 };
 
 /// Rounds of resubmitting per-part rate-limited batch calls before giving up.
-/// Waits 2, 4, … 60 s: two minutes, so a per-minute quota window passes.
 const BATCH_RETRIES: u32 = 6;
+/// Waits between batch rounds: 1-2, 2-4, … 30-60 s (jittered so accounts do not
+/// retry in step); 61-122 s in total, so a per-minute quota window passes.
+const BATCH_BACKOFF: gm::RetryPolicy = gm::RetryPolicy {
+    max_retries: BATCH_RETRIES,
+    base_delay: Duration::from_secs(2),
+    max_delay: Duration::from_secs(60),
+};
 /// Parts per HTTP batch call. Gmail runs the parts of a batch at once and
 /// answers 429 "too many concurrent requests" to most parts of a batch of 50.
 const BATCH_PARTS: usize = 10;
@@ -267,15 +273,23 @@ impl GmailApi for Api {
                 );
                 return Err(ApiError::RateLimited);
             }
-            tokio::time::sleep(Duration::from_secs((2u64 << round).min(60))).await;
+            tokio::time::sleep(BATCH_BACKOFF.delay(round + 1, None)).await;
         }
         let mut out = Vec::with_capacity(ids.len());
-        for r in results.into_iter().flatten() {
+        for (r, id) in results.into_iter().zip(ids) {
+            let Some(r) = r else { continue };
             if r.status == 404 {
                 continue;
             }
-            let m: gm::Message = r.into_result().map_err(map_err)?;
-            out.push(to_remote(m, format).map_err(map_err)?);
+            // One bad part fails the call: callers read a missing id as deleted.
+            let m = r
+                .into_result::<gm::Message>()
+                .and_then(|m| to_remote(m, format))
+                .map_err(|e| {
+                    eprintln!("tidemail: batch part for message {id} failed: {e}");
+                    map_err(e)
+                })?;
+            out.push(m);
         }
         Ok(out)
     }

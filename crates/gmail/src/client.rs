@@ -66,7 +66,8 @@ impl Default for RetryPolicy {
 
 impl RetryPolicy {
     /// Exponential backoff with jitter (50-100 % of the step); `Retry-After` is a floor.
-    fn delay(&self, retry: u32, retry_after: Option<Duration>) -> Duration {
+    /// `retry` starts at 1.
+    pub fn delay(&self, retry: u32, retry_after: Option<Duration>) -> Duration {
         let step = self
             .base_delay
             .saturating_mul(1 << retry.saturating_sub(1).min(16))
@@ -443,5 +444,26 @@ pub(crate) fn message_get_query(
             );
             ("metadata", q)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delay_is_jittered_within_the_step() {
+        let p = RetryPolicy {
+            max_retries: 6,
+            base_delay: Duration::from_secs(2),
+            max_delay: Duration::from_secs(60),
+        };
+        for _ in 0..50 {
+            let d1 = p.delay(1, None);
+            assert!(d1 >= Duration::from_secs(1) && d1 <= Duration::from_secs(2), "{d1:?}");
+            let d6 = p.delay(6, None);
+            assert!(d6 >= Duration::from_secs(30) && d6 <= Duration::from_secs(60), "{d6:?}");
+        }
+        assert!(p.delay(1, Some(Duration::from_secs(90))) >= Duration::from_secs(90));
     }
 }
