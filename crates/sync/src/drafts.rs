@@ -516,13 +516,14 @@ fn remote_fields(conn: &Connection, account_id: i64, m: &RemoteMessage) -> Resul
 }
 
 /// Write a Gmail draft into its row (new or existing `key`). It is in Gmail
-/// as is: nothing to push.
+/// as is: nothing to push. A newer local edit (made while the import
+/// fetched) keeps its text and its push.
 fn store_remote(conn: &Connection, mail: &OutgoingMail, remote: &RemoteDraft) -> Result<()> {
     upsert(conn, mail, None, 0)?;
     conn.execute(
         "UPDATE drafts SET gmail_draft_id = ?2, gmail_message_id = ?3, sync_state = 1, \
-         push_at = NULL WHERE key = ?1",
-        params![mail.draft_key, remote.id, remote.message.id],
+         push_at = NULL WHERE key = ?1 AND updated_at = ?4",
+        params![mail.draft_key, remote.id, remote.message.id, mail.draft_rev],
     )?;
     Ok(())
 }
@@ -666,4 +667,42 @@ pub(crate) async fn import(
         inner.notifier.data_changed(threads, vec![DRAFT.into()]);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::MessageRef;
+
+    /// A local edit newer than Gmail's copy, made while the import fetched.
+    #[test]
+    fn store_remote_keeps_a_newer_local_edit_pending() {
+        let conn = tidemail_db::open_in_memory().unwrap();
+        conn.execute(
+            "INSERT INTO accounts (id, email, color, sort_order) VALUES (1, 'me@x.io', '#000000', 0)",
+            [],
+        )
+        .unwrap();
+        let mine = OutgoingMail {
+            account_id: 1,
+            body: "newer local text".into(),
+            draft_key: "k".into(),
+            draft_rev: 2_000,
+            ..Default::default()
+        };
+        upsert(&conn, &mine, None, 5_000).unwrap(); // pending push at t=5000
+        let gmail = OutgoingMail { body: "older gmail text".into(), draft_rev: 1_000, ..mine.clone() };
+        let remote = RemoteDraft {
+            id: "g1".into(),
+            message: MessageRef { id: "gm1".into(), thread_id: "gt1".into() },
+        };
+        store_remote(&conn, &gmail, &remote).unwrap();
+        let (body, push_at): (String, Option<i64>) = conn
+            .query_row("SELECT body, push_at FROM drafts WHERE key = 'k'", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(body, "newer local text");
+        assert_eq!(push_at, Some(5_000));
+    }
 }
