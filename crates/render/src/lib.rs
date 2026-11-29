@@ -89,17 +89,27 @@ pub fn html_to_text(html: &str) -> String {
     let mut out = String::with_capacity(html.len() / 3);
     let lower = html.to_ascii_lowercase();
     let bytes = html.as_bytes();
+    let mut no_close = [false; 3]; // no "</script", "</style", "</head" after this point
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'<' {
             let rest = &lower[i..];
-            let skip_to = ["script", "style", "head"].iter().find_map(|t| {
+            let skip_to = ["script", "style", "head"].iter().enumerate().find_map(|(k, t)| {
+                if no_close[k] {
+                    return None;
+                }
                 rest.strip_prefix('<')
                     .filter(|r| {
                         r.starts_with(t)
                             && r[t.len()..].starts_with(|c: char| c == '>' || c.is_whitespace())
                     })
-                    .and_then(|_| rest.find(&format!("</{t}")).map(|p| i + p))
+                    .and_then(|_| match rest.find(&format!("</{t}")) {
+                        Some(p) => Some(i + p),
+                        None => {
+                            no_close[k] = true;
+                            None
+                        }
+                    })
             });
             if let Some(end) = skip_to {
                 i = end;
@@ -302,6 +312,17 @@ mod tests {
         let s = sanitize(r#"<img src="file:///c:/x.png"><img src="ftp://h/x.png"><img src="data:image/png;base64,AAAA"><img src="https://t.example/p.gif">"#, 1);
         assert!(!s.contains("file:") && !s.contains("ftp:"), "{s}");
         assert!(s.contains("data:image/png;base64,AAAA") && s.contains("https://t.example/p.gif"), "{s}");
+    }
+
+    #[test]
+    fn unclosed_script_tags_are_fast() {
+        let html = format!("<p>a</p>{}<p>b</p>", "<script x>".repeat(50_000));
+        let t = std::time::Instant::now();
+        let s = html_to_text(&html);
+        let ms = t.elapsed().as_millis();
+        eprintln!("html_to_text {} bytes in {ms} ms", html.len());
+        assert!(s.starts_with('a') && s.ends_with('b'), "{s}");
+        assert!(ms < 2_000, "{ms} ms");
     }
 
     #[test]
