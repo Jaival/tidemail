@@ -15,6 +15,7 @@ mod features;
 mod fonts;
 mod format;
 mod gmail_adapter;
+mod log_file;
 mod preset;
 mod settings;
 mod single_instance;
@@ -72,6 +73,7 @@ fn args() -> Args {
 
 fn main() {
     let args = args();
+    log_file::redirect_stderr(args.db.parent().unwrap_or(std::path::Path::new(".")));
     let single_instance::Instance::First { pipe } = single_instance::acquire(&args.db) else {
         return;
     };

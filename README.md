@@ -13,7 +13,7 @@ Tidemail is a local-first Gmail client for Windows 11. Mailbox reads use one loc
 
 ## Local data and Windows Defender
 
-Tidemail stores its database and cached attachments under `%LOCALAPPDATA%\Tidemail`. No telemetry, auto-update, or code signing is used.
+Tidemail stores its database and cached attachments under `%LOCALAPPDATA%\Tidemail`. No telemetry, auto-update, or code signing is used. Errors are written to `tidemail.log` in the same folder (when Tidemail is not started from a terminal).
 
 Exclude that folder from Windows Defender, because real-time scanning slows SQLite writes:
 
