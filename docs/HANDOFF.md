@@ -547,7 +547,18 @@ Plans in `plans/` (untracked; status in `plans/README.md`). 184 tests, clippy `-
 - 006: display names with control characters are RFC 2047 encoded; `In-Reply-To` is one token. `AttachmentPart::mime_type` is not sanitized (only from `mime_for` today).
 - 010: sign-out opens a confirm overlay with draft and unsent counts. Not checked visually; `sign_out_losses` test covers only the empty case.
 - `cargo fmt --check` fails on files untouched by these plans (e.g. `bench.rs`).
-- Remaining plans: 004, 007, 008, 009, 011–014.
+- Remaining plans: 004, 007, 008, 009, 011–014 (004, 007–009, 011 done below).
+
+## Fix plans 004, 007, 008, 009, 011 (2026-11-29, branch `phase3`, not pushed)
+
+189 tests, clippy `-D warnings`, build pass.
+
+- 004: `crates/sync/src/queue.rs` holds the one loop and `backoff` for the action queue and the outbox.
+- 007: batch retries use the jittered `RetryPolicy::delay` (`BATCH_BACKOFF`); a failing batch part logs its message id.
+- 008: `drafts::store_remote` clears `push_at` only if the row's `updated_at` still equals the imported revision.
+- 009: `html_to_text` remembers a missing closing script/style/head tag; 500 KB of unclosed tags takes ~23 ms.
+- 011: with no console, stderr goes to `%LOCALAPPDATA%\Tidemail\tidemail.log`. Not checked by hand: start the release exe from Explorer, quit, look for the `---- tidemail … started` line.
+- Left: 012 (Phase A needs a real Gmail account), 013 (spike; needs a person to check selection), 014 (Google console task).
 
 ## Next
 
