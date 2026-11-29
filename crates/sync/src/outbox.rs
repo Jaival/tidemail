@@ -4,7 +4,7 @@
 //! the local ones when it confirms. Rows survive a restart: mail queued
 //! before quit goes out on the next launch.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use tidemail_db::rusqlite::{params, Connection, OptionalExtension};
@@ -14,6 +14,7 @@ use tidemail_gmail::compose::{field_text, parse_addresses, Mailbox, PlainMessage
 use tidemail_search::fts::{self, FtsRow};
 
 use crate::api::{ApiError, MessageRef};
+use crate::queue::backoff;
 use crate::{files, store, Error, Inner, Result};
 
 const OFFLINE_RETRY: Duration = Duration::from_secs(10);
@@ -23,10 +24,6 @@ const MAX_ATTEMPTS: u32 = 3;
 
 /// Gmail id of the sent copy before Gmail confirms; full diff skips these.
 pub const LOCAL_PREFIX: &str = "local-";
-
-fn backoff(attempts: u32) -> Duration {
-    Duration::from_secs((5u64 << attempts.saturating_sub(1).min(6)).min(300))
-}
 
 fn snippet(body: &str) -> String {
     let flat: String = body.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -373,7 +370,7 @@ impl Inner {
         Ok(())
     }
 
-    fn next_send(&self, db: &Mutex<Connection>) -> Result<Option<(i64, i64)>> {
+    pub(crate) fn next_send(&self, db: &Mutex<Connection>) -> Result<Option<(i64, i64)>> {
         let conn = db.lock().expect("lock");
         let row = conn
             .prepare_cached(
@@ -385,7 +382,7 @@ impl Inner {
         Ok(row)
     }
 
-    async fn send_queued(&self, db: &Mutex<Connection>, id: i64) -> Result<()> {
+    pub(crate) async fn send_queued(&self, db: &Mutex<Connection>, id: i64) -> Result<()> {
         let (account_id, raw, attempts, gmail_thread, gmail_draft, api) = {
             let conn = db.lock().expect("lock");
             let (account_id, raw, attempts): (i64, Vec<u8>, u32) = conn
@@ -488,39 +485,5 @@ impl Inner {
         self.notifier.data_changed(threads, vec!["SENT".into(), crate::drafts::DRAFT.into()]);
         self.notifier.status_changed(self.status());
         Ok(())
-    }
-}
-
-/// Background sender for the outbox: one task for all accounts.
-pub async fn outbox_loop(inner: Arc<Inner>) {
-    let conn = match tidemail_db::open(&inner.db_path) {
-        Ok(c) => Mutex::new(c),
-        Err(e) => {
-            eprintln!("tidemail-sync: outbox cannot open db: {e}");
-            return;
-        }
-    };
-    loop {
-        match inner.next_send(&conn) {
-            Ok(Some((id, due))) => {
-                let now = inner.clock.now_ms();
-                if due <= now {
-                    if let Err(e) = inner.send_queued(&conn, id).await {
-                        eprintln!("tidemail-sync: outbox: {e}");
-                        tokio::time::sleep(Duration::from_secs(5)).await;
-                    }
-                } else {
-                    tokio::select! {
-                        _ = tokio::time::sleep(Duration::from_millis((due - now) as u64)) => {}
-                        _ = inner.outbox_wake.notified() => {}
-                    }
-                }
-            }
-            Ok(None) => inner.outbox_wake.notified().await,
-            Err(e) => {
-                eprintln!("tidemail-sync: outbox: {e}");
-                tokio::time::sleep(Duration::from_secs(5)).await;
-            }
-        }
     }
 }

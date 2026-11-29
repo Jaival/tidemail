@@ -10,6 +10,7 @@ use tidemail_db::rusqlite::{params, Connection, OptionalExtension};
 use tidemail_db::types::{ActionKind, ActionRequest, ActionTicket};
 
 use crate::api::ApiError;
+use crate::queue::backoff;
 use crate::store::{self, MsgState, Op, Remote};
 use crate::{Error, Inner, Result};
 
@@ -135,10 +136,6 @@ pub fn reapply_pending(conn: &Connection, thread_id: i64) -> Result<()> {
         store::apply_op(conn, account_id, thread_id, &p.op)?;
     }
     Ok(())
-}
-
-fn backoff(attempts: u32) -> Duration {
-    Duration::from_secs((5u64 << attempts.saturating_sub(1).min(6)).min(300))
 }
 
 impl Inner {
@@ -297,7 +294,7 @@ impl Inner {
 
     /// Next unblocked row: (id, next_attempt_at). A row waits for earlier
     /// non-failed rows of the same thread.
-    fn next_row(&self, db: &Mutex<Connection>) -> Result<Option<(i64, i64)>> {
+    pub(crate) fn next_row(&self, db: &Mutex<Connection>) -> Result<Option<(i64, i64)>> {
         let conn = db.lock().expect("lock");
         let row = conn
             .prepare_cached(
@@ -310,7 +307,7 @@ impl Inner {
         Ok(row)
     }
 
-    async fn send_one(&self, db: &Mutex<Connection>, id: i64) -> Result<()> {
+    pub(crate) async fn send_one(&self, db: &Mutex<Connection>, id: i64) -> Result<()> {
         let (account_id, thread_id, json, attempts, api) = {
             let conn = db.lock().expect("lock");
             let (account_id, thread_id, json, attempts): (i64, i64, String, u32) = conn
@@ -376,39 +373,5 @@ impl Inner {
         drop(conn);
         self.notifier.status_changed(self.status());
         Ok(())
-    }
-}
-
-/// Background sender: one task for all accounts.
-pub async fn sender_loop(inner: std::sync::Arc<Inner>) {
-    let conn = match tidemail_db::open(&inner.db_path) {
-        Ok(c) => Mutex::new(c),
-        Err(e) => {
-            eprintln!("tidemail-sync: sender cannot open db: {e}");
-            return;
-        }
-    };
-    loop {
-        match inner.next_row(&conn) {
-            Ok(Some((id, due))) => {
-                let now = inner.clock.now_ms();
-                if due <= now {
-                    if let Err(e) = inner.send_one(&conn, id).await {
-                        eprintln!("tidemail-sync: sender: {e}");
-                        tokio::time::sleep(Duration::from_secs(5)).await;
-                    }
-                } else {
-                    tokio::select! {
-                        _ = tokio::time::sleep(Duration::from_millis((due - now) as u64)) => {}
-                        _ = inner.sender_wake.notified() => {}
-                    }
-                }
-            }
-            Ok(None) => inner.sender_wake.notified().await,
-            Err(e) => {
-                eprintln!("tidemail-sync: sender: {e}");
-                tokio::time::sleep(Duration::from_secs(5)).await;
-            }
-        }
     }
 }

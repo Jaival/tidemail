@@ -17,6 +17,7 @@ mod fake;
 mod drafts;
 mod files;
 mod outbox;
+mod queue;
 mod reply;
 mod store;
 mod syncer;
@@ -237,8 +238,8 @@ impl Engine {
                 for id in ids {
                     i.spawn_account(id);
                 }
-                tokio::spawn(actions::sender_loop(i.clone()));
-                tokio::spawn(outbox::outbox_loop(i.clone()));
+                tokio::spawn(queue::run(i.clone(), queue::Queue::Actions));
+                tokio::spawn(queue::run(i.clone(), queue::Queue::Outbox));
                 tokio::spawn(syncer::prefetch_loop(i, prefetch_rx));
             });
         }
