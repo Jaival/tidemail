@@ -56,6 +56,10 @@ pub const PICKER_CONTEXT: &str = "TidemailPicker";
 /// Added to the shell root's context while the reader is open.
 pub const READING: &str = "reading";
 
+/// Key context around the reader's plain-text body (a read-only editor).
+pub const READER_TEXT: &str = "TidemailReaderText";
+const READER_TEXT_INPUT: &str = "TidemailReaderText > Input";
+
 /// An input inside the compose form.
 const COMPOSE_INPUT: &str = "TidemailCompose > Input";
 
@@ -118,6 +122,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", OpenThread, Some(PICKER_CONTEXT)),
         KeyBinding::new("escape", Dismiss, Some(PICKER_CONTEXT)),
         KeyBinding::new("ctrl-k", CommandPalette, Some(PICKER_CONTEXT)),
+        // A click in a plain-text body focuses its editor, which would keep
+        // these keys. Same depth, registered later: ours win.
+        KeyBinding::new("down", SelectNext, Some(READER_TEXT_INPUT)),
+        KeyBinding::new("up", SelectPrev, Some(READER_TEXT_INPUT)),
         // Inside compose these replace the input's own Ctrl+Enter (newline)
         // and Tab (indent): same depth, registered later, so they win.
         KeyBinding::new("ctrl-enter", SendMail, Some(COMPOSE_INPUT)),

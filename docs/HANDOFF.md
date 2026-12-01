@@ -558,7 +558,20 @@ Plans in `plans/` (untracked; status in `plans/README.md`). 184 tests, clippy `-
 - 008: `drafts::store_remote` clears `push_at` only if the row's `updated_at` still equals the imported revision.
 - 009: `html_to_text` remembers a missing closing script/style/head tag; 500 KB of unclosed tags takes ~23 ms.
 - 011: with no console, stderr goes to `%LOCALAPPDATA%\Tidemail\tidemail.log`. Not checked by hand: start the release exe from Explorer, quit, look for the `---- tidemail … started` line.
-- Left: 012 (Phase A needs a real Gmail account), 013 (spike; needs a person to check selection), 014 (Google console task).
+- Left: 012 (Phase A needs a real Gmail account), 014 (Google console task). 013: see below.
+
+## Plan 013: selectable plain-text body (2026-12-01, branch `phase3`, not pushed)
+
+194 tests, clippy `-D warnings`, build pass. Spike and reasons: `docs/research/plain-text-selection.md`.
+
+- `features/reader/text.rs`: the body is a read-only `Editor`. Its text is set only when the message or text changes, so a data-changed burst keeps the selection. The right-click menu has Copy and Select all. The editor's own search is off.
+- Keys while the body has focus: Up / Down are bound again for `TidemailReaderText > Input`; `j`, `k`, `e`, Enter, Ctrl+Z and Escape reach the shell without help.
+- The shell takes focus back when the focused element goes away (`on_focus_lost`), for example when an HTML message replaces a plain-text one. The test covers this with its own handler, not the real `Shell`.
+- First headless GPUI tests (`#[gpui_kit::test]`). Dev-dependency: `gpui-pre` with `test-support`. Do not use `gpui-kit/test-support`: it pulls in gpui-fast, whose `taffy` pin conflicts. Update its version with gpui-kit. Do not glob-import `gpui_kit` in a module with these tests. About 40 more packages in `Cargo.lock`, none in the shipped build.
+- Screenshots (fake mail): dark and light, code font and interface font, drag selection in both themes. A masked key is selected, and so copied, as the real key.
+- Not checked: Ctrl+C into another app, the right-click menu, the j/k budget (first paint in the spike, old to new: 5 KB 16 to 23 ms, 200 KB 142 to 412 ms), screen readers.
+- HTML mail in the webview probably cannot be copied (browser keys and menus are off). Not checked.
+- Plan 014: `docs/privacy.md` is a draft, not committed or published. Found while writing it: sign-out leaves downloaded attachments on disk and does not revoke the Google grant.
 
 ## Next
 
@@ -566,7 +579,7 @@ Plans in `plans/` (untracked; status in `plans/README.md`). 184 tests, clippy `-
 2. Open from 1G-U3b:
    - `plainTextMono` defaults to on (the plan listed the interface font for plain-text mail). On, because plain-text mail is where keys and logs arrive and masking only works in the code font. Flip the default if plain-text letters read worse in mono.
    - Raw headers (the plan's other code-font use) do not exist yet; use the code font when they do.
-   - Text in the native plain-text body cannot be selected or copied (GPUI `div` text). Needed before release.
+   - Done (plan 013, 2026-12-01): text in the native plain-text body can be selected and copied.
    - Machine has Google Sans / Google Sans Code / Google Sans Flex installed system-wide; the bundled fonts share those names. Check on a clean PC that the bundled files are the ones drawn.
 
 ## Requests

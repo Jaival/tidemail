@@ -41,5 +41,10 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[dev-dependencies]
+# The GPUI that gpui-kit uses, for headless UI tests. gpui-kit's own
+# `test-support` also pulls in gpui-fast, whose taffy pin conflicts.
+gpui-pre = { version = "=0.3.11", features = ["test-support"] }
+
 [build-dependencies]
 embed-resource = "3.0.12"

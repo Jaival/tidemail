@@ -137,6 +137,9 @@ impl Shell {
         let leave = cx.subscribe_in(&search, window, |this, _, _: &SearchEvent, window, cx| {
             this.focus.focus(window, cx)
         });
+        // The focused element went away (a plain-text body replaced by an
+        // HTML one): without focus no shortcut would work.
+        let lost = cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx));
         // Show or hide the results list when the query changes.
         let observe = cx.observe(&search, |_, _, cx| cx.notify());
         Self {
@@ -153,7 +156,7 @@ impl Shell {
             toast_timer: None,
             compose: None,
             compose_focus: None,
-            _subscriptions: vec![sub, leave, observe],
+            _subscriptions: vec![sub, leave, lost, observe],
         }
     }
 

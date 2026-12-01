@@ -3,6 +3,7 @@
 
 mod host;
 mod page;
+mod text;
 
 use std::{
     collections::hash_map::DefaultHasher,
@@ -27,6 +28,7 @@ use crate::{
     ui,
 };
 use host::Host;
+use text::TextBody;
 
 /// Widest the message column gets, in px.
 const COLUMN_MAX: f32 = 760.0;
@@ -48,6 +50,10 @@ pub struct Reader {
     host_failed: bool,
     /// The body area shows the webview (else native text).
     html_mode: bool,
+    text: TextBody,
+    /// `present` ran: give `text` the body at the next render (it needs
+    /// the window).
+    text_stale: bool,
     /// What the webview holds: message, images allowed, hash of the HTML.
     key: Option<(i64, bool, u64)>,
     /// Nonce of the last `load_html`.
@@ -109,6 +115,8 @@ impl Reader {
             host: None,
             host_failed: false,
             html_mode: false,
+            text: TextBody::new(window, cx),
+            text_stale: false,
             key: None,
             nonce: 0,
             pending: None,
@@ -349,6 +357,7 @@ impl Reader {
                 self.shown = Some(thread_id);
             }
         }
+        self.text_stale = !self.html_mode;
         self.sync_visibility(cx);
         cx.notify();
     }
@@ -792,36 +801,32 @@ impl Reader {
                 )
             }
             _ => {
-                let text = match self.body.as_ref().and_then(|b| b.body.as_ref()) {
-                    Some(b) if !b.text.is_empty() => b.text.clone(),
-                    Some(_) => String::new(),
-                    None => "Loading message…".to_string(),
-                };
+                if self.body.as_ref().is_none_or(|b| b.body.is_none()) {
+                    return area.child(div().p_4().child("Loading message…"));
+                }
                 let settings = &self.state.read(cx).settings;
                 // Plain-text mail is often code, logs or keys: the code font
                 // (and with it "Hide secrets in code"), unless switched off.
-                let mono = settings
-                    .plain_text_mono
-                    .then(|| Fonts::from_settings(settings).code().family);
-                area.child(
-                    div()
-                        .id("text-body")
-                        .size_full()
-                        .overflow_y_scroll()
-                        .p_4()
-                        .when_some(mono, |d, family| {
-                            d.font_family(family).text_size(px(ui::TEXT_MONO))
-                        })
-                        .when(mono.is_none(), |d| d.text_size(px(ui::TEXT_LG)))
-                        .child(text),
-                )
+                let (font, size) = if settings.plain_text_mono {
+                    let code = Fonts::from_settings(settings).code();
+                    (code.family.into(), ui::TEXT_MONO)
+                } else {
+                    (cx.theme().font_family.clone(), ui::TEXT_LG)
+                };
+                area.child(self.text.element(font, size, c.paper_fg))
             }
         }
     }
 }
 
 impl Render for Reader {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.text_stale) {
+            let body = self.body.as_ref().and_then(|b| b.body.as_ref());
+            if let (Some(message), Some(body)) = (self.expanded, body) {
+                self.text.set(message, &body.text, window, cx);
+            }
+        }
         let Some(detail) = self.thread.clone() else {
             return div()
                 .size_full()
