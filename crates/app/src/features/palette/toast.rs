@@ -16,11 +16,22 @@ pub const SEND_LIFETIME: Duration = Duration::from_secs(10);
 /// Notices and errors have no undo window; they stay long enough to read.
 pub const NOTICE_LIFETIME: Duration = Duration::from_secs(12);
 
+/// Steps of a notice's timer: it counts only while the window is active.
+const ACTIVE_TICK: Duration = Duration::from_millis(250);
+
 pub struct Toast {
     pub text: SharedString,
     /// What "Undo" reverts; `None` for errors and notices.
     pub undo: Option<Undo>,
-    pub error: bool,
+    pub tone: Tone,
+}
+
+/// Icon and edge colour of a toast.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Info,
+    Success,
+    Error,
 }
 
 #[derive(Clone)]
@@ -43,22 +54,66 @@ impl Toast {
     }
 }
 
-/// Text, then an "Undo" button with its key. `on_undo` runs on click.
+/// Wait until a toast expires. Undo toasts run on wall-clock time (the
+/// engine's undo window). Notices and errors count only while `active()`,
+/// so one that arrives while the user is in the browser (sign-in) or the
+/// window is in the tray is still there when they come back.
+pub async fn expire(
+    toast: &Toast,
+    executor: BackgroundExecutor,
+    mut active: impl FnMut() -> bool,
+) {
+    let lifetime = toast.lifetime();
+    if toast.undo.is_some() {
+        executor.timer(lifetime).await;
+        return;
+    }
+    let mut left = lifetime;
+    while !left.is_zero() {
+        let step = ACTIVE_TICK.min(left);
+        executor.timer(step).await;
+        if active() {
+            left -= step;
+        }
+    }
+}
+
+/// Colour of the toast's icon and edge.
+fn tone_color(tone: Tone, cx: &App) -> Hsla {
+    let c = colors(cx);
+    match tone {
+        Tone::Info => c.accent,
+        // The component theme's green; our palettes have no success colour.
+        Tone::Success => gpui_kit::component::ActiveTheme::theme(cx).success,
+        Tone::Error => c.danger,
+    }
+}
+
+/// Icon, text, an "Undo" button with its key, and a close button.
+/// `on_undo` and `on_close` run on click.
 pub fn content(
     toast: &Toast,
     on_undo: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> Div {
     let c = colors(cx);
-    let error = toast.error;
+    let icon = match toast.tone {
+        Tone::Info => "icons/info.svg",
+        Tone::Success => "icons/circle-check.svg",
+        Tone::Error => "icons/circle-alert.svg",
+    };
     div()
         .flex()
         .items_center()
-        .gap_3()
+        .gap_2()
         .text_size(px(ui::TEXT_SM))
+        .child(ui::icon(icon, 16., tone_color(toast.tone, cx)))
         .child(
             div()
-                .text_color(if error { c.danger } else { c.fg })
+                .flex_1()
+                .min_w_0()
+                .text_color(if toast.tone == Tone::Error { c.danger } else { c.fg })
                 .child(toast.text.clone()),
         )
         .when(toast.undo.is_some(), |d| {
@@ -79,18 +134,92 @@ pub fn content(
                     .on_click(on_undo),
             )
         })
+        .child(
+            div()
+                .id("toast-close")
+                .flex_none()
+                .size(px(20.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .cursor_pointer()
+                .hover(|d| d.bg(c.hover))
+                .child(ui::icon("icons/x.svg", 14., c.muted_fg))
+                .on_click(on_close),
+        )
 }
 
-/// Content on a floating card (list pane).
-pub fn card(content: Div, cx: &App) -> Div {
+/// Content on a floating card (list pane), with an edge in the tone's colour.
+pub fn card(content: Div, tone: Tone, cx: &App) -> Div {
     let c = colors(cx);
     div()
-        .px_3()
-        .py_2()
+        .flex()
         .rounded(px(8.))
+        .overflow_hidden()
         .border_1()
         .border_color(c.border)
         .bg(c.chrome)
-        .shadow_md()
-        .child(content)
+        .shadow_lg()
+        .child(div().w(px(4.)).flex_none().bg(tone_color(tone, cx)))
+        .child(div().flex_1().min_w_0().pl_3().pr_2().py_2().child(content))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, rc::Rc};
+
+    use gpui_kit::TestAppContext;
+
+    // No glob: it would shadow the `#[test]` that `#[gpui_kit::test]` expands to.
+    use super::{expire, Duration, Toast, Tone, Undo};
+
+    fn run(toast: Toast, active: Rc<Cell<bool>>, cx: &mut TestAppContext) -> Rc<Cell<bool>> {
+        let done = Rc::new(Cell::new(false));
+        let (d, executor) = (done.clone(), cx.executor());
+        cx.foreground_executor()
+            .spawn(async move {
+                expire(&toast, executor, move || active.get()).await;
+                d.set(true);
+            })
+            .detach();
+        done
+    }
+
+    fn wait(secs: f32, cx: &mut TestAppContext) {
+        cx.executor().advance_clock(Duration::from_secs_f32(secs));
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn notices_count_only_active_time(cx: &mut TestAppContext) {
+        let active = Rc::new(Cell::new(false));
+        let notice = Toast {
+            text: "Signed in".into(),
+            undo: None,
+            tone: Tone::Info,
+        };
+        let done = run(notice, active.clone(), cx);
+        wait(60., cx);
+        assert!(!done.get());
+        active.set(true);
+        wait(11.5, cx);
+        assert!(!done.get());
+        wait(1., cx);
+        assert!(done.get());
+    }
+
+    #[gpui_kit::test]
+    fn undo_toasts_keep_the_undo_window(cx: &mut TestAppContext) {
+        let undo = Toast {
+            text: "Archived".into(),
+            undo: Some(Undo::Actions(vec![1])),
+            tone: Tone::Info,
+        };
+        let done = run(undo, Rc::new(Cell::new(false)), cx);
+        wait(4.9, cx);
+        assert!(!done.get());
+        wait(0.2, cx);
+        assert!(done.get());
+    }
 }

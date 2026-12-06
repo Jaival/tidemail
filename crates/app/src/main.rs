@@ -33,7 +33,11 @@ use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 use tidemail_sync::{api::GmailProvider, Engine};
 
-use crate::{events::AppEvent, features::shell::Shell, state::AppState};
+use crate::{
+    events::AppEvent,
+    features::shell::Shell,
+    state::{AppState, StateEvent},
+};
 
 struct Args {
     db: PathBuf,
@@ -200,6 +204,9 @@ fn main() {
                                 quit.set_text(tray::quit_text(status.pending_sends));
                             }
                             state.update(cx, |s, cx| s.on_status(status, cx))
+                        }
+                        AppEvent::SendFinished(sent) => {
+                            state.update(cx, |_, cx| cx.emit(StateEvent::SendFinished { sent }))
                         }
                         AppEvent::ShowWindow => {
                             let _ = window.update(cx, |_, window, _| win::show(window));

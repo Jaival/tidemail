@@ -20,7 +20,7 @@ use crate::{
         list::ThreadList,
         palette::{
             self,
-            toast::{Toast, Undo},
+            toast::{Tone, Toast, Undo},
             Picker,
         },
         reader::Reader,
@@ -82,17 +82,17 @@ impl Shell {
                 Toast {
                     text: text.clone(),
                     undo: Some(Undo::Actions(action_ids.clone())),
-                    error: false,
+                    tone: Tone::Info,
                 },
-                cx,
+                window, cx,
             ),
             StateEvent::SendQueued { outbox_id } => this.show_toast(
                 Toast {
                     text: "Sending…".into(),
                     undo: Some(Undo::Send(*outbox_id)),
-                    error: false,
+                    tone: Tone::Info,
                 },
-                cx,
+                window, cx,
             ),
             StateEvent::ReopenCompose(mail) => this.open_compose((**mail).clone(), window, cx),
             StateEvent::DraftDiscarded { key, reopen } => this.show_toast(
@@ -102,25 +102,38 @@ impl Shell {
                         key: key.clone(),
                         reopen: *reopen,
                     }),
-                    error: false,
+                    tone: Tone::Info,
                 },
-                cx,
+                window, cx,
             ),
             StateEvent::ActionFailed { text } => this.show_toast(
                 Toast {
                     text: text.clone(),
                     undo: None,
-                    error: true,
+                    tone: Tone::Error,
                 },
+                window, cx,
+            ),
+            StateEvent::SendFinished { sent } => this.show_toast(
+                Toast {
+                    text: if *sent {
+                        "Message sent".into()
+                    } else {
+                        "Message not sent. It is in Drafts: open it to try again.".into()
+                    },
+                    undo: None,
+                    tone: if *sent { Tone::Success } else { Tone::Error },
+                },
+                window,
                 cx,
             ),
             StateEvent::Notice { text } => this.show_toast(
                 Toast {
                     text: text.clone(),
                     undo: None,
-                    error: false,
+                    tone: Tone::Info,
                 },
-                cx,
+                window, cx,
             ),
             _ => {}
         });
@@ -207,18 +220,28 @@ impl Shell {
     }
 
     /// Show a toast for its lifetime (replaces the current one).
-    fn show_toast(&mut self, toast: Toast, cx: &mut Context<Self>) {
-        let lifetime = toast.lifetime();
+    fn show_toast(&mut self, toast: Toast, window: &mut Window, cx: &mut Context<Self>) {
+        let timing = Toast {
+            text: SharedString::default(),
+            undo: toast.undo.clone(),
+            tone: toast.tone,
+        };
         self.toast = Some(toast);
-        self.toast_timer = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(lifetime)
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.toast = None;
-                cx.notify();
-            });
+        self.toast_timer = Some(cx.spawn_in(window, async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let active = || {
+                this.update_in(cx, |_, window, _| window.is_window_active())
+                    .unwrap_or(true)
+            };
+            palette::toast::expire(&timing, executor, active).await;
+            let _ = this.update(cx, |this, cx| this.close_toast(cx));
         }));
+        cx.notify();
+    }
+
+    fn close_toast(&mut self, cx: &mut Context<Self>) {
+        self.toast = None;
+        self.toast_timer = None;
         cx.notify();
     }
 
@@ -266,9 +289,9 @@ impl Shell {
                 Toast {
                     text: "Add a Gmail account first (Ctrl+K, Add account…)".into(),
                     undo: None,
-                    error: false,
+                    tone: Tone::Info,
                 },
-                cx,
+                window, cx,
             );
             return;
         };
@@ -307,9 +330,9 @@ impl Shell {
                 Toast {
                     text: "Draft saved".into(),
                     undo: None,
-                    error: false,
+                    tone: Tone::Info,
                 },
-                cx,
+                window, cx,
             );
         }
     }
@@ -604,6 +627,7 @@ impl Shell {
         Some(palette::toast::content(
             toast,
             cx.listener(|this, _, _, cx| this.undo(cx)),
+            cx.listener(|this, _, _, cx| this.close_toast(cx)),
             cx,
         ))
     }
@@ -700,20 +724,28 @@ impl Shell {
                     d.child(div().px_3().pt_3().child(self.search.clone()))
                 })
                 .when(!searching, |d| d.child(self.list_header(cx)))
-                .child(div().flex_1().min_h_0().child(match searching {
-                    true => self.search.read(cx).results.clone().into_any_element(),
-                    false => self.list_view(cx).into_any_element(),
-                }))
-                .when_some(self.toast_content(cx), |d, t| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .bottom_3()
-                            .left_3()
-                            .right_3()
-                            .child(palette::toast::card(t, cx)),
-                    )
-                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        // The toast sits over the list, above Paper's status line.
+                        .relative()
+                        .child(match searching {
+                            true => self.search.read(cx).results.clone().into_any_element(),
+                            false => self.list_view(cx).into_any_element(),
+                        })
+                        .when_some(self.toast_content(cx), |d, t| {
+                            let tone = self.toast.as_ref().map_or(Tone::Info, |t| t.tone);
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .bottom_3()
+                                    .left_3()
+                                    .right_3()
+                                    .child(palette::toast::card(t, tone, cx)),
+                            )
+                        }),
+                )
                 .when(paper, |d| {
                     d.child(
                         div()

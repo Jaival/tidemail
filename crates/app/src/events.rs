@@ -10,6 +10,8 @@ pub enum AppEvent {
         label_keys: Vec<String>,
     },
     StatusChanged(SyncStatus),
+    /// A queued message was sent (`true`) or failed for good.
+    SendFinished(bool),
     ShowWindow,
     Quit,
 }
@@ -38,5 +40,10 @@ impl tidemail_sync::Notifier for EventTx {
     }
     fn status_changed(&self, status: SyncStatus) {
         self.send(AppEvent::StatusChanged(status));
+    }
+    fn send_finished(&self, outcome: tidemail_sync::SendOutcome) {
+        self.send(AppEvent::SendFinished(
+            outcome == tidemail_sync::SendOutcome::Sent,
+        ));
     }
 }

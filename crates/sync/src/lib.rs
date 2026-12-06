@@ -65,6 +65,17 @@ pub trait Notifier: Send + Sync + 'static {
     /// Rows changed; the UI re-queries what is on screen.
     fn data_changed(&self, thread_ids: Vec<i64>, label_keys: Vec<String>);
     fn status_changed(&self, status: SyncStatus);
+    /// A queued message was sent, or its last attempt failed. Retries
+    /// (offline, sign-in, maybe sent) only change the status.
+    fn send_finished(&self, _outcome: SendOutcome) {}
+}
+
+/// How a send ended, for the UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SendOutcome {
+    Sent,
+    /// No more attempts: the message is back in Drafts as "Not sent".
+    Failed,
 }
 
 /// Tunables. `Default` holds the spec values.

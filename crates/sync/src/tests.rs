@@ -20,6 +20,7 @@ use crate::{Config, Engine, Notifier};
 struct Rec {
     data: Mutex<Vec<(Vec<i64>, Vec<String>)>>,
     status: Mutex<Vec<SyncStatus>>,
+    sends: Mutex<Vec<crate::SendOutcome>>,
 }
 
 impl Notifier for Rec {
@@ -28,6 +29,9 @@ impl Notifier for Rec {
     }
     fn status_changed(&self, s: SyncStatus) {
         self.status.lock().unwrap().push(s);
+    }
+    fn send_finished(&self, o: crate::SendOutcome) {
+        self.sends.lock().unwrap().push(o);
     }
 }
 
@@ -1052,6 +1056,7 @@ async fn send_waits_for_undo_window_then_gmail_ids_replace_local_ones() {
     assert_eq!(send_state(&h.ro, t), None);
     assert_eq!(count(&h.ro, "SELECT count(*) FROM outbox"), 0);
     assert_eq!(h.engine.status().pending_sends, 0);
+    assert_eq!(*h.rec.sends.lock().unwrap(), [crate::SendOutcome::Sent]);
     // The next sync sees Gmail's copy and keeps one message.
     secs(30).await;
     assert_eq!(
@@ -1393,6 +1398,8 @@ async fn failed_send_goes_back_to_drafts() {
     let ticket = h.engine.queue_send(mail("ann@example.com")).unwrap();
     assert!(drafts(&h.ro).is_empty());
     until_long(|| !h.engine.status().failed_sends.is_empty()).await;
+    // Only the last attempt reports.
+    assert_eq!(*h.rec.sends.lock().unwrap(), [crate::SendOutcome::Failed]);
     let d = drafts(&h.ro);
     assert_eq!(d.len(), 1);
     assert!(d[0].failed);

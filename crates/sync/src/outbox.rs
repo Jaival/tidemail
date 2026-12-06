@@ -423,6 +423,7 @@ impl Inner {
             (Err(e), _) => Err(e),
         };
         let now = self.clock.now_ms();
+        let mut outcome = None;
         let threads = {
             let mut conn = db.lock().expect("lock");
             let thread_of = |c: &Connection| -> Result<Vec<i64>> {
@@ -441,6 +442,7 @@ impl Inner {
                     let t = confirm(&tx, id, account_id, &sent)?;
                     tx.commit()?;
                     self.sweep_files(&conn);
+                    outcome = Some(crate::SendOutcome::Sent);
                     t
                 }
                 Err(e @ ApiError::MaybeSent(_)) => {
@@ -470,6 +472,7 @@ impl Inner {
                         "UPDATE outbox SET failed = 1, offline = 0, last_error = ?2 WHERE id = ?1",
                         params![id, e.to_string()],
                     )?;
+                    outcome = Some(crate::SendOutcome::Failed);
                     thread_of(&conn)?
                 }
                 Err(e) => {
@@ -484,6 +487,9 @@ impl Inner {
         };
         self.notifier.data_changed(threads, vec!["SENT".into(), crate::drafts::DRAFT.into()]);
         self.notifier.status_changed(self.status());
+        if let Some(outcome) = outcome {
+            self.notifier.send_finished(outcome);
+        }
         Ok(())
     }
 }

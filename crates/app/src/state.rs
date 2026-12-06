@@ -106,6 +106,10 @@ pub enum StateEvent {
     ActionFailed {
         text: SharedString,
     },
+    /// A queued message was sent, or failed for good (toast).
+    SendFinished {
+        sent: bool,
+    },
     /// Information for a toast without undo (sign-in progress).
     Notice {
         text: SharedString,
