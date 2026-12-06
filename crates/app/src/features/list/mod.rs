@@ -286,6 +286,14 @@ impl Render for ThreadList {
         if let Some(error) = &self.error {
             return empty("Could not open mailbox", error.clone(), theme).into_any_element();
         }
+        if self.state.read(cx).accounts.is_empty() {
+            let state = self.state.clone();
+            return crate::ui::no_accounts(
+                move |_, _, cx| state.update(cx, |s, cx| s.add_account(cx)),
+                cx,
+            )
+            .into_any_element();
+        }
         if self.rows.is_empty() && self.loading.is_none() {
             return empty(
                 "Nothing here",

@@ -176,6 +176,32 @@ pub fn button(
         .child(label.into())
 }
 
+/// Empty state of the list and Drafts panes while no account is signed in:
+/// what to do, and the button that starts Google sign-in (`on_add`).
+pub fn no_accounts(
+    on_add: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
+    let c = colors(cx);
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .text_color(c.muted_fg)
+        .child(div().text_lg().text_color(c.fg).child("No accounts"))
+        .child("Add a Gmail account to see your mail here.")
+        .child(
+            div().mt_2().child(
+                button("add-account", "Add account", true, c)
+                    .debug_selector(|| "add-account".into())
+                    .on_click(on_add),
+            ),
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::hue;
@@ -185,5 +211,36 @@ mod tests {
         assert_eq!(hue("Ada"), hue("Ada"));
         assert_ne!(hue("Ada"), hue("Bob"));
         assert!((0.0..1.0).contains(&hue("anything")));
+    }
+}
+
+#[cfg(test)]
+mod no_accounts_tests {
+    use std::{cell::Cell, rc::Rc};
+
+    // No glob: it would shadow the `#[test]` that `#[gpui_kit::test]` expands to.
+    use gpui_kit::{Context, IntoElement, Modifiers, Render, TestAppContext, Window};
+
+    struct Harness(Rc<Cell<u32>>);
+
+    impl Render for Harness {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let clicks = self.0.clone();
+            super::no_accounts(move |_, _, _| clicks.set(clicks.get() + 1), cx)
+        }
+    }
+
+    #[gpui_kit::test]
+    fn add_account_button_calls_back(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let clicks = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            crate::theme::apply(&crate::settings::Settings::default(), window, cx);
+            Harness(clicks.clone())
+        });
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds("add-account").expect("button drawn");
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        assert_eq!(clicks.get(), 1);
     }
 }
