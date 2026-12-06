@@ -106,7 +106,7 @@ pub fn thread_row(r: &Row) -> Result<ThreadRow> {
 
 pub fn list_accounts(conn: &Connection) -> Result<Vec<Account>> {
     let mut st = conn.prepare_cached(
-        "SELECT id, email, display_name, color, signature FROM accounts ORDER BY sort_order, id",
+        "SELECT id, email, display_name, color, signature, signed_out FROM accounts          ORDER BY sort_order, id",
     )?;
     let rows = st.query_map([], |r| {
         Ok(Account {
@@ -115,6 +115,7 @@ pub fn list_accounts(conn: &Connection) -> Result<Vec<Account>> {
             display_name: r.get(2)?,
             color: r.get(3)?,
             signature: r.get(4)?,
+            signed_out: r.get(5)?,
         })
     })?;
     rows.collect()
@@ -301,7 +302,9 @@ pub fn get_body(conn: &Connection, message_id: i64) -> Result<Option<Body>> {
 }
 
 /// Drafts and unsent messages that signing out of the account deletes.
-pub fn sign_out_losses(conn: &Connection, account_id: i64) -> Result<(i64, i64)> {
+/// Drafts, unsent messages and downloaded attachment files of an account:
+/// what "Sign out and delete data" removes.
+pub fn sign_out_losses(conn: &Connection, account_id: i64) -> Result<(i64, i64, i64)> {
     let drafts = conn.query_row(
         "SELECT count(*) FROM drafts WHERE account_id = ?1 AND outbox_id IS NULL          AND discarded_at IS NULL",
         [account_id],
@@ -312,7 +315,13 @@ pub fn sign_out_losses(conn: &Connection, account_id: i64) -> Result<(i64, i64)>
         [account_id],
         |r| r.get(0),
     )?;
-    Ok((drafts, unsent))
+    let files = conn.query_row(
+        "SELECT count(*) FROM attachments a JOIN messages m ON m.id = a.message_id \
+         WHERE m.account_id = ?1 AND a.local_path IS NOT NULL",
+        [account_id],
+        |r| r.get(0),
+    )?;
+    Ok((drafts, unsent, files))
 }
 
 #[cfg(test)]
@@ -322,7 +331,7 @@ mod tests {
     #[test]
     fn sign_out_losses_counts_nothing_for_empty_account() {
         let conn = crate::open_in_memory().unwrap();
-        assert_eq!(sign_out_losses(&conn, 1).unwrap(), (0, 0));
+        assert_eq!(sign_out_losses(&conn, 1).unwrap(), (0, 0, 0));
     }
 
     fn plan(conn: &Connection, sql: &str) -> String {

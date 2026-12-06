@@ -712,7 +712,8 @@ async fn prefetch(inner: &Inner, db: &Db, ids: &[i64]) -> Result<()> {
     {
         let conn = lock(db);
         let mut st = conn.prepare_cached(
-            "SELECT account_id, gmail_id FROM messages WHERE id = ?1 AND body_state != 1",
+            "SELECT account_id, gmail_id FROM messages WHERE id = ?1 AND body_state != 1 \
+             AND account_id NOT IN (SELECT id FROM accounts WHERE signed_out = 1)",
         )?;
         for id in ids {
             if let Some((a, g)) = st

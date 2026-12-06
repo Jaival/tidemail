@@ -59,6 +59,9 @@ pub struct FakeState {
     /// `"create d1"`, `"update d1"`, `"send d1"`, `"delete d1"`.
     pub draft_calls: Vec<String>,
     pub next_draft: u32,
+    /// `sign_out` fails (Credential Manager refused).
+    pub fail_sign_out: bool,
+    pub sign_outs: usize,
 }
 
 pub struct FakeGmail(pub Mutex<FakeState>);
@@ -90,6 +93,8 @@ impl FakeGmail {
             draft_raws: Default::default(),
             draft_calls: vec![],
             next_draft: 0,
+            fail_sign_out: false,
+            sign_outs: 0,
         })))
     }
 
@@ -543,6 +548,11 @@ impl GmailProvider for FakeProvider {
         Ok(self.api.clone())
     }
     fn sign_out(&self, _email: &str) -> ApiResult<()> {
+        let mut st = self.api.st();
+        if st.fail_sign_out {
+            return Err(ApiError::Other("credential store refused".into()));
+        }
+        st.sign_outs += 1;
         Ok(())
     }
 }

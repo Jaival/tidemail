@@ -61,13 +61,16 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
         let state = state.clone();
         let id = a.id;
         let on = account_filter == Some(id);
-        let name: SharedString = a
-            .display_name
-            .clone()
-            .unwrap_or_else(|| a.email.clone())
-            .into();
+        let name = a.display_name.clone().unwrap_or_else(|| a.email.clone());
+        let name: SharedString = if a.signed_out {
+            format!("{name} (signed out)").into()
+        } else {
+            name.into()
+        };
+        let color = format::parse_color(&a.color);
+        let color = if a.signed_out { color.opacity(0.4) } else { color };
         button(format!("rail-acct-{id}").into(), name, on)
-            .child(ui::dot(Some(format::parse_color(&a.color)), 10.))
+            .child(ui::dot(Some(color), 10.))
             .on_click(move |_, _, cx| {
                 state.update(cx, |s, cx| {
                     let target = nav::toggle_account(s, id);

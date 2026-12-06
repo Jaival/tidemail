@@ -877,7 +877,16 @@ impl Reader {
             }
             _ => {
                 if self.body.as_ref().is_none_or(|b| b.body.is_none()) {
-                    return area.child(div().p_4().child("Loading message…"));
+                    // A signed-out account cannot download it.
+                    let signed_out = self.thread.as_ref().is_some_and(|t| {
+                        let s = self.state.read(cx);
+                        s.account(t.thread.account_id).is_some_and(|a| a.signed_out)
+                    });
+                    return area.child(div().p_4().child(if signed_out {
+                        "Sign in to this account to download this message (Ctrl+K, Sign in)"
+                    } else {
+                        "Loading message…"
+                    }));
                 }
                 let settings = &self.state.read(cx).settings;
                 // Plain-text mail is often code, logs or keys: the code font

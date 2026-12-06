@@ -15,6 +15,9 @@ pub struct Account {
     /// Added under new messages, replies and forwards (Markdown subset).
     #[serde(default)]
     pub signature: String,
+    /// Signed out with "keep mail on this PC": readable, no token, no sync.
+    #[serde(default)]
+    pub signed_out: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

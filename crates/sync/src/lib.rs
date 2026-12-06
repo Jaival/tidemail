@@ -56,6 +56,9 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("{0}")]
     Json(#[from] serde_json::Error),
+    /// The account was signed out with its mail kept (its email).
+    #[error("{0} is signed out")]
+    SignedOut(String),
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -237,7 +240,8 @@ impl Engine {
             handle.spawn(async move {
                 let ids: Vec<i64> = {
                     let conn = i.fg();
-                    let Ok(mut st) = conn.prepare("SELECT id FROM accounts ORDER BY sort_order")
+                    let Ok(mut st) = conn
+                        .prepare("SELECT id FROM accounts WHERE signed_out = 0 ORDER BY sort_order")
                     else {
                         return;
                     };
@@ -367,6 +371,23 @@ impl Engine {
             .map_err(|e| Error::NotFound(e.to_string()))?
     }
 
+    /// Sign out. `keep_mail`: the account stays, read-only, with its mail,
+    /// drafts and files; sync stops and the token goes. Else as
+    /// [`Self::remove_account`].
+    pub async fn sign_out(&self, account_id: i64, keep_mail: bool) -> Result<()> {
+        if !keep_mail {
+            return self.remove_account(account_id).await;
+        }
+        let inner = self.inner.clone();
+        inner
+            .handle
+            .clone()
+            .spawn(async move { inner.sign_out_keeping_mail(account_id) })
+            .await
+            .map_err(|e| Error::NotFound(e.to_string()))?
+    }
+
+    /// Delete the account, its mail, its downloaded attachments and its token.
     pub async fn remove_account(&self, account_id: i64) -> Result<()> {
         let inner = self.inner.clone();
         inner
@@ -656,7 +677,24 @@ impl Inner {
                 .query_row([&signed.email], |r| r.get::<_, i64>(0))
                 .optional()?;
             let (id, fresh) = match existing {
-                Some(id) => (id, false),
+                Some(id) => {
+                    // Signed in again after a sign-out that kept the mail:
+                    // sync continues from the stored history id. A backfill
+                    // that was not done restarts its listing (page tokens
+                    // expire; stored messages are skipped).
+                    let was_out = conn
+                        .prepare_cached("SELECT signed_out FROM accounts WHERE id = ?1")?
+                        .query_row([id], |r| r.get::<_, bool>(0))?;
+                    if was_out {
+                        tidemail_db::write::set_signed_out(&conn, id, false)?;
+                        conn.execute(
+                            "UPDATE sync_state SET backfill_cursor = NULL \
+                             WHERE account_id = ?1 AND backfill_cursor IS NOT 'done'",
+                            [id],
+                        )?;
+                    }
+                    (id, false)
+                }
                 None => {
                     let n: i64 =
                         conn.query_row("SELECT count(*) FROM accounts", [], |r| r.get(0))?;
@@ -683,8 +721,65 @@ impl Inner {
         if fresh || !self.tasks.lock().expect("lock").contains_key(&account.id) {
             self.spawn_account(account.id);
         }
+        // Held actions and mail of a signed-out account can go now.
+        self.sender_wake.notify_one();
+        self.outbox_wake.notify_one();
+        self.notifier.data_changed(vec![], vec![]);
         self.notifier.status_changed(self.status());
         Ok(account)
+    }
+
+    /// `Err(SignedOut)` when the account was signed out with its mail kept:
+    /// it takes no actions and sends nothing until the user signs in.
+    pub(crate) fn check_signed_in(conn: &Connection, account_id: i64) -> Result<()> {
+        let row: Option<(bool, String)> = conn
+            .prepare_cached("SELECT signed_out, email FROM accounts WHERE id = ?1")?
+            .query_row([account_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        match row {
+            Some((true, email)) => Err(Error::SignedOut(email)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Stop sync, delete the token, mark the account. Unsent mail that can
+    /// still be taken back returns to Drafts; mail that may have reached
+    /// Gmail stays queued (held) and goes after the next sign-in.
+    fn sign_out_keeping_mail(self: &Arc<Self>, account_id: i64) -> Result<()> {
+        let email: String = self
+            .fg()
+            .prepare_cached("SELECT email FROM accounts WHERE id = ?1")?
+            .query_row([account_id], |r| r.get(0))
+            .optional()?
+            .ok_or_else(|| Error::NotFound(format!("account {account_id}")))?;
+        if let Some(t) = self.tasks.lock().expect("lock").remove(&account_id) {
+            t.abort();
+        }
+        if let Some(p) = &self.provider {
+            if let Err(e) = p.sign_out(&email) {
+                // Still signed in: keep syncing.
+                self.spawn_account(account_id);
+                return Err(e.into());
+            }
+        }
+        tidemail_db::write::set_signed_out(&self.fg(), account_id, true)?;
+        self.states.lock().expect("lock").remove(&account_id);
+        let unsent: Vec<i64> = {
+            let conn = self.fg();
+            let mut st = conn.prepare_cached(
+                "SELECT id FROM outbox WHERE account_id = ?1 AND failed = 0 AND attempts = 0",
+            )?;
+            let ids = st.query_map([account_id], |r| r.get(0))?;
+            ids.collect::<std::result::Result<_, _>>()?
+        };
+        for id in unsent {
+            // Its hidden draft shows again once the outbox row is gone.
+            self.cancel_send(id)?;
+        }
+        self.notifier
+            .data_changed(vec![], vec!["SENT".into(), crate::drafts::DRAFT.into()]);
+        self.notifier.status_changed(self.status());
+        Ok(())
     }
 
     fn remove_account(&self, account_id: i64) -> Result<()> {
@@ -697,6 +792,17 @@ impl Inner {
                 .prepare_cached("SELECT email FROM accounts WHERE id = ?1")?
                 .query_row([account_id], |r| r.get(0))
                 .optional()?;
+            // Downloaded attachments of its mail go too.
+            let files: Vec<String> = conn
+                .prepare_cached(
+                    "SELECT a.local_path FROM attachments a JOIN messages m ON m.id = a.message_id \
+                     WHERE m.account_id = ?1 AND a.local_path IS NOT NULL",
+                )?
+                .query_map([account_id], |r| r.get(0))?
+                .collect::<std::result::Result<_, _>>()?;
+            for f in files {
+                let _ = std::fs::remove_file(f);
+            }
             let tx = conn.transaction()?;
             store::delete_account_fts(&tx, account_id)?;
             tx.execute("DELETE FROM accounts WHERE id = ?1", params![account_id])?;

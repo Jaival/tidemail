@@ -27,6 +27,13 @@ pub fn set_signature(conn: &Connection, account_id: i64, signature: &str) -> Res
     Ok(())
 }
 
+/// Mark an account signed out (kept, read-only) or signed in again.
+pub fn set_signed_out(conn: &Connection, account_id: i64, signed_out: bool) -> Result<()> {
+    conn.prepare_cached("UPDATE accounts SET signed_out = ?2 WHERE id = ?1")?
+        .execute(params![account_id, signed_out])?;
+    Ok(())
+}
+
 /// Key used in `thread_labels`: system labels are shared across accounts.
 pub fn label_key(account_id: i64, gmail_id: &str, is_system: bool) -> String {
     if is_system {

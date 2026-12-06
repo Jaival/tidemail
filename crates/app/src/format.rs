@@ -82,6 +82,7 @@ pub fn user_error(e: &tidemail_sync::Error) -> String {
         E::Io(io) => format!("Cannot save the file: {}", io.kind()),
         E::NotFound(_) => "Not found. It may have been deleted".into(),
         E::Invalid(text) => text.clone(),
+        E::SignedOut(email) => format!("{email} is signed out. Sign in first (Ctrl+K, Sign in)"),
         _ => "Something went wrong (details in the log)".into(),
     }
 }

@@ -63,12 +63,14 @@ pub enum Overlay {
     GoPicker,
     /// Installed spell check languages.
     SpellLanguagePicker,
-    /// "Sign out?" with what it deletes; the only path to `sign_out`.
+    /// "Sign out?": keep the mail on this PC, or delete it (with what that
+    /// deletes); the only path to `sign_out`.
     SignOutConfirm {
         account_id: i64,
         email: String,
         drafts: i64,
         unsent: i64,
+        files: i64,
     },
     /// Theme, accent and fonts (`features::appearance`); `fonts` opens the Fonts tab.
     Appearance { fonts: bool },
@@ -240,7 +242,9 @@ impl AppState {
             self.reading = true;
             cx.emit(StateEvent::ReadingChanged);
         }
-        if thread.unread_count > 0 {
+        // A signed-out account is read-only: its mail stays unread.
+        let signed_out = self.account(thread.account_id).is_some_and(|a| a.signed_out);
+        if thread.unread_count > 0 && !signed_out {
             self.apply(ActionKind::MarkRead, vec![thread.id], None, cx);
         }
     }
@@ -352,13 +356,13 @@ impl AppState {
     }
 
     /// Account a new message is sent from: the one of the current view, else
-    /// the first.
+    /// the first; signed-in accounts only.
     pub fn compose_account(&self) -> Option<i64> {
         self.nav
             .view
             .account_id
-            .filter(|id| self.account(*id).is_some())
-            .or_else(|| self.accounts.first().map(|a| a.id))
+            .filter(|id| self.account(*id).is_some_and(|a| !a.signed_out))
+            .or_else(|| self.accounts.iter().find(|a| !a.signed_out).map(|a| a.id))
     }
 
     /// Queue a message (sent after the 10 s undo window). On failure the
@@ -392,8 +396,8 @@ impl AppState {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| match result {
-                Ok((drafts, unsent)) => this.push_overlay(
-                    Overlay::SignOutConfirm { account_id, email, drafts, unsent },
+                Ok((drafts, unsent, files)) => this.push_overlay(
+                    Overlay::SignOutConfirm { account_id, email, drafts, unsent, files },
                     cx,
                 ),
                 Err(e) => cx.emit(StateEvent::ActionFailed {
@@ -713,16 +717,21 @@ impl AppState {
         .detach();
     }
 
-    /// Remove the account, its local mail and its stored sign-in token.
-    pub fn sign_out(&mut self, account_id: i64, cx: &mut Context<Self>) {
+    /// Delete the stored sign-in token and stop sync. `keep_mail`: the
+    /// account stays, read-only, with its mail and drafts; else the account,
+    /// its local mail and its downloaded attachments go too.
+    pub fn sign_out(&mut self, account_id: i64, keep_mail: bool, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
-            let result = engine.remove_account(account_id).await;
+            let result = engine.sign_out(account_id, keep_mail).await;
             let _ = this.update(cx, |this, cx| match result {
                 Ok(()) => {
-                    cx.emit(StateEvent::Notice {
-                        text: "Signed out".into(),
-                    });
+                    let text = if keep_mail {
+                        "Signed out. The mail stays on this PC"
+                    } else {
+                        "Signed out. The mail is deleted from this PC"
+                    };
+                    cx.emit(StateEvent::Notice { text: text.into() });
                     this.reload_accounts(cx);
                 }
                 Err(e) => cx.emit(StateEvent::ActionFailed {
@@ -779,6 +788,25 @@ mod tests {
     use gpui_kit::{AppContext, TestAppContext};
 
     use super::*;
+
+    #[test]
+    fn compose_account_skips_signed_out_accounts() {
+        let (mut state, _dir) = for_test();
+        let account = |id, signed_out| Account {
+            id,
+            email: format!("{id}@example.com"),
+            display_name: None,
+            color: "#888888".into(),
+            signature: String::new(),
+            signed_out,
+        };
+        state.accounts = vec![account(1, true), account(2, false)];
+        assert_eq!(state.compose_account(), Some(2));
+        state.nav.view.account_id = Some(1);
+        assert_eq!(state.compose_account(), Some(2));
+        state.accounts = vec![account(1, true)];
+        assert_eq!(state.compose_account(), None);
+    }
 
     #[gpui_kit::test]
     fn collapse_saves_without_settings_changed(cx: &mut TestAppContext) {

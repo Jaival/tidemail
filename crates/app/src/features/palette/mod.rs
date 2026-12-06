@@ -368,13 +368,17 @@ fn palette_items(state: &Entity<AppState>, cx: &App) -> Vec<Item> {
     }
     for a in &state.read(cx).accounts {
         let (id, state, email) = (a.id, state.clone(), a.email.clone());
-        items.push(
+        let item = if a.signed_out {
+            Item::new(format!("Sign in: {}", a.email), move |_, cx| {
+                state.update(cx, |s, cx| s.add_account(cx))
+            })
+        } else {
             Item::new(format!("Sign out: {}", a.email), move |_, cx| {
                 let email = email.clone();
                 state.update(cx, |s, cx| s.confirm_sign_out(id, email, cx))
             })
-            .dot(Some(format::parse_color(&a.color))),
-        );
+        };
+        items.push(item.dot(Some(format::parse_color(&a.color))));
     }
     for n in PREFETCH_CHOICES {
         let state = state.clone();
@@ -401,23 +405,48 @@ fn palette_items(state: &Entity<AppState>, cx: &App) -> Vec<Item> {
     items
 }
 
-/// Cancel first (the picker selects item 0, so a double Enter keeps the account), then sign out.
-fn sign_out_items(state: &Entity<AppState>, account_id: i64, drafts: i64, unsent: i64) -> Vec<Item> {
-    let plural = |n: i64, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
-    let label = if drafts + unsent == 0 {
-        "Sign out and remove this account's mail from this PC".to_string()
-    } else {
-        format!(
-            "Sign out and delete {} and {}",
-            plural(drafts, "draft", "drafts"),
-            plural(unsent, "unsent message", "unsent messages"),
-        )
-    };
-    let state = state.clone();
+/// Cancel first (the picker selects item 0, so a double Enter keeps the
+/// account), then keep the mail, then delete it with what that deletes.
+fn sign_out_items(
+    state: &Entity<AppState>,
+    account_id: i64,
+    drafts: i64,
+    unsent: i64,
+    files: i64,
+) -> Vec<Item> {
+    let (keep, delete) = (state.clone(), state.clone());
     vec![
         Item::new("Cancel", |_, _| {}),
-        Item::new(label, move |_, cx| state.update(cx, |s, cx| s.sign_out(account_id, cx))),
+        Item::new("Sign out, keep the mail on this PC", move |_, cx| {
+            keep.update(cx, |s, cx| s.sign_out(account_id, true, cx))
+        }),
+        Item::new(delete_label(drafts, unsent, files), move |_, cx| {
+            delete.update(cx, |s, cx| s.sign_out(account_id, false, cx))
+        }),
     ]
+}
+
+/// "Sign out and delete the mail on this PC", with the drafts, unsent
+/// messages and downloaded attachments that go with it.
+fn delete_label(drafts: i64, unsent: i64, files: i64) -> String {
+    let plural = |n: i64, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let losses: Vec<String> = [
+        (drafts, "draft", "drafts"),
+        (unsent, "unsent message", "unsent messages"),
+        (files, "downloaded attachment", "downloaded attachments"),
+    ]
+    .into_iter()
+    .filter(|(n, ..)| *n > 0)
+    .map(|(n, one, many)| plural(n, one, many))
+    .collect();
+    match losses.as_slice() {
+        [] => "Sign out and delete the mail on this PC".to_string(),
+        [one] => format!("Sign out and delete the mail on this PC, with {one}"),
+        [rest @ .., last] => format!(
+            "Sign out and delete the mail on this PC, with {} and {last}",
+            rest.join(", ")
+        ),
+    }
 }
 
 /// Installed spell check languages; the open compose's one is checked.
@@ -573,9 +602,10 @@ pub fn open(
         } => ("Move to…", move_items(state, *thread_id, *account_id, cx)),
         Overlay::GoPicker => ("Go to label…", go_items(state, cx)),
         Overlay::SpellLanguagePicker => ("Spell check language…", spell_items(state, cx)),
-        Overlay::SignOutConfirm { account_id, drafts, unsent, .. } => {
-            ("Sign out?", sign_out_items(state, *account_id, *drafts, *unsent))
-        }
+        Overlay::SignOutConfirm { account_id, drafts, unsent, files, .. } => (
+            "Sign out?",
+            sign_out_items(state, *account_id, *drafts, *unsent, *files),
+        ),
         Overlay::Toast | Overlay::Appearance { .. } | Overlay::Accounts => return None,
     };
     let picker = cx.new(|cx| {
@@ -621,8 +651,21 @@ pub fn open(
 
 #[cfg(test)]
 mod tests {
-    use super::shortcut_action;
+    use super::{delete_label, shortcut_action};
     use crate::actions::SHORTCUTS;
+
+    #[test]
+    fn delete_label_names_only_what_is_lost() {
+        assert_eq!(delete_label(0, 0, 0), "Sign out and delete the mail on this PC");
+        assert_eq!(
+            delete_label(1, 0, 0),
+            "Sign out and delete the mail on this PC, with 1 draft"
+        );
+        assert_eq!(
+            delete_label(2, 1, 3),
+            "Sign out and delete the mail on this PC, with 2 drafts, 1 unsent message and 3 downloaded attachments"
+        );
+    }
 
     #[test]
     fn every_shortcut_has_an_action() {

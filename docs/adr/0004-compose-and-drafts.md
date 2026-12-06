@@ -72,7 +72,10 @@ mode with diagnostics squiggles, code actions, completion provider,
 - Failure: the status area shows it with Retry; the mail goes back to Drafts.
 - Quit inside the undo window: the send goes out on the next launch; the Quit
   menu says "1 message waiting to send". Hide to tray is not quit.
-- Sign-out warns "N drafts and M unsent messages will be deleted".
+- Sign-out offers "keep the mail on this PC" (drafts stay; unsent mail not yet
+  tried goes back to Drafts; mail that may have reached Gmail is held and sent
+  after sign-in) or "delete", which names the drafts, unsent messages and
+  downloaded attachments it deletes.
 
 ### Attachments
 

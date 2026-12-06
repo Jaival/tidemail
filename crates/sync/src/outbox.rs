@@ -204,6 +204,7 @@ impl Inner {
             return Err(Error::Invalid("Add at least one recipient".into()));
         }
         files::check_total(&mail.attachments)?;
+        Inner::check_signed_in(&self.fg(), mail.account_id)?;
         let now = self.clock.now_ms();
         let due = now + self.cfg.send_delay.as_millis() as i64;
         // The message stays a (hidden) draft until Gmail has it: a failed
@@ -375,6 +376,7 @@ impl Inner {
         let row = conn
             .prepare_cached(
                 "SELECT id, next_attempt_at FROM outbox WHERE failed = 0 \
+                 AND account_id NOT IN (SELECT id FROM accounts WHERE signed_out = 1) \
                  ORDER BY next_attempt_at, id LIMIT 1",
             )?
             .query_row([], |r| Ok((r.get(0)?, r.get(1)?)))

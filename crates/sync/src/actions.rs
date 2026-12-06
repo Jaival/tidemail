@@ -153,6 +153,7 @@ impl Inner {
                     .query_row([tid], |r| Ok((r.get(0)?, r.get(1)?)))
                     .optional()?
                     .ok_or_else(|| Error::NotFound(format!("thread {tid}")))?;
+                Inner::check_signed_in(&tx, account_id)?;
                 keys.extend(store::thread_label_keys(&tx, tid)?);
                 let p = Payload {
                     op: make_op(&tx, account_id, &req.kind)?,
@@ -299,6 +300,7 @@ impl Inner {
         let row = conn
             .prepare_cached(
                 "SELECT q.id, q.next_attempt_at FROM action_queue q WHERE q.failed = 0 \
+                 AND q.account_id NOT IN (SELECT id FROM accounts WHERE signed_out = 1) \
                  AND NOT EXISTS (SELECT 1 FROM action_queue e WHERE e.thread_id = q.thread_id \
                  AND e.failed = 0 AND e.id < q.id) ORDER BY q.next_attempt_at, q.id LIMIT 1",
             )?

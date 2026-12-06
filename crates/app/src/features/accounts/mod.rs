@@ -160,8 +160,13 @@ impl AccountsPanel {
         c: &Colors,
         cx: &mut Context<Self>,
     ) -> Div {
+        // Signed out: no sync, so no progress and no older mail to download.
+        let sync = sync.filter(|_| !account.signed_out);
         let from = sync.and_then(|s| s.sync_from);
         let held = match (sync, from) {
+            _ if account.signed_out => {
+                "Signed out. The mail on this PC stays readable; nothing syncs".to_owned()
+            }
             (None, _) => "Not synced yet".to_owned(),
             (Some(_), None) => "All mail is on this PC".to_owned(),
             (Some(_), Some(f)) => format!("Mail since {} is on this PC", format::long_date(f)),
@@ -201,11 +206,20 @@ impl AccountsPanel {
                     .child(ui::dot(Some(format::parse_color(&account.color)), 8.))
                     .child(
                         div()
+                            .flex_1()
                             .min_w_0()
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(account.email.clone()),
-                    ),
+                    )
+                    .when(account.signed_out, |d| {
+                        d.child(
+                            ui::button(SharedString::from(format!("accounts-{id}-sign-in")), "Sign in", true, c)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.state.update(cx, |s, cx| s.add_account(cx))
+                                })),
+                        )
+                    }),
             )
             .child(
                 div()

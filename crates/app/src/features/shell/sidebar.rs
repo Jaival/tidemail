@@ -10,7 +10,7 @@ use crate::{
     ui,
 };
 
-fn row(item: Item, sub: bool, state: &Entity<AppState>, cx: &App) -> impl IntoElement {
+fn row(item: Item, sub: bool, state: &Entity<AppState>, cx: &App) -> Stateful<Div> {
     let c = colors(cx);
     let state = state.clone();
     let view = &item.nav.view;
@@ -48,6 +48,26 @@ fn row(item: Item, sub: bool, state: &Entity<AppState>, cx: &App) -> impl IntoEl
         .on_click(move |_, _, cx| {
             let nav = nav.clone();
             state.update(cx, |s, cx| s.navigate(nav, cx));
+        })
+}
+
+/// Small "Sign in" button on a signed-out account's row.
+fn sign_in(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
+    let c = colors(cx);
+    let state = state.clone();
+    div()
+        .id("sidebar-sign-in")
+        .px_1p5()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(c.border)
+        .text_size(px(ui::TEXT_SM))
+        .text_color(c.fg)
+        .hover(|d| d.bg(c.hover))
+        .child("Sign in")
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            state.update(cx, |s, cx| s.add_account(cx));
         })
 }
 
@@ -100,7 +120,12 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
         if accounts_collapsed && !holds_active {
             continue;
         }
-        list = list.child(row(a.item, false, state, cx));
+        let account = row(a.item, false, state, cx);
+        list = list.child(if a.signed_out {
+            account.text_color(c.muted_fg).child(sign_in(state, cx))
+        } else {
+            account
+        });
         for item in a.sub {
             if !accounts_collapsed || item.active {
                 list = list.child(row(item, true, state, cx));

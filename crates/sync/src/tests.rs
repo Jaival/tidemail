@@ -1798,3 +1798,151 @@ async fn gmail_draft_files_come_in() {
         [("notes.txt".into(), b"notes".to_vec()), ("deck.pdf".into(), b"bytes-of-big".to_vec())]
     );
 }
+
+// ---- sign-out that keeps the mail (UX fixes item 2) ----
+
+fn signed_out(c: &Connection) -> bool {
+    c.query_row("SELECT signed_out FROM accounts", [], |r| r.get(0)).unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn sign_out_keeping_mail_stops_sync_and_refuses_new_work() {
+    let h = backfilled().await;
+    h.engine.sign_out(1, true).await.unwrap();
+    assert!(signed_out(&h.ro));
+    assert_eq!(h.gmail.st().sign_outs, 1);
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM messages"), 130);
+    // No sync: new mail stays in Gmail.
+    h.gmail.add(msg(500, 500, &["INBOX", "UNREAD"], 0, tidemail_db::now_ms()));
+    secs(300).await;
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM messages"), 130);
+    // New actions and mail are refused.
+    let t = thread_id(&h.ro, "t1");
+    let refused = h.engine.apply_action(ActionRequest {
+        thread_ids: vec![t],
+        kind: ActionKind::Archive,
+    });
+    assert!(matches!(refused, Err(crate::Error::SignedOut(_))));
+    assert!(in_label(&h.ro, t, "INBOX"));
+    assert!(matches!(
+        h.engine.queue_send(mail("ann@example.com")),
+        Err(crate::Error::SignedOut(_))
+    ));
+    // Signing in again continues from the stored history.
+    h.engine.add_account().await.unwrap();
+    assert!(!signed_out(&h.ro));
+    until(|| count(&h.ro, "SELECT count(*) FROM messages") == 131).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn held_action_waits_for_sign_in() {
+    let h = backfilled().await;
+    let t = thread_id(&h.ro, "t1");
+    h.engine
+        .apply_action(ActionRequest {
+            thread_ids: vec![t],
+            kind: ActionKind::Archive,
+        })
+        .unwrap();
+    h.engine.sign_out(1, true).await.unwrap();
+    secs(60).await;
+    assert!(h.gmail.st().modify_calls.is_empty());
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM action_queue"), 1);
+    h.engine.add_account().await.unwrap();
+    until(|| h.gmail.st().modify_calls.len() == 1).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn mail_that_may_have_reached_gmail_is_held_until_sign_in() {
+    let h = backfilled().await;
+    h.gmail.st().fail_send = Some(ApiError::MaybeSent("timed out".into()));
+    h.engine.queue_send(mail("ann@example.com")).unwrap();
+    secs(12).await;
+    assert_eq!(count(&h.ro, "SELECT attempts FROM outbox"), 1);
+    h.gmail.st().fail_send = None;
+    h.engine.sign_out(1, true).await.unwrap();
+    // Not taken back (it may be in Gmail), not sent while signed out.
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM outbox"), 1);
+    assert!(drafts(&h.ro).is_empty());
+    secs(600).await;
+    assert!(h.gmail.st().sent.is_empty());
+    h.engine.add_account().await.unwrap();
+    until(|| h.gmail.st().sent.len() == 1).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn untried_mail_becomes_a_draft_on_sign_out() {
+    let h = backfilled().await;
+    h.engine.queue_send(mail("ann@example.com")).unwrap();
+    assert!(drafts(&h.ro).is_empty());
+    h.engine.sign_out(1, true).await.unwrap();
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM outbox"), 0);
+    let d = drafts(&h.ro);
+    assert_eq!(d.len(), 1);
+    assert!(!d[0].failed);
+    secs(60).await;
+    assert!(h.gmail.st().sent.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn signed_out_account_does_not_sync_after_restart() {
+    let h = backfilled().await;
+    h.engine.sign_out(1, true).await.unwrap();
+    h.gmail.add(msg(500, 500, &["INBOX"], 0, tidemail_db::now_ms()));
+    let again = Engine::start_on(
+        Handle::current(),
+        h.path.clone(),
+        h.rec.clone(),
+        Some(Arc::new(FakeProvider {
+            api: h.gmail.clone(),
+            email: "me@example.com".into(),
+        })),
+        cfg(),
+    );
+    secs(300).await;
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM messages"), 130);
+    drop(again);
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_token_delete_keeps_the_account_signed_in() {
+    let h = backfilled().await;
+    h.gmail.st().fail_sign_out = true;
+    assert!(h.engine.sign_out(1, true).await.is_err());
+    assert!(!signed_out(&h.ro));
+    // Sync runs again.
+    h.gmail.add(msg(500, 500, &["INBOX"], 0, tidemail_db::now_ms()));
+    until(|| count(&h.ro, "SELECT count(*) FROM messages") == 131).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn sign_out_with_delete_removes_downloaded_files() {
+    let h = backfilled().await;
+    let id: i64 =
+        h.ro.query_row("SELECT id FROM attachments WHERE filename = 'report.pdf'", [], |r| r.get(0))
+            .unwrap();
+    let path = h.engine.download_attachment(id).await.unwrap();
+    assert!(path.exists());
+    h.engine.sign_out(1, false).await.unwrap();
+    assert!(!path.exists());
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM accounts"), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn sign_in_after_a_sign_out_mid_backfill_finishes_the_backfill() {
+    let g = FakeGmail::new();
+    big_mailbox(&g);
+    g.st().offline_after_gets = Some(1);
+    let h = setup(cfg(), true, g);
+    until(|| count(&h.ro, "SELECT count(*) FROM messages") > 0).await;
+    h.engine.sign_out(1, true).await.unwrap();
+    assert!(!backfill_done(&h.ro));
+    {
+        let mut st = h.gmail.st();
+        st.offline_after_gets = None;
+        st.offline = false;
+    }
+    h.engine.add_account().await.unwrap();
+    until(|| backfill_done(&h.ro)).await;
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM messages"), 130);
+}
