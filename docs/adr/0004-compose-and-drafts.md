@@ -123,6 +123,10 @@ mode with diagnostics squiggles, code actions, completion provider,
 7. Attachments. Done 2026-11-27 (HANDOFF "slice 7 status").
 8. Autocomplete.
 
+## Formatting buttons (2026-12-06)
+
+Users did not find the Markdown. Compose has a button row above the body (Bold, Italic, Link, Bulleted list, Numbered list, Quote, Code) and Ctrl+B / Ctrl+I in the body. They write the same Markdown subset into the text (`features/compose/format.rs`); the body stays plain text with markers. Link has no key: Ctrl+K is the palette.
+
 ## Consequences
 
 - `Editor` mode is a code editor; slice 0 showed it works for prose (below).

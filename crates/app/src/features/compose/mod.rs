@@ -25,6 +25,7 @@
 //! and files dropped on the form are copied into the draft's outbox folder
 //! by the engine; 25 MB in total. A new forward copies the original's files.
 
+mod format;
 mod markdown;
 
 pub use markdown::prose_editor;
@@ -52,8 +53,8 @@ use tidemail_render::outgoing;
 
 use crate::{
     actions::{
-        AttachFile, FocusNextField, FocusPrevField, NextMisspelling, SendMail, SpellAdd,
-        SpellIgnore, SpellMenu, SpellReplace,
+        AttachFile, FocusNextField, FocusPrevField, FormatBold, FormatItalic, NextMisspelling,
+        SendMail, SpellAdd, SpellIgnore, SpellMenu, SpellReplace,
     },
     spell,
     state::{AppState, StateEvent},
@@ -749,6 +750,52 @@ impl Compose {
         cx.notify();
     }
 
+    /// Apply a formatting button or key to the body's selection (one undo
+    /// step), then put focus back in the body.
+    fn format(&mut self, style: format::Style, window: &mut Window, cx: &mut Context<Self>) {
+        self.body.update(cx, |b, cx| {
+            let e = format::apply(b.value().as_ref(), b.selected_range(), style);
+            b.set_selected_range(e.range, cx);
+            b.replace(e.text, window, cx);
+            b.set_selected_range(e.select, cx);
+            b.focus(window, cx);
+        });
+    }
+
+    /// Ctrl+B / Ctrl+I: only in the body; the address and subject fields
+    /// keep the keys.
+    fn format_key(&mut self, style: format::Style, window: &mut Window, cx: &mut Context<Self>) {
+        if self.body.focus_handle(cx).is_focused(window) {
+            self.format(style, window, cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
+    /// Bold, italic, link, lists, quote, code: they write Markdown into the body.
+    fn format_bar(&self, cx: &mut Context<Self>) -> Div {
+        use format::Style;
+        const BUTTONS: [(&str, &str, &str, Style); 7] = [
+            ("format-bold", "icons/bold.svg", "Bold  Ctrl+B", Style::Bold),
+            ("format-italic", "icons/italic.svg", "Italic  Ctrl+I", Style::Italic),
+            ("format-link", "icons/link.svg", "Link", Style::Link),
+            ("format-bullets", "icons/list.svg", "Bulleted list", Style::Bullets),
+            ("format-numbers", "icons/list-ordered.svg", "Numbered list", Style::Numbers),
+            ("format-quote", "icons/text-quote.svg", "Quote", Style::Quote),
+            ("format-code", "icons/code.svg", "Code", Style::Code),
+        ];
+        div()
+            .flex_none()
+            .pt_2()
+            .flex()
+            .items_center()
+            .gap_0p5()
+            .children(BUTTONS.into_iter().map(|(id, icon, tip, style)| {
+                ui::icon_button(id, icon, tip, cx)
+                    .on_click(cx.listener(move |this, _, window, cx| this.format(style, window, cx)))
+            }))
+    }
+
     fn row(&self, label: &'static str, field: AnyElement, cx: &App) -> Div {
         let c = colors(cx);
         div()
@@ -774,6 +821,7 @@ impl Compose {
 impl Render for Compose {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let attachments = self.attachment_row(cx);
+        let format_bar = self.format_bar(cx);
         let c = colors(cx);
         let drop_bg = c.hover;
         let font = cx.theme().font_family.clone();
@@ -822,6 +870,12 @@ impl Render for Compose {
             .on_action(cx.listener(|this, _: &SpellAdd, _, cx| this.spell_add(cx)))
             .on_action(cx.listener(|this, _: &SpellIgnore, _, cx| this.spell_ignore(cx)))
             .on_action(cx.listener(|this, _: &AttachFile, _, cx| this.pick_files(cx)))
+            .on_action(cx.listener(|this, _: &FormatBold, window, cx| {
+                this.format_key(format::Style::Bold, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FormatItalic, window, cx| {
+                this.format_key(format::Style::Italic, window, cx)
+            }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.add_files(paths.paths().to_vec(), cx)
             }))
@@ -909,11 +963,12 @@ impl Render for Compose {
                                 .child("Edited outside Tidemail; formatting simplified."),
                         )
                     })
+                    .child(format_bar)
                     .child(
                         div()
                             .flex_1()
                             .min_h_0()
-                            .pt_3()
+                            .pt_1()
                             .child(
                                 Editor::new(&self.body)
                                     .context_menu(move |menu, _, cx| match me.upgrade() {
@@ -991,5 +1046,73 @@ impl Render for Compose {
                 )
                 .size_0(),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // No glob: it would shadow the `#[test]` that `#[gpui_kit::test]` expands to.
+    use gpui_kit::{AppContext, Entity, Focusable, TestAppContext, VisualTestContext};
+    use tidemail_db::types::OutgoingMail;
+
+    use super::Compose;
+    use crate::{actions, settings::Settings, state, theme};
+
+    fn compose(cx: &mut TestAppContext) -> (Entity<Compose>, &mut VisualTestContext) {
+        crate::spell::disable_for_tests();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            actions::bind_keys(cx);
+        });
+        let state = cx.new(|_| state::for_test().0);
+        let mail = OutgoingMail {
+            to: "ann@example.test".into(),
+            body: "hello world".into(),
+            ..Default::default()
+        };
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            theme::apply(&Settings::default(), window, cx);
+            Compose::new(state, mail, window, cx)
+        });
+        cx.run_until_parked();
+        (view, cx)
+    }
+
+    fn body(view: &Entity<Compose>, cx: &mut VisualTestContext) -> String {
+        view.read_with(cx, |c, cx| c.body.read(cx).value().to_string())
+    }
+
+    #[gpui_kit::test]
+    fn ctrl_b_formats_the_body_and_undoes_in_one_step(cx: &mut TestAppContext) {
+        let (view, cx) = compose(cx);
+        view.update_in(cx, |c, window, cx| {
+            c.body.update(cx, |b, cx| {
+                b.set_selected_range(6..11, cx);
+                b.focus(window, cx);
+            })
+        });
+        cx.simulate_keystrokes("ctrl-b");
+        assert_eq!(body(&view, cx), "hello **world**");
+        cx.simulate_keystrokes("ctrl-i");
+        assert_eq!(body(&view, cx), "hello ***world***");
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(body(&view, cx), "hello **world**");
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(body(&view, cx), "hello world");
+    }
+
+    #[gpui_kit::test]
+    fn ctrl_b_outside_the_body_changes_nothing(cx: &mut TestAppContext) {
+        let (view, cx) = compose(cx);
+        view.update_in(cx, |c, window, cx| {
+            c.subject.update(cx, |i, cx| i.focus(window, cx));
+            c.body.update(cx, |b, cx| b.set_selected_range(0..5, cx));
+        });
+        cx.simulate_keystrokes("ctrl-b ctrl-i");
+        assert_eq!(body(&view, cx), "hello world");
+        let subject_focused = view.update_in(cx, |c, window, cx| {
+            c.subject.focus_handle(cx).is_focused(window)
+        });
+        assert!(subject_focused);
     }
 }

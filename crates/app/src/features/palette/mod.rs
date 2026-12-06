@@ -303,6 +303,8 @@ fn shortcut_action(keys: &str) -> Option<Box<dyn Action>> {
         "Ctrl+Shift+D" => Box::new(DiscardDraft),
         "F7" => Box::new(NextMisspelling),
         "Ctrl+Shift+A" => Box::new(AttachFile),
+        "Ctrl+B" => Box::new(FormatBold),
+        "Ctrl+I" => Box::new(FormatItalic),
         "Esc" => Box::new(CloseReader),
         "Ctrl+Z" => Box::new(Undo),
         _ => return None,

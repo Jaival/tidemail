@@ -245,6 +245,13 @@ pub fn add(lang: String, word: String) {
 
 static INSTALLED: OnceLock<Vec<String>> = OnceLock::new();
 
+/// Headless tests: no installed languages, so compose never starts the
+/// spell thread (its wake-ups break the deterministic test scheduler).
+#[cfg(test)]
+pub fn disable_for_tests() {
+    let _ = INSTALLED.set(Vec::new());
+}
+
 /// Installed spell check languages (BCP 47 tags); asked once per run.
 pub async fn languages() -> Vec<String> {
     if let Some(l) = INSTALLED.get() {

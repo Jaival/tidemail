@@ -7,6 +7,13 @@ use gpui_kit::{AssetSource, SharedString};
 
 /// Extra icons by name; `Icon::path` takes `icons/<name>.svg`.
 const EXTRA: &[(&str, &[u8])] = &[
+    ("icons/bold.svg", include_bytes!("../assets/icons/bold.svg")),
+    ("icons/code.svg", include_bytes!("../assets/icons/code.svg")),
+    ("icons/italic.svg", include_bytes!("../assets/icons/italic.svg")),
+    ("icons/link.svg", include_bytes!("../assets/icons/link.svg")),
+    ("icons/list.svg", include_bytes!("../assets/icons/list.svg")),
+    ("icons/list-ordered.svg", include_bytes!("../assets/icons/list-ordered.svg")),
+    ("icons/text-quote.svg", include_bytes!("../assets/icons/text-quote.svg")),
     (
         "icons/archive.svg",
         include_bytes!("../assets/icons/archive.svg"),

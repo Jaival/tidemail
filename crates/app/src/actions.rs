@@ -35,6 +35,8 @@ actions!(
         SpellMenu,
         SpellAdd,
         SpellIgnore,
+        FormatBold,
+        FormatItalic,
     ]
 );
 
@@ -85,6 +87,8 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+Shift+D", "Discard draft"),
     ("F7", "Next misspelling"),
     ("Ctrl+Shift+A", "Attach files"),
+    ("Ctrl+B", "Bold (in the message text)"),
+    ("Ctrl+I", "Italic (in the message text)"),
     ("Esc", "Close reader"),
     ("Ctrl+Z", "Undo"),
 ];
@@ -140,5 +144,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-a", AttachFile, Some(COMPOSE_INPUT)),
         // Replaces the editor's code actions (same depth, registered later).
         KeyBinding::new("ctrl-.", SpellMenu, Some(COMPOSE_INPUT)),
+        // Compose handles them in the body only (Markdown, ADR 0004).
+        KeyBinding::new("ctrl-b", FormatBold, Some(COMPOSE_INPUT)),
+        KeyBinding::new("ctrl-i", FormatItalic, Some(COMPOSE_INPUT)),
     ]);
 }
