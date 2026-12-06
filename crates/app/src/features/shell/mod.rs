@@ -72,6 +72,7 @@ impl Shell {
         let sub = cx.subscribe_in(&state, window, |this, _, event, window, cx| match event {
             StateEvent::NavChanged
             | StateEvent::AccountsChanged
+            | StateEvent::SidebarChanged
             | StateEvent::StatusChanged
             | StateEvent::ReadingChanged
             | StateEvent::ComposeChanged

@@ -23,6 +23,13 @@ use crate::{
     settings::{Settings, ThemePref},
 };
 
+/// A section of the Tide sidebar that can be collapsed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Accounts,
+    Labels,
+}
+
 /// A list in the sidebar: a label, unified or for one account.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Nav {
@@ -85,6 +92,9 @@ pub enum StateEvent {
         label_keys: Vec<String>,
     },
     AccountsChanged,
+    /// A sidebar section was collapsed or expanded (saved without
+    /// `SettingsChanged`, which would reload the reader page).
+    SidebarChanged,
     StatusChanged,
     OverlaysChanged,
     SettingsChanged,
@@ -601,7 +611,24 @@ impl AppState {
         self.save_settings(cx);
     }
 
+    /// Collapse or expand a Tide sidebar section. Only the shell redraws.
+    pub fn toggle_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        let collapsed = match section {
+            Section::Accounts => &mut self.settings.accounts_collapsed,
+            Section::Labels => &mut self.settings.labels_collapsed,
+        };
+        *collapsed = !*collapsed;
+        self.write_settings(cx);
+        cx.emit(StateEvent::SidebarChanged);
+    }
+
     fn save_settings(&self, cx: &mut Context<Self>) {
+        self.write_settings(cx);
+        cx.emit(StateEvent::SettingsChanged);
+    }
+
+    /// Write `settings.json` in the background; no event.
+    fn write_settings(&self, cx: &mut Context<Self>) {
         let (settings, path) = (self.settings.clone(), self.settings_path.clone());
         cx.background_spawn(async move {
             if let Err(e) = settings.save(&path) {
@@ -609,7 +636,6 @@ impl AppState {
             }
         })
         .detach();
-        cx.emit(StateEvent::SettingsChanged);
     }
 
     pub fn on_data_changed(
@@ -711,5 +737,65 @@ impl AppState {
     pub fn on_status(&mut self, status: SyncStatus, cx: &mut Context<Self>) {
         self.status = status;
         cx.emit(StateEvent::StatusChanged);
+    }
+}
+
+/// An `AppState` on a new, empty database in its own temp folder, with no
+/// Gmail provider. For headless UI tests.
+#[cfg(test)]
+pub fn for_test() -> (AppState, std::path::PathBuf) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "tidemail-test-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let db = dir.join("mail.db");
+    let pre = data::preload(db.clone()).expect("test database");
+    let (tx, _rx) = crate::events::channel();
+    let engine = Engine::start_with(db.clone(), Arc::new(tx), None, Default::default());
+    let state = AppState::new(
+        pre.db,
+        Arc::new(engine),
+        pre.accounts,
+        pre.labels,
+        pre.unread,
+        crate::settings::path_for(&db),
+        None,
+    );
+    (state, dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use gpui_kit::{AppContext, TestAppContext};
+
+    use super::*;
+
+    #[gpui_kit::test]
+    fn collapse_saves_without_settings_changed(cx: &mut TestAppContext) {
+        let (state, dir) = for_test();
+        let path = crate::settings::path_for(&dir.join("mail.db"));
+        let state = cx.new(|_| state);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = seen.clone();
+        let _sub = cx.update(|cx| {
+            cx.subscribe(&state, move |_, e: &StateEvent, _| {
+                log.borrow_mut().push(matches!(e, StateEvent::SettingsChanged))
+            })
+        });
+        state.update(cx, |s, cx| s.toggle_section(Section::Labels, cx));
+        cx.run_until_parked();
+        assert_eq!(*seen.borrow(), [false]);
+        let saved = crate::settings::Settings::load(&path);
+        assert!(saved.labels_collapsed);
+        assert!(!saved.accounts_collapsed);
+        state.update(cx, |s, cx| s.toggle_section(Section::Labels, cx));
+        cx.run_until_parked();
+        assert!(!crate::settings::Settings::load(&path).labels_collapsed);
     }
 }

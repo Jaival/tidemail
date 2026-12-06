@@ -61,6 +61,10 @@ pub struct Settings {
     pub plain_text_mono: bool,
     /// Last spell check language picked (BCP 47); `None`: the Windows one.
     pub spell_language: Option<String>,
+    /// Tide sidebar: the ACCOUNTS section shows only its active row.
+    pub accounts_collapsed: bool,
+    /// Tide sidebar: the LABELS section shows only its active row.
+    pub labels_collapsed: bool,
 }
 
 impl Default for Settings {
@@ -78,6 +82,8 @@ impl Default for Settings {
             headings_use_ui_font: false,
             plain_text_mono: true,
             spell_language: None,
+            accounts_collapsed: false,
+            labels_collapsed: false,
         }
     }
 }
@@ -125,6 +131,8 @@ impl Settings {
             headings_use_ui_font: field(v, "headingsUseUiFont").unwrap_or(d.headings_use_ui_font),
             plain_text_mono: field(v, "plainTextMono").unwrap_or(d.plain_text_mono),
             spell_language: field::<String>(v, "spellLanguage").filter(|s| !s.is_empty()),
+            accounts_collapsed: field(v, "accountsCollapsed").unwrap_or(d.accounts_collapsed),
+            labels_collapsed: field(v, "labelsCollapsed").unwrap_or(d.labels_collapsed),
         }
     }
 
@@ -204,10 +212,13 @@ mod tests {
                 tint: true,
             },
             headings_use_ui_font: true,
+            labels_collapsed: true,
             ..Settings::default()
         };
         let v = serde_json::to_value(&s).unwrap();
         assert_eq!(v["colorsDark"], json!({ "kind": "theme", "name": "high-contrast" }));
+        assert_eq!(v["labelsCollapsed"], json!(true));
+        assert_eq!(v["accountsCollapsed"], json!(false));
         assert_eq!(Settings::from_json(&v), s);
     }
 }

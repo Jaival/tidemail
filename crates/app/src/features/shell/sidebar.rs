@@ -4,7 +4,11 @@
 use gpui_kit::{prelude::FluentBuilder, *};
 
 use super::nav::{self, Item};
-use crate::{state::AppState, theme::colors, ui};
+use crate::{
+    state::{AppState, Section},
+    theme::colors,
+    ui,
+};
 
 fn row(item: Item, sub: bool, state: &Entity<AppState>, cx: &App) -> impl IntoElement {
     let c = colors(cx);
@@ -47,9 +51,39 @@ fn row(item: Item, sub: bool, state: &Entity<AppState>, cx: &App) -> impl IntoEl
         })
 }
 
+/// Section heading with a chevron; a click collapses or expands the section.
+fn heading(
+    text: &'static str,
+    section: Section,
+    collapsed: bool,
+    state: &Entity<AppState>,
+    cx: &App,
+) -> impl IntoElement {
+    let c = colors(cx);
+    let state = state.clone();
+    let chevron = if collapsed {
+        "icons/chevron-right.svg"
+    } else {
+        "icons/chevron-down.svg"
+    };
+    div()
+        .id(text)
+        .flex()
+        .items_center()
+        .justify_between()
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(|d| d.bg(c.hover))
+        .child(ui::heading(text, cx))
+        .child(div().pr_2().pt_2().child(ui::icon(chevron, 14., c.muted_fg)))
+        .on_click(move |_, _, cx| state.update(cx, |s, cx| s.toggle_section(section, cx)))
+}
+
 pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
     let c = colors(cx);
     let s = state.read(cx);
+    let (accounts_collapsed, labels_collapsed) =
+        (s.settings.accounts_collapsed, s.settings.labels_collapsed);
     let items = nav::items(s);
 
     let mut list = div().flex().flex_col().gap_px().px_2().pt_2();
@@ -57,19 +91,29 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
         list = list.child(row(item, false, state, cx));
     }
     if !items.accounts.is_empty() {
-        list = list.child(ui::heading("ACCOUNTS", cx));
+        list = list.child(heading("ACCOUNTS", Section::Accounts, accounts_collapsed, state, cx));
     }
     for a in items.accounts {
+        // Collapsed: only the account that holds the current view, and the
+        // active row under it.
+        let holds_active = a.item.active || a.sub.iter().any(|i| i.active);
+        if accounts_collapsed && !holds_active {
+            continue;
+        }
         list = list.child(row(a.item, false, state, cx));
         for item in a.sub {
-            list = list.child(row(item, true, state, cx));
+            if !accounts_collapsed || item.active {
+                list = list.child(row(item, true, state, cx));
+            }
         }
     }
     if !items.labels.is_empty() {
-        list = list.child(ui::heading("LABELS", cx));
+        list = list.child(heading("LABELS", Section::Labels, labels_collapsed, state, cx));
     }
     for item in items.labels {
-        list = list.child(row(item, false, state, cx));
+        if !labels_collapsed || item.active {
+            list = list.child(row(item, false, state, cx));
+        }
     }
 
     div()
