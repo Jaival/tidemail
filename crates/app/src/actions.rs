@@ -37,6 +37,8 @@ actions!(
         SpellIgnore,
         FormatBold,
         FormatItalic,
+        ReaderCopy,
+        ReaderSelectAll,
     ]
 );
 
@@ -113,6 +115,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("g i", GoInbox, c),
         KeyBinding::new("ctrl-z", Undo, c),
         KeyBinding::new("g l", GoLabel, c),
+        // The HTML body: focus stays in GPUI, so the shell copies for it.
+        // A focused input or plain-text body keeps its own (deeper) keys.
+        KeyBinding::new("ctrl-c", ReaderCopy, c),
+        KeyBinding::new("ctrl-a", ReaderSelectAll, c),
         KeyBinding::new("c", ComposeNew, c),
         KeyBinding::new("r", Reply, c),
         KeyBinding::new("a", ReplyAll, c),

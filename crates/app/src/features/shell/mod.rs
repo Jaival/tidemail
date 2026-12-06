@@ -576,6 +576,16 @@ impl Render for Shell {
                 cx.listener(|this, _: &GoLabel, _, cx| this.push_overlay(Overlay::GoPicker, cx)),
             )
             .on_action(cx.listener(|this, _: &crate::actions::Undo, _, cx| this.undo(cx)))
+            .on_action(cx.listener(|this, _: &crate::actions::ReaderCopy, _, cx| {
+                if !this.reader.update(cx, |r, cx| r.copy_selection(cx)) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &crate::actions::ReaderSelectAll, _, cx| {
+                if !this.reader.update(cx, |r, cx| r.select_all(cx)) {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &ComposeNew, window, cx| {
                 this.open_compose(OutgoingMail::default(), window, cx)
             }))

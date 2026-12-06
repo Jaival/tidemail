@@ -167,11 +167,16 @@ impl Reader {
 
     fn attach_host(
         &mut self,
-        built: wry::Result<(wry::WebView, host::LoadedTx, host::Loaded)>,
+        built: wry::Result<host::Built>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (webview, tx, mut loaded) = match built {
+        let host::Built {
+            webview,
+            loaded_tx: tx,
+            mut loaded,
+            mut menus,
+        } = match built {
             Ok(built) => built,
             Err(e) => {
                 eprintln!("tidemail: reader webview unavailable: {e}");
@@ -181,12 +186,45 @@ impl Reader {
             }
         };
         let webview = gpui_webview::WebView::new(webview, window, cx);
+        let (copied, mut copies) = futures::channel::mpsc::unbounded();
         let host = Host {
             view: cx.new(|_| webview),
             applied: Default::default(),
             loaded: tx,
             images: None,
+            copied,
         };
+        // Selection script results: to the clipboard, unless another
+        // document came in meanwhile or nothing was selected.
+        cx.spawn(async move |this, cx| {
+            while let Some((nonce, json)) = copies.next().await {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(text) = page::parse_selection(&json).filter(|_| this.nonce == nonce) {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                });
+            }
+        })
+        .detach();
+        // Right-click on selected text: our menu. `TrackPopupMenuEx` runs a
+        // nested message loop, so it runs here, between updates.
+        let parent = crate::win::hwnd(window);
+        cx.spawn(async move |this, cx| {
+            while let Some(text) = menus.next().await {
+                match host::context_menu(parent) {
+                    Some(host::MenuItem::Copy) if !text.is_empty() => {
+                        let _ = this.update(cx, |_, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text))
+                        });
+                    }
+                    Some(host::MenuItem::SelectAll) => {
+                        let _ = this.update(cx, |this, cx| this.select_all(cx));
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .detach();
         let _ = host.view.update(cx, |v, _| v.set_visible(false));
         // Page-load events arrive on the UI thread; turn them into entity updates.
         cx.spawn(async move |this, cx| {
@@ -360,6 +398,43 @@ impl Reader {
         self.text_stale = !self.html_mode;
         self.sync_visibility(cx);
         cx.notify();
+    }
+
+    /// The HTML body is on screen.
+    fn html_visible(&self, cx: &App) -> bool {
+        self.html_mode && self.host.as_ref().is_some_and(|h| h.view.read(cx).visible())
+    }
+
+    /// Ctrl+C in the shell: copy the HTML body's selection (plain text).
+    /// `false` when no HTML body is on screen.
+    pub fn copy_selection(&self, cx: &mut Context<Self>) -> bool {
+        let Some(host) = self.host.as_ref().filter(|_| self.html_visible(cx)) else {
+            return false;
+        };
+        let (tx, nonce) = (host.copied.clone(), self.nonce);
+        let asked = host
+            .view
+            .read(cx)
+            .raw()
+            .evaluate_script_with_callback(page::SELECTION_SCRIPT, move |json| {
+                let _ = tx.unbounded_send((nonce, json));
+            });
+        if let Err(e) = asked {
+            eprintln!("tidemail: reading the reader selection failed: {e}");
+        }
+        true
+    }
+
+    /// Ctrl+A in the shell: select the whole HTML body. `false` when no
+    /// HTML body is on screen.
+    pub fn select_all(&self, cx: &mut Context<Self>) -> bool {
+        let Some(host) = self.host.as_ref().filter(|_| self.html_visible(cx)) else {
+            return false;
+        };
+        if let Err(e) = host.view.read(cx).raw().evaluate_script(page::SELECT_ALL_SCRIPT) {
+            eprintln!("tidemail: select all in the reader failed: {e}");
+        }
+        true
     }
 
     /// The OS draws the webview above GPUI: show it only where the reader is

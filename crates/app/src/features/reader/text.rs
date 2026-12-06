@@ -76,7 +76,10 @@ mod tests {
     };
 
     use super::*;
-    use crate::actions::{self, Archive, CloseReader, OpenThread, SelectNext, SelectPrev, Undo};
+    use crate::actions::{
+        self, Archive, CloseReader, OpenThread, ReaderCopy, ReaderSelectAll, SelectNext, SelectPrev,
+        Undo,
+    };
 
     /// The shell's part that matters here: key context, focus and actions.
     struct Harness {
@@ -104,6 +107,7 @@ mod tests {
                 log("close"),
                 log("archive"),
             );
+            let (copy, select_all) = (log("copy"), log("select all"));
             div()
                 .key_context(context)
                 .track_focus(&self.focus)
@@ -114,6 +118,8 @@ mod tests {
                 .on_action(move |_: &Undo, _, _| undo())
                 .on_action(move |_: &CloseReader, _, _| close())
                 .on_action(move |_: &Archive, _, _| archive())
+                .on_action(move |_: &ReaderCopy, _, _| copy())
+                .on_action(move |_: &ReaderSelectAll, _, _| select_all())
                 .children(
                     self.show_body
                         .then(|| self.body.element("Inter".into(), 14., black())),
@@ -169,6 +175,21 @@ mod tests {
             let copied = cx.read_from_clipboard().and_then(|c| c.text());
             assert_eq!(copied.as_deref(), Some(text));
         }
+    }
+
+    #[gpui_kit::test]
+    fn ctrl_c_goes_to_the_shell_only_without_a_focused_body(cx: &mut TestAppContext) {
+        let (view, cx) = harness(cx);
+        set(&view, 1, "text", cx);
+        // Focus on the shell (an HTML body: focus returns to GPUI).
+        view.update_in(cx, |h, window, cx| h.focus.focus(window, cx));
+        cx.simulate_keystrokes("ctrl-a ctrl-c");
+        assert_eq!(view.read_with(cx, |h, _| h.seen.borrow().clone()), ["select all", "copy"]);
+        // The plain-text editor keeps its own keys.
+        focus_body(&view, cx);
+        cx.simulate_keystrokes("ctrl-a ctrl-c");
+        assert_eq!(view.read_with(cx, |h, _| h.seen.borrow().len()), 2);
+        assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("text"));
     }
 
     #[gpui_kit::test]
