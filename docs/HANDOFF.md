@@ -584,17 +584,27 @@ Plan: `C:\Users\saija\.claude\plans\t3-code-the-agent-majestic-thompson-of-6109e
 - **5 Formatting** (5885b4b): button row and Ctrl+B / Ctrl+I in compose (`compose/format.rs`).
 - **6B Copy in HTML mail** (650e79e): Ctrl+C / Ctrl+A in the reader, native Copy / Select all menu on selected text. Checked with the real clipboard (saved and restored).
 - **2 Sign-out** (0f29593): migration 0015 `accounts.signed_out`. "Keep the mail on this PC": token deleted, no sync, account muted and read-only with "Sign in" (sidebar, accounts panel, Ctrl+K). Untried unsent mail goes to Drafts; mail that may have reached Gmail is held until sign-in. "Delete" also deletes downloaded attachments and names what goes. Checked by setting the flag in a db copy (no real sign-out).
-- **3b Notifications** (staged, NOT committed: GPG signing timed out): `Notifier::new_mail` from a regular poll only; `notify.rs` shows one toast per poll and account, not while the window is active; click opens the thread. Setting `notifications` (on by default), Ctrl+K "New mail notifications". Start menu shortcut with AUMID, created once (debug: `Tidemail (dev).lnk`, now on this PC). One test toast seen; the click on it was not tested.
+- **3b Notifications** (18da0cf): `Notifier::new_mail` from a regular poll only; `notify.rs` shows one toast per poll and account, not while the window is active; click opens the thread. Setting `notifications` (on by default), Ctrl+K "New mail notifications". Start menu shortcut with AUMID, created once (debug: `Tidemail (dev).lnk`, now on this PC). One test toast seen; the click on it was not tested.
 
 ### Open (UX fixes)
 
-- Commit 3b (`git commit` needs the GPG passphrase), then push `phase3`.
 - `docs/privacy.md` (untracked draft) is updated for the new sign-out; it is not committed.
 - A toast click works only while Tidemail runs (no COM activator).
 
+## Phase 3 slice 8 status (2026-12-07, branch `phase3`)
+
+Autocomplete.
+
+- **Data** (`crates/app/src/contacts.rs`): when a compose form opens, one scan of `messages` (`read::for_each_address_row`: sender, `to_text`, date) on the background executor builds the candidates. Own account addresses are never suggested. People you wrote to (you are the sender) rank first by sent weight; the rest by received weight. Each message weighs `0.5^(age / 90 days)`. The newest non-empty name wins. Bcc of sent mail is not stored, so it does not count.
+- **Match**: the typed part is the text after the last `,` / `;` before the caret; it matches the start of the address, of the name, or of a name word (case-insensitive). Addresses already in the field are left out. Six at most.
+- **Keys**: the field's wrapper gets key context `TidemailSuggest` while the list shows; Up / Down move, Enter and Tab pick, Esc closes only the list (a second Esc closes the form). Mouse down on a row picks it. A pick replaces only the typed part (keeps the field's scroll and undo) and adds ", ".
+- Tests: contacts 6 (ranking, recency, own addresses, matching, token, pick), compose 2 (type, Down, Enter, Tab; Esc), db 1.
+- Checked by screenshot (debug, bench.db copy, Tide light): "fr" lists six Freyas; Down + Enter, then "br" + Tab, then "qu"; the long To field keeps the caret in view; Esc closes only the list.
+- Not measured: the scan time on a large real mailbox (bench.db, 50k messages: the list was ready within 1.5 s of opening the form).
+
 ## Next
 
-1. Phase 3 slice 8: autocomplete (To / Cc / Bcc from local mail, ADR 0004). Phase 2 leftovers ("Not done yet") stay open.
+1. Phase 3 is built (slices 0-8). Left: plan 012 (Phase A needs the operator with a real account), plan 014 (operator console steps), the end-of-phase gate (release build, bench). Phase 2 leftovers ("Not done yet") stay open.
 2. Open from 1G-U3b:
    - `plainTextMono` defaults to on (the plan listed the interface font for plain-text mail). On, because plain-text mail is where keys and logs arrive and masking only works in the code font. Flip the default if plain-text letters read worse in mono.
    - Raw headers (the plan's other code-font use) do not exist yet; use the code font when they do.

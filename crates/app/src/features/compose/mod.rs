@@ -24,6 +24,10 @@
 //! Attachments (slice 7): the "Attach" button / Ctrl+Shift+A (file picker)
 //! and files dropped on the form are copied into the draft's outbox folder
 //! by the engine; 25 MB in total. A new forward copies the original's files.
+//!
+//! Autocomplete (slice 8): typing in To / Cc / Bcc lists matching people
+//! from local mail (`crate::contacts`) under the field. Up / Down move,
+//! Enter or Tab picks, Esc closes the list.
 
 mod format;
 mod markdown;
@@ -48,14 +52,16 @@ use gpui_kit::component::{
 };
 use gpui_kit::{prelude::FluentBuilder, *};
 use tidemail_db::types::{OutgoingAttachment, OutgoingMail, ReplyKind, ReplyRef};
-use tidemail_gmail::compose::parse_addresses;
+use tidemail_gmail::compose::{parse_addresses, parse_header_addresses};
 use tidemail_render::outgoing;
 
 use crate::{
     actions::{
         AttachFile, FocusNextField, FocusPrevField, FormatBold, FormatItalic, NextMisspelling,
-        SendMail, SpellAdd, SpellIgnore, SpellMenu, SpellReplace,
+        SendMail, SpellAdd, SpellIgnore, SpellMenu, SpellReplace, SuggestAccept, SuggestClose,
+        SuggestNext, SuggestPrev,
     },
+    contacts::{self, Contact},
     spell,
     state::{AppState, StateEvent},
     theme::colors,
@@ -65,6 +71,8 @@ use crate::{
 /// Key context of the compose root. Bindings for `Input`s inside it
 /// (`COMPOSE_CONTEXT > Input`) override the input's own Ctrl+Enter and Tab.
 pub const CONTEXT: &str = "TidemailCompose";
+/// Key context around an address field while its suggestions show.
+pub const SUGGEST_CONTEXT: &str = "TidemailSuggest";
 /// Save the draft this long after the last change.
 const AUTOSAVE: Duration = Duration::from_millis(500);
 /// Spell check this long after the last change.
@@ -103,6 +111,15 @@ fn blank(m: &OutgoingMail, signature: &str) -> bool {
 
 impl EventEmitter<ComposeEvent> for Compose {}
 
+/// Suggestions open under one address field.
+struct Suggest {
+    field: Entity<InputState>,
+    /// The typed part the pick replaces.
+    range: Range<usize>,
+    items: Vec<Contact>,
+    at: usize,
+}
+
 pub struct Compose {
     state: Entity<AppState>,
     focus: FocusHandle,
@@ -139,6 +156,10 @@ pub struct Compose {
     /// Copies (or a forward's downloads) still running.
     copying: usize,
     copy_tasks: Vec<Task<()>>,
+    /// Autocomplete candidates, best first (loaded when the form opens).
+    contacts: Rc<Vec<Contact>>,
+    suggest: Option<Suggest>,
+    _contacts_task: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -199,10 +220,20 @@ impl Compose {
         } else {
             body.update(cx, |b, cx| b.focus(window, cx));
         }
-        let mut subs: Vec<Subscription> = [&to, &cc, &bcc, &subject]
+        let mut subs: Vec<Subscription> = [&to, &cc, &bcc]
             .into_iter()
-            .map(|i| cx.subscribe(i, |this, _, e: &InputEvent, cx| this.changed(e, cx)))
+            .map(|i| {
+                cx.subscribe(i, |this, field, e: &InputEvent, cx| {
+                    match e {
+                        InputEvent::Change => this.update_suggest(&field, cx),
+                        InputEvent::Blur => this.close_suggest(cx),
+                        _ => {}
+                    }
+                    this.changed(e, cx)
+                })
+            })
             .collect();
+        subs.push(cx.subscribe(&subject, |this, _, e: &InputEvent, cx| this.changed(e, cx)));
         subs.push(cx.subscribe(&body, |this, _, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
                 this.schedule_spell(SPELL_DELAY, cx);
@@ -251,6 +282,25 @@ impl Compose {
                 });
             }));
         }
+        // Autocomplete candidates: a scan of local mail, off the UI thread.
+        let s = state.read(cx);
+        let own: Vec<String> = s.accounts.iter().map(|a| a.email.clone()).collect();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        let load = s.db.read(cx, move |conn| {
+            let mut b = contacts::Builder::new(own, now);
+            tidemail_db::read::for_each_address_row(conn, |n, e, to, d| b.add(n, e, to, d))?;
+            Ok(b.finish())
+        });
+        let contacts_task = cx.spawn(async move |this, cx| {
+            match load.await {
+                Ok(v) => {
+                    let _ = this.update(cx, |this, _| this.contacts = Rc::new(v));
+                }
+                Err(e) => eprintln!("tidemail: no autocomplete: {e}"),
+            }
+        });
         Self {
             state,
             focus: cx.focus_handle(),
@@ -276,6 +326,9 @@ impl Compose {
             attachments: mail.attachments,
             copying: copy_tasks.len(),
             copy_tasks,
+            contacts: Rc::default(),
+            suggest: None,
+            _contacts_task: contacts_task,
             _subscriptions: subs,
         }
     }
@@ -403,6 +456,133 @@ impl Compose {
         if matches!(event, InputEvent::Change) {
             self.schedule_save(cx);
         }
+    }
+
+    /// Suggestions for the address being typed in `field`, if any match.
+    fn update_suggest(&mut self, field: &Entity<InputState>, cx: &mut Context<Self>) {
+        let (value, cursor) = {
+            let i = field.read(cx);
+            (i.value().to_string(), i.cursor())
+        };
+        let open = self.suggest.is_some();
+        self.suggest = contacts::token(&value, cursor).and_then(|(range, typed)| {
+            let skip: Vec<String> = parse_header_addresses(&value)
+                .into_iter()
+                .map(|m| m.email.to_lowercase())
+                .collect();
+            let items: Vec<Contact> = contacts::suggest(&self.contacts, typed, &skip)
+                .into_iter()
+                .cloned()
+                .collect();
+            (!items.is_empty()).then(|| Suggest {
+                field: field.clone(),
+                range,
+                items,
+                at: 0,
+            })
+        });
+        if open || self.suggest.is_some() {
+            cx.notify();
+        }
+    }
+
+    fn close_suggest(&mut self, cx: &mut Context<Self>) {
+        if self.suggest.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn move_suggest(&mut self, down: bool, cx: &mut Context<Self>) {
+        if let Some(s) = self.suggest.as_mut() {
+            let n = s.items.len();
+            s.at = if down { (s.at + 1) % n } else { (s.at + n - 1) % n };
+            cx.notify();
+        }
+    }
+
+    /// Put suggestion `at` into its field, with ", " for the next address.
+    fn accept_suggest(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = self.suggest.take() else {
+            return;
+        };
+        let Some(c) = s.items.get(at) else {
+            return;
+        };
+        s.field.update(cx, |i, cx| {
+            let (range, text) = contacts::accept(i.value().as_ref(), s.range.clone(), c);
+            // Only the typed part: the field keeps its scroll and undo.
+            i.set_selected_range(range, cx);
+            i.replace(text, window, cx);
+            i.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// An address field, with its suggestion list when it has one.
+    fn address(&self, field: &Entity<InputState>, cx: &mut Context<Self>) -> AnyElement {
+        let input = Input::new(field).appearance(false);
+        let Some(s) = self.suggest.as_ref().filter(|s| &s.field == field) else {
+            return input.into_any_element();
+        };
+        let c = colors(cx);
+        let list = div()
+            .id("compose-suggest")
+            .absolute()
+            .top(px(30.))
+            .left_0()
+            .w(px(380.))
+            .py_1()
+            .flex()
+            .flex_col()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(c.border)
+            .bg(c.bg)
+            .shadow_md()
+            .occlude()
+            .children(s.items.iter().enumerate().map(|(i, item)| {
+                div()
+                    .id(("compose-suggest-item", i))
+                    .px_2()
+                    .h(px(28.))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .cursor_pointer()
+                    .when(i == s.at, |d| d.bg(c.hover))
+                    .hover(|d| d.bg(c.hover))
+                    // Mouse down, before the click moves focus off the field.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            window.prevent_default();
+                            this.accept_suggest(i, window, cx);
+                        }),
+                    )
+                    .when(!item.name.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(ui::TEXT_SM + 1.))
+                                .child(item.name.clone()),
+                        )
+                    })
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(ui::TEXT_SM))
+                            .text_color(c.muted_fg)
+                            .child(item.email.clone()),
+                    )
+            }));
+        div()
+            .relative()
+            .key_context(SUGGEST_CONTEXT)
+            .child(input)
+            .child(deferred(list).with_priority(1))
+            .into_any_element()
     }
 
     fn schedule_save(&mut self, cx: &mut Context<Self>) {
@@ -822,6 +1002,11 @@ impl Render for Compose {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let attachments = self.attachment_row(cx);
         let format_bar = self.format_bar(cx);
+        let (to, cc, bcc) = (
+            self.address(&self.to.clone(), cx),
+            self.address(&self.cc.clone(), cx),
+            self.address(&self.bcc.clone(), cx),
+        );
         let c = colors(cx);
         let drop_bg = c.hover;
         let font = cx.theme().font_family.clone();
@@ -870,6 +1055,13 @@ impl Render for Compose {
             .on_action(cx.listener(|this, _: &SpellAdd, _, cx| this.spell_add(cx)))
             .on_action(cx.listener(|this, _: &SpellIgnore, _, cx| this.spell_ignore(cx)))
             .on_action(cx.listener(|this, _: &AttachFile, _, cx| this.pick_files(cx)))
+            .on_action(cx.listener(|this, _: &SuggestNext, _, cx| this.move_suggest(true, cx)))
+            .on_action(cx.listener(|this, _: &SuggestPrev, _, cx| this.move_suggest(false, cx)))
+            .on_action(cx.listener(|this, _: &SuggestClose, _, cx| this.close_suggest(cx)))
+            .on_action(cx.listener(|this, _: &SuggestAccept, window, cx| {
+                let at = this.suggest.as_ref().map_or(0, |s| s.at);
+                this.accept_suggest(at, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &FormatBold, window, cx| {
                 this.format_key(format::Style::Bold, window, cx)
             }))
@@ -924,7 +1116,7 @@ impl Render for Compose {
                             div()
                                 .flex()
                                 .items_center()
-                                .child(div().flex_1().min_w_0().child(input(&self.to)))
+                                .child(div().flex_1().min_w_0().child(to))
                                 .when(!self.show_cc, |d| {
                                     d.child(
                                         div()
@@ -949,8 +1141,8 @@ impl Render for Compose {
                         ),
                     )
                     .when(self.show_cc, |d| {
-                        d.child(self.row("Cc", input(&self.cc), cx))
-                            .child(self.row("Bcc", input(&self.bcc), cx))
+                        d.child(self.row("Cc", cc, cx))
+                            .child(self.row("Bcc", bcc, cx))
                     })
                     .child(self.row("Subject", input(&self.subject), cx))
                     .when(self.simplified, |d| {
@@ -1114,5 +1306,63 @@ mod tests {
             c.subject.focus_handle(cx).is_focused(window)
         });
         assert!(subject_focused);
+    }
+
+    /// To holds "ann@example.test, " with the caret at the end, and two
+    /// people match "bo".
+    fn with_contacts(view: &Entity<Compose>, cx: &mut VisualTestContext) {
+        view.update_in(cx, |c, window, cx| {
+            let mut b = crate::contacts::Builder::new(["me@x.test".to_string()], 0);
+            b.add("Me", "me@x.test", "Bob Ray <bob@y.io>, Bobby <bobby@z.io>", 0);
+            c.contacts = std::rc::Rc::new(b.finish());
+            c.to.update(cx, |i, cx| {
+                i.replace_all("ann@example.test, ", window, cx);
+                i.focus(window, cx);
+            });
+        });
+    }
+
+    fn to(view: &Entity<Compose>, cx: &mut VisualTestContext) -> String {
+        view.read_with(cx, |c, cx| c.to.read(cx).value().to_string())
+    }
+
+    #[gpui_kit::test]
+    fn typing_an_address_lists_people_and_enter_picks_one(cx: &mut TestAppContext) {
+        let (view, cx) = compose(cx);
+        with_contacts(&view, cx);
+        cx.simulate_keystrokes("b o");
+        let shown = view.read_with(cx, |c, _| c.suggest.as_ref().map(|s| s.items.len()));
+        assert_eq!(shown, Some(2));
+        cx.simulate_keystrokes("down enter");
+        assert_eq!(to(&view, cx), "ann@example.test, Bobby <bobby@z.io>, ");
+        assert!(view.read_with(cx, |c, _| c.suggest.is_none()));
+        // Tab picks too, and focus stays in To.
+        cx.simulate_keystrokes("b o tab");
+        assert_eq!(to(&view, cx), "ann@example.test, Bobby <bobby@z.io>, Bob Ray <bob@y.io>, ");
+        let to_focused =
+            view.update_in(cx, |c, window, cx| c.to.focus_handle(cx).is_focused(window));
+        assert!(to_focused);
+    }
+
+    #[gpui_kit::test]
+    fn esc_closes_the_list_and_keeps_the_form(cx: &mut TestAppContext) {
+        let (view, cx) = compose(cx);
+        with_contacts(&view, cx);
+        let closed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = closed.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, e: &super::ComposeEvent, _| {
+                if matches!(e, super::ComposeEvent::Close) {
+                    flag.set(true);
+                }
+            })
+        });
+        cx.simulate_keystrokes("b o escape");
+        assert!(view.read_with(cx, |c, _| c.suggest.is_none()));
+        assert!(!closed.get());
+        assert_eq!(to(&view, cx), "ann@example.test, bo");
+        // A second Esc closes the form as before.
+        cx.simulate_keystrokes("escape");
+        assert!(closed.get());
     }
 }

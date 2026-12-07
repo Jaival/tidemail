@@ -39,6 +39,10 @@ actions!(
         FormatItalic,
         ReaderCopy,
         ReaderSelectAll,
+        SuggestNext,
+        SuggestPrev,
+        SuggestAccept,
+        SuggestClose,
     ]
 );
 
@@ -66,6 +70,8 @@ const READER_TEXT_INPUT: &str = "TidemailReaderText > Input";
 
 /// An input inside the compose form.
 const COMPOSE_INPUT: &str = "TidemailCompose > Input";
+/// An address field while its suggestions show.
+const SUGGEST_INPUT: &str = "TidemailSuggest > Input";
 
 /// (keys as shown to the user, description) for the palette.
 pub const SHORTCUTS: &[(&str, &str)] = &[
@@ -153,5 +159,12 @@ pub fn bind_keys(cx: &mut App) {
         // Compose handles them in the body only (Markdown, ADR 0004).
         KeyBinding::new("ctrl-b", FormatBold, Some(COMPOSE_INPUT)),
         KeyBinding::new("ctrl-i", FormatItalic, Some(COMPOSE_INPUT)),
+        // Autocomplete list open: these replace the field's keys and the
+        // compose Tab (same depth, registered later).
+        KeyBinding::new("down", SuggestNext, Some(SUGGEST_INPUT)),
+        KeyBinding::new("up", SuggestPrev, Some(SUGGEST_INPUT)),
+        KeyBinding::new("enter", SuggestAccept, Some(SUGGEST_INPUT)),
+        KeyBinding::new("tab", SuggestAccept, Some(SUGGEST_INPUT)),
+        KeyBinding::new("escape", SuggestClose, Some(SUGGEST_INPUT)),
     ]);
 }

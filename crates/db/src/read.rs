@@ -306,7 +306,8 @@ pub fn get_body(conn: &Connection, message_id: i64) -> Result<Option<Body>> {
 /// what "Sign out and delete data" removes.
 pub fn sign_out_losses(conn: &Connection, account_id: i64) -> Result<(i64, i64, i64)> {
     let drafts = conn.query_row(
-        "SELECT count(*) FROM drafts WHERE account_id = ?1 AND outbox_id IS NULL          AND discarded_at IS NULL",
+        "SELECT count(*) FROM drafts WHERE account_id = ?1 AND outbox_id IS NULL \
+         AND discarded_at IS NULL",
         [account_id],
         |r| r.get(0),
     )?;
@@ -324,6 +325,28 @@ pub fn sign_out_losses(conn: &Connection, account_id: i64) -> Result<(i64, i64, 
     Ok((drafts, unsent, files))
 }
 
+/// Every stored message's sender, recipients (`to_text`: To and Cc) and
+/// date, for recipient autocomplete (ADR 0004). A full scan: run it off the
+/// UI thread.
+pub fn for_each_address_row(
+    conn: &Connection,
+    mut f: impl FnMut(&str, &str, &str, i64),
+) -> Result<()> {
+    let mut st = conn.prepare_cached(
+        "SELECT from_name, from_email, to_text, internal_date FROM messages",
+    )?;
+    let mut rows = st.query([])?;
+    while let Some(r) = rows.next()? {
+        f(
+            r.get_ref(0)?.as_str().unwrap_or_default(),
+            r.get_ref(1)?.as_str().unwrap_or_default(),
+            r.get_ref(2)?.as_str().unwrap_or_default(),
+            r.get(3)?,
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,6 +355,29 @@ mod tests {
     fn sign_out_losses_counts_nothing_for_empty_account() {
         let conn = crate::open_in_memory().unwrap();
         assert_eq!(sign_out_losses(&conn, 1).unwrap(), (0, 0, 0));
+    }
+
+    #[test]
+    fn address_rows_give_sender_recipients_and_date() {
+        let conn = crate::open_in_memory().unwrap();
+        conn.execute_batch(
+            "INSERT INTO accounts (id, email, color, sort_order) VALUES (1, 'me@x.io', '#123456', 0);
+             INSERT INTO threads (id, account_id, gmail_id, last_date, subject, snippet, participants,
+                                  message_count, unread_count, has_attachment, is_starred)
+               VALUES (1, 1, 't1', 0, 's', '', '', 1, 0, 0, 0);
+             INSERT INTO messages (id, account_id, gmail_id, thread_id, from_name, from_email, to_text,
+                                   subject, snippet, internal_date, is_unread, is_starred,
+                                   has_attachment, body_state)
+               VALUES (1, 1, 'm1', 1, 'Ann', 'ann@y.io', 'me@x.io, Bo <bo@z.io>', 's', '', 42, 0, 0, 0, 0);",
+        )
+        .unwrap();
+        let mut seen = Vec::new();
+        for_each_address_row(&conn, |n, e, to, d| seen.push((n.to_owned(), e.to_owned(), to.to_owned(), d)))
+            .unwrap();
+        assert_eq!(
+            seen,
+            [("Ann".into(), "ann@y.io".into(), "me@x.io, Bo <bo@z.io>".into(), 42)]
+        );
     }
 
     fn plan(conn: &Connection, sql: &str) -> String {

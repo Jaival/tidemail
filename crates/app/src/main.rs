@@ -9,6 +9,7 @@
 mod actions;
 mod assets;
 mod bench;
+mod contacts;
 mod data;
 mod events;
 mod features;
