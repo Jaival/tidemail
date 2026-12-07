@@ -602,9 +602,16 @@ Autocomplete.
 - Checked by screenshot (debug, bench.db copy, Tide light): "fr" lists six Freyas; Down + Enter, then "br" + Tab, then "qu"; the long To field keeps the caret in view; Esc closes only the list.
 - Not measured: the scan time on a large real mailbox (bench.db, 50k messages: the list was ready within 1.5 s of opening the form).
 
+## Plan 012 Phase B: a retried send is not delivered twice (2026-12-07, branch `phase3`)
+
+- Every queued message gets its own `Message-ID: <{draft-key-style id}@tidemail.invalid>` (`outbox::new_message_id`, written by `PlainMessage::to_rfc822` after Date). Drafts saved to Gmail get none (Gmail adds one).
+- `send_queued`: when the row had an attempt before (`attempts > 0`, e.g. after `MaybeSent`), it first runs `list_message_ids(query = "rfc822msgid:<id> -in:drafts")`. A hit is confirmed like a send; a miss or a failed search sends as before. No new `GmailApi` method: the existing `messages.list` query does it.
+- Fake: `send_then_fail` (Gmail stores the message, the answer is lost), `id_searches`. Tests: retry finds the message and sends once; a first attempt does not search.
+- **Built before Phase A** (the plan put A2 first). Safe either way: if Gmail replaces our Message-ID, the search misses and the retry sends, as before. Phase A step A2 tells whether it works: send one message, then "Show original" in Gmail web must show `@tidemail.invalid>`. Also check that `rfc822msgid:` finds a message seconds after the send (search lag).
+
 ## Next
 
-1. Phase 3 is built (slices 0-8). Left: plan 012 (Phase A needs the operator with a real account), plan 014 (operator console steps), the end-of-phase gate (release build, bench). Phase 2 leftovers ("Not done yet") stay open.
+1. Phase 3 is built (slices 0-8). Left: plan 012 Phase A (the operator with a real account: the checks under "Not checked against real Gmail", and A2 above), plan 014 (operator console steps), the end-of-phase gate (release build, bench). Phase 2 leftovers ("Not done yet") stay open.
 2. Open from 1G-U3b:
    - `plainTextMono` defaults to on (the plan listed the interface font for plain-text mail). On, because plain-text mail is where keys and logs arrive and masking only works in the code font. Flip the default if plain-text letters read worse in mono.
    - Raw headers (the plan's other code-font use) do not exist yet; use the code font when they do.

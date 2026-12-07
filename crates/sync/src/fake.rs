@@ -51,6 +51,11 @@ pub struct FakeState {
     /// Gmail starts a new thread for the next send (e.g. changed subject).
     pub send_new_thread: bool,
     pub fail_send: Option<ApiError>,
+    /// The next `messages_send` reaches Gmail but answers with this error
+    /// (e.g. a timeout after Gmail stored the message).
+    pub send_then_fail: Option<ApiError>,
+    /// `list_message_ids` calls with an `rfc822msgid:` query.
+    pub id_searches: usize,
     /// Gmail drafts: `(draft id, message id)`; the message is in `msgs`
     /// with `DRAFT`.
     pub drafts: Vec<(String, String)>,
@@ -89,6 +94,8 @@ impl FakeGmail {
             sent_threads: vec![],
             send_new_thread: false,
             fail_send: None,
+            send_then_fail: None,
+            id_searches: 0,
             drafts: vec![],
             draft_raws: Default::default(),
             draft_calls: vec![],
@@ -257,9 +264,23 @@ impl GmailApi for FakeGmail {
         query: Option<&str>,
         page_token: Option<&str>,
     ) -> ApiResult<IdPage> {
-        let s = self.st();
+        let mut s = self.st();
         Self::check_online(&s)?;
-        // Only the query the sync sends: `after:<epoch seconds>`.
+        // A retried send looks for its Message-ID (`messages_send` only).
+        if let Some(id) = query.and_then(|q| q.strip_prefix("rfc822msgid:")) {
+            s.id_searches += 1;
+            let id = id.split_whitespace().next().unwrap_or_default();
+            let ids = s
+                .sent
+                .iter()
+                .position(|raw| String::from_utf8_lossy(raw).contains(&format!("<{id}>")))
+                .and_then(|i| s.msgs.iter().find(|m| m.id == format!("sent{}", i + 1)))
+                .map(|m| MessageRef { id: m.id.clone(), thread_id: m.thread_id.clone() })
+                .into_iter()
+                .collect();
+            return Ok(IdPage { ids, ..IdPage::default() });
+        }
+        // Otherwise only the query the sync sends: `after:<epoch seconds>`.
         let after_ms = query.map(|q| {
             let secs: i64 = q.strip_prefix("after:").and_then(|n| n.parse().ok()).expect("after:<secs>");
             secs * 1000
@@ -431,7 +452,10 @@ impl GmailApi for FakeGmail {
             text: Some("sent".into()),
             attachments: vec![],
         });
-        Ok(r)
+        match self.st().send_then_fail.take() {
+            Some(e) => Err(e),
+            None => Ok(r),
+        }
     }
 
     async fn drafts_list(&self) -> ApiResult<Vec<RemoteDraft>> {

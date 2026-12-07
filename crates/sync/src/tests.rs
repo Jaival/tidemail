@@ -1150,6 +1150,30 @@ async fn send_that_may_have_reached_gmail_cannot_be_taken_back() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn retry_finds_the_message_in_gmail_and_does_not_send_it_again() {
+    let h = backfilled().await;
+    // Gmail stores the message, but the answer is lost.
+    h.gmail.st().send_then_fail = Some(ApiError::MaybeSent("timed out".into()));
+    h.engine.queue_send(mail("ann@example.com")).unwrap();
+    until(|| count(&h.ro, "SELECT attempts FROM outbox") == 1).await;
+    until_long(|| count(&h.ro, "SELECT count(*) FROM outbox") == 0).await;
+    assert_eq!(h.gmail.st().sent.len(), 1);
+    assert_eq!(h.gmail.st().id_searches, 1);
+    let raw = String::from_utf8(h.gmail.st().sent[0].clone()).unwrap();
+    assert!(raw.contains("\r\nMessage-ID: <"), "{raw}");
+    assert!(raw.contains("@tidemail.invalid>\r\n"), "{raw}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_first_attempt_does_not_search_gmail() {
+    let h = backfilled().await;
+    h.engine.queue_send(mail("ann@example.com")).unwrap();
+    until(|| count(&h.ro, "SELECT count(*) FROM outbox") == 0).await;
+    assert_eq!(h.gmail.st().sent.len(), 1);
+    assert_eq!(h.gmail.st().id_searches, 0);
+}
+
+#[tokio::test(start_paused = true)]
 async fn failed_send_shows_and_retries() {
     use tidemail_db::types::SendState;
     let h = backfilled().await;

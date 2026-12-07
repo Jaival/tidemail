@@ -381,7 +381,7 @@ pub(crate) async fn push_due(
             let (Some(mail), Some((draft, thread))) = (load(&conn, id)?, row) else {
                 continue;
             };
-            let built = outbox::build(&conn, &mail, now);
+            let built = outbox::build(&conn, &mail, now, "");
             (mail, draft, gmail_thread(&conn, thread)?, built)
         };
         let (mail, draft, thread, built) = job;

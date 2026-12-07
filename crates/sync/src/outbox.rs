@@ -123,8 +123,13 @@ pub(crate) struct Built {
 }
 
 /// The RFC 822 message for `mail` (send, and drafts saved to Gmail).
-/// Address errors are `Error::Invalid`.
-pub(crate) fn build(conn: &Connection, mail: &OutgoingMail, now: i64) -> Result<Built> {
+/// `message_id` empty: Gmail adds one. Address errors are `Error::Invalid`.
+pub(crate) fn build(
+    conn: &Connection,
+    mail: &OutgoingMail,
+    now: i64,
+    message_id: &str,
+) -> Result<Built> {
     let list = |s: &str| parse_addresses(s).map_err(Error::Invalid);
     let (to, cc, bcc) = (list(&mail.to)?, list(&mail.cc)?, list(&mail.bcc)?);
     let (email, name): (String, Option<String>) = conn
@@ -152,6 +157,7 @@ pub(crate) fn build(conn: &Connection, mail: &OutgoingMail, now: i64) -> Result<
         body: &body,
         html: &html,
         date_ms: now,
+        message_id,
         in_reply_to: &reply.in_reply_to,
         references: &reply.references,
         attachments: &files::parts(&mail.attachments, &data),
@@ -165,6 +171,24 @@ pub(crate) fn build(conn: &Connection, mail: &OutgoingMail, now: i64) -> Result<
         body,
         html,
     })
+}
+
+/// A Message-ID for one outgoing message; a retry searches Gmail for it.
+/// `.invalid` is a reserved domain, so the id never clashes with a real one.
+fn new_message_id() -> String {
+    format!("<{}@tidemail.invalid>", tidemail_db::new_draft_key())
+}
+
+/// The `Message-ID` header of a raw message, without the angle brackets.
+fn raw_message_id(raw: &[u8]) -> Option<&str> {
+    let head = raw.split(|&b| b == b'\n').take_while(|l| *l != b"\r" && !l.is_empty());
+    head.filter_map(|l| std::str::from_utf8(l).ok())
+        .find_map(|l| {
+            let (name, value) = l.split_once(':')?;
+            name.eq_ignore_ascii_case("Message-ID").then(|| value.trim())
+        })
+        .map(|v| v.trim_start_matches('<').trim_end_matches('>'))
+        .filter(|v| !v.is_empty())
 }
 
 /// `pending, queued_offline, failed` for `SyncStatus`.
@@ -224,7 +248,7 @@ impl Inner {
             cc,
             body,
             html,
-        } = build(&tx, &mail, now)?;
+        } = build(&tx, &mail, now, &new_message_id())?;
         let reply = mail.reply.clone().unwrap_or_default();
         tx.prepare_cached(
             "INSERT INTO outbox (account_id, mail_json, raw, next_attempt_at, created_at) \
@@ -415,14 +439,26 @@ impl Inner {
             (account_id, raw, attempts, gmail_thread, gmail_draft, api)
         };
         let thread = gmail_thread.as_deref();
-        let result = match (api, gmail_draft) {
-            (Ok(api), Some(draft)) => match api.drafts_send(&draft, &raw, thread).await {
+        // An earlier attempt may have reached Gmail: look for the message
+        // first, so a retry never delivers it twice. A failed search sends.
+        // Drafts are left out: a draft can carry the id without being sent.
+        let already_sent = match (&api, raw_message_id(&raw)) {
+            (Ok(api), Some(mid)) if attempts > 0 => api
+                .list_message_ids(None, Some(&format!("rfc822msgid:{mid} -in:drafts")), None)
+                .await
+                .ok()
+                .and_then(|page| page.ids.into_iter().next()),
+            _ => None,
+        };
+        let result = match (api, gmail_draft, already_sent) {
+            (_, _, Some(sent)) => Ok(sent),
+            (Ok(api), Some(draft), None) => match api.drafts_send(&draft, &raw, thread).await {
                 // Deleted or sent elsewhere: send it as a new message.
                 Err(ApiError::NotFound) => api.messages_send(&raw, thread).await,
                 r => r,
             },
-            (Ok(api), None) => api.messages_send(&raw, thread).await,
-            (Err(e), _) => Err(e),
+            (Ok(api), None, None) => api.messages_send(&raw, thread).await,
+            (Err(e), _, _) => Err(e),
         };
         let now = self.clock.now_ms();
         let mut outcome = None;
