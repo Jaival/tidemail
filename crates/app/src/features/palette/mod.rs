@@ -380,6 +380,15 @@ fn palette_items(state: &Entity<AppState>, cx: &App) -> Vec<Item> {
         };
         items.push(item.dot(Some(format::parse_color(&a.color))));
     }
+    {
+        let (state, on) = (state.clone(), settings.notifications);
+        items.push(
+            Item::new("New mail notifications", move |_, cx| {
+                state.update(cx, |s, cx| s.set_notifications(!on, cx))
+            })
+            .checked(on),
+        );
+    }
     for n in PREFETCH_CHOICES {
         let state = state.clone();
         items.push(

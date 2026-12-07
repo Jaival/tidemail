@@ -16,6 +16,7 @@ mod fonts;
 mod format;
 mod gmail_adapter;
 mod log_file;
+mod notify;
 mod preset;
 mod settings;
 mod single_instance;
@@ -188,6 +189,8 @@ fn main() {
             };
             let show_tx = tx.clone();
             single_instance::listen(pipe, move || show_tx.send(AppEvent::ShowWindow));
+            notify::install();
+            let notify_tx = tx.clone();
 
             cx.spawn(async move |cx| {
                 let tray = tray;
@@ -207,6 +210,19 @@ fn main() {
                         }
                         AppEvent::SendFinished(sent) => {
                             state.update(cx, |_, cx| cx.emit(StateEvent::SendFinished { sent }))
+                        }
+                        AppEvent::NewMail(mail) => {
+                            // Not while the user looks at the window.
+                            let active = window
+                                .update(cx, |_, window, _| window.is_window_active())
+                                .unwrap_or(false);
+                            if state.read(cx).settings.notifications && !active {
+                                notify::show(&mail, notify_tx.clone());
+                            }
+                        }
+                        AppEvent::OpenThread(thread_id) => {
+                            let _ = window.update(cx, |_, window, _| win::show(window));
+                            state.update(cx, |s, cx| s.show_thread(thread_id, cx));
                         }
                         AppEvent::ShowWindow => {
                             let _ = window.update(cx, |_, window, _| win::show(window));

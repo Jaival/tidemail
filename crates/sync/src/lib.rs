@@ -71,6 +71,20 @@ pub trait Notifier: Send + Sync + 'static {
     /// A queued message was sent, or its last attempt failed. Retries
     /// (offline, sign-in, maybe sent) only change the status.
     fn send_finished(&self, _outcome: SendOutcome) {}
+    /// Unread mail that just arrived in an inbox, found by a regular poll
+    /// (not backfill, not a full id diff, not the first poll after start or
+    /// sign-in).
+    fn new_mail(&self, _mail: Vec<NewMail>) {}
+}
+
+/// A message for a "new mail" notification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewMail {
+    pub account_id: i64,
+    pub thread_id: i64,
+    /// Sender name, else address.
+    pub from: String,
+    pub subject: String,
 }
 
 /// How a send ended, for the UI.

@@ -65,6 +65,9 @@ pub struct Settings {
     pub accounts_collapsed: bool,
     /// Tide sidebar: the LABELS section shows only its active row.
     pub labels_collapsed: bool,
+    /// A Windows notification for new unread inbox mail while the window
+    /// is not in front.
+    pub notifications: bool,
 }
 
 impl Default for Settings {
@@ -84,6 +87,7 @@ impl Default for Settings {
             spell_language: None,
             accounts_collapsed: false,
             labels_collapsed: false,
+            notifications: true,
         }
     }
 }
@@ -133,6 +137,7 @@ impl Settings {
             spell_language: field::<String>(v, "spellLanguage").filter(|s| !s.is_empty()),
             accounts_collapsed: field(v, "accountsCollapsed").unwrap_or(d.accounts_collapsed),
             labels_collapsed: field(v, "labelsCollapsed").unwrap_or(d.labels_collapsed),
+            notifications: field(v, "notifications").unwrap_or(d.notifications),
         }
     }
 

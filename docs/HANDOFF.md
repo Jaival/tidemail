@@ -573,6 +573,25 @@ Plans in `plans/` (untracked; status in `plans/README.md`). 184 tests, clippy `-
 - HTML mail in the webview probably cannot be copied (browser keys and menus are off). Not checked.
 - Plan 014: `docs/privacy.md` is a draft, not committed or published. Found while writing it: sign-out leaves downloaded attachments on disk and does not revoke the Google grant.
 
+## UX fixes 1-6 (2026-12-06, branch `phase3`, one commit per item, not pushed)
+
+Plan: `C:\Users\saija\.claude\plans\t3-code-the-agent-majestic-thompson-of-6109eb53-9ac4-405f-89f3-f7b296e71886.md`. Issues: `docs/ux-fixes-handoff.md`. 225 tests, clippy `-D warnings`, build pass. Checked by screenshot in a debug build on a copy of `bench.db` (scripts in `%TEMP%\reader-shot`: `shot.ps1`; the spike as `spike-6a.patch`).
+
+- **6A spike (not kept):** `ContextMenuRequested` (`ICoreWebView2_11`) fires only with default menus on and **only when the right-click is on selected text**. Host scripts read and select text with page scripts off.
+- **1 No accounts** (08c8118): `ui::no_accounts` with "Add account" in the list and Drafts.
+- **4 Collapse** (7b1ba62): ACCOUNTS / LABELS headings collapse; `accountsCollapsed`, `labelsCollapsed` in `settings.json`.
+- **3a Toasts** (1efa897): icon, coloured edge, close button; notices count down only while the window is active; "Message sent" / "Message not sent" from `Notifier::send_finished`.
+- **5 Formatting** (5885b4b): button row and Ctrl+B / Ctrl+I in compose (`compose/format.rs`).
+- **6B Copy in HTML mail** (650e79e): Ctrl+C / Ctrl+A in the reader, native Copy / Select all menu on selected text. Checked with the real clipboard (saved and restored).
+- **2 Sign-out** (0f29593): migration 0015 `accounts.signed_out`. "Keep the mail on this PC": token deleted, no sync, account muted and read-only with "Sign in" (sidebar, accounts panel, Ctrl+K). Untried unsent mail goes to Drafts; mail that may have reached Gmail is held until sign-in. "Delete" also deletes downloaded attachments and names what goes. Checked by setting the flag in a db copy (no real sign-out).
+- **3b Notifications** (staged, NOT committed: GPG signing timed out): `Notifier::new_mail` from a regular poll only; `notify.rs` shows one toast per poll and account, not while the window is active; click opens the thread. Setting `notifications` (on by default), Ctrl+K "New mail notifications". Start menu shortcut with AUMID, created once (debug: `Tidemail (dev).lnk`, now on this PC). One test toast seen; the click on it was not tested.
+
+### Open (UX fixes)
+
+- Commit 3b (`git commit` needs the GPG passphrase), then push `phase3`.
+- `docs/privacy.md` (untracked draft) is updated for the new sign-out; it is not committed.
+- A toast click works only while Tidemail runs (no COM activator).
+
 ## Next
 
 1. Phase 3 slice 8: autocomplete (To / Cc / Bcc from local mail, ADR 0004). Phase 2 leftovers ("Not done yet") stay open.

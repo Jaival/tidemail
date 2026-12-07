@@ -21,6 +21,7 @@ struct Rec {
     data: Mutex<Vec<(Vec<i64>, Vec<String>)>>,
     status: Mutex<Vec<SyncStatus>>,
     sends: Mutex<Vec<crate::SendOutcome>>,
+    new_mail: Mutex<Vec<crate::NewMail>>,
 }
 
 impl Notifier for Rec {
@@ -32,6 +33,9 @@ impl Notifier for Rec {
     }
     fn send_finished(&self, o: crate::SendOutcome) {
         self.sends.lock().unwrap().push(o);
+    }
+    fn new_mail(&self, mail: Vec<crate::NewMail>) {
+        self.new_mail.lock().unwrap().extend(mail);
     }
 }
 
@@ -483,6 +487,38 @@ async fn history_applies_add_label_change_and_delete() {
         [],
     )
     .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_new_unread_inbox_mail_from_a_poll_is_announced() {
+    let h = backfilled().await;
+    // Backfill and the first poll announce nothing.
+    assert!(h.rec.new_mail.lock().unwrap().is_empty());
+    let base = tidemail_db::now_ms();
+    h.gmail.add(msg(700, 910, &["INBOX", "UNREAD"], 0, base));
+    h.gmail.add(msg(701, 911, &["INBOX"], 0, base));
+    h.gmail.add(msg(702, 912, &["UNREAD"], 0, base));
+    // An old thread coming back to the inbox is not new mail.
+    h.gmail.modify_thread("t1", &["INBOX", "UNREAD"], &[]);
+    until(|| count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id = 'm702'") == 1).await;
+    secs(1).await;
+    let got = h.rec.new_mail.lock().unwrap().clone();
+    assert_eq!(
+        got,
+        vec![crate::NewMail {
+            account_id: 1,
+            thread_id: thread_id(&h.ro, "t910"),
+            from: "Sender 700".into(),
+            subject: "Subject 700".into(),
+        }]
+    );
+
+    // Mail found by a full id diff is not announced.
+    h.gmail.add(msg(703, 913, &["INBOX", "UNREAD"], 0, base));
+    h.gmail.expire_history();
+    until(|| count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id = 'm703'") == 1).await;
+    secs(1).await;
+    assert_eq!(h.rec.new_mail.lock().unwrap().len(), 1);
 }
 
 #[tokio::test(start_paused = true)]

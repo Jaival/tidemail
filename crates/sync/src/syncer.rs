@@ -501,6 +501,7 @@ impl AccountLoop {
         )?;
         let Some(start) = start else { return Ok(()) };
         let mut changed = BTreeSet::new();
+        let mut added = BTreeSet::new();
         let mut deleted = BTreeSet::new();
         let newest;
         let mut token: Option<String> = None;
@@ -509,6 +510,7 @@ impl AccountLoop {
                 Err(ApiError::HistoryExpired) => return self.full_diff(api).await,
                 Err(e) => return Err(e.into()),
                 Ok(p) => {
+                    added.extend(p.added.iter().cloned());
                     changed.extend(p.added);
                     changed.extend(p.label_changed);
                     deleted.extend(p.deleted);
@@ -520,11 +522,69 @@ impl AccountLoop {
                 }
             }
         }
+        // Mail for a notification: added and not stored before. The first
+        // poll after start or sign-in only catches up.
+        let unseen = if self.last_poll.is_some() {
+            self.unknown(added.difference(&deleted))?
+        } else {
+            Vec::new()
+        };
         let fetch: Vec<String> = changed.difference(&deleted).cloned().collect();
         let deleted: Vec<String> = deleted.into_iter().collect();
         self.apply_remote(api, &fetch, &deleted).await?;
         self.set_history(&newest)?;
+        if !unseen.is_empty() {
+            let mail = self.new_inbox_mail(&unseen)?;
+            if !mail.is_empty() {
+                self.inner.notifier.new_mail(mail);
+            }
+        }
         self.mark_synced()
+    }
+
+    /// Gmail ids not in the local store.
+    fn unknown<'a>(&self, ids: impl Iterator<Item = &'a String>) -> Result<Vec<String>> {
+        let conn = lock(&self.db);
+        let mut st = conn
+            .prepare_cached("SELECT 1 FROM messages WHERE account_id = ?1 AND gmail_id = ?2")?;
+        let mut out = Vec::new();
+        for id in ids {
+            if !st.exists(params![self.id, id])? {
+                out.push(id.clone());
+            }
+        }
+        Ok(out)
+    }
+
+    /// Of these stored messages, the unread ones in the inbox, oldest first.
+    fn new_inbox_mail(&self, ids: &[String]) -> Result<Vec<crate::NewMail>> {
+        let conn = lock(&self.db);
+        let mut st = conn.prepare_cached(
+            "SELECT m.thread_id, m.from_name, m.from_email, m.subject, m.internal_date \
+             FROM messages m WHERE m.account_id = ?1 AND m.gmail_id = ?2 AND m.is_unread = 1 \
+             AND EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id \
+                         WHERE ml.message_id = m.id AND l.gmail_id = 'INBOX')",
+        )?;
+        let mut out = Vec::new();
+        for id in ids {
+            let row = st
+                .query_row(params![self.id, id], |r| {
+                    let (name, email): (String, String) = (r.get(1)?, r.get(2)?);
+                    Ok((
+                        r.get::<_, i64>(4)?,
+                        crate::NewMail {
+                            account_id: self.id,
+                            thread_id: r.get(0)?,
+                            from: if name.is_empty() { email } else { name },
+                            subject: r.get(3)?,
+                        },
+                    ))
+                })
+                .optional()?;
+            out.extend(row);
+        }
+        out.sort_by_key(|(date, _)| *date);
+        Ok(out.into_iter().map(|(_, m)| m).collect())
     }
 
     /// History expired: list all ids, fetch new, delete removed, refetch

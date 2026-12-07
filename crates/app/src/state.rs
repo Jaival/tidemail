@@ -614,6 +614,11 @@ impl AppState {
         cx.emit(StateEvent::SpellLanguage(tag));
     }
 
+    pub fn set_notifications(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings.notifications = on;
+        self.write_settings(cx);
+    }
+
     pub fn set_prefetch(&mut self, n: u32, cx: &mut Context<Self>) {
         self.settings.prefetch = n;
         self.save_settings(cx);

@@ -12,6 +12,10 @@ pub enum AppEvent {
     StatusChanged(SyncStatus),
     /// A queued message was sent (`true`) or failed for good.
     SendFinished(bool),
+    /// Unread mail just arrived in an inbox (one poll of one account).
+    NewMail(Vec<tidemail_sync::NewMail>),
+    /// A click on a new-mail notification: show the window and this thread.
+    OpenThread(i64),
     ShowWindow,
     Quit,
 }
@@ -45,5 +49,8 @@ impl tidemail_sync::Notifier for EventTx {
         self.send(AppEvent::SendFinished(
             outcome == tidemail_sync::SendOutcome::Sent,
         ));
+    }
+    fn new_mail(&self, mail: Vec<tidemail_sync::NewMail>) {
+        self.send(AppEvent::NewMail(mail));
     }
 }
