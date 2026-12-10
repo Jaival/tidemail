@@ -19,7 +19,7 @@ This repo uses a single-context layout:
 ├── CONTEXT.md
 ├── docs/
 │   └── adr/
-└── src/
+└── crates/
 ```
 
 ## Use the glossary's vocabulary

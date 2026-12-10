@@ -17,7 +17,7 @@ The `origin` remote identifies this repo. Run `gh` from the repo checkout.
 
 **PRs as a request surface: no.**
 
-When set to yes, PRs run through the same labels and states as issues. Use `gh pr` equivalents to read, comment on, label, or close them. GitHub shares a number space across issues and PRs, so resolve a bare `#42` by checking `gh pr view 42` and falling back to `gh issue view 42`.
+GitHub shares a number space across issues and PRs, so resolve a bare `#42` by checking `gh pr view 42` and falling back to `gh issue view 42`.
 
 ## When a skill says "publish to the issue tracker"
 
