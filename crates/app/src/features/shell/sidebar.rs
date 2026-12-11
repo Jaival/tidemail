@@ -120,12 +120,10 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
         if accounts_collapsed && !holds_active {
             continue;
         }
-        let account = row(a.item, false, state, cx);
-        list = list.child(if a.signed_out {
-            account.text_color(c.muted_fg).child(sign_in(state, cx))
-        } else {
-            account
-        });
+        let account = row(a.item, false, state, cx)
+            .when(a.signed_out, |d| d.text_color(c.muted_fg))
+            .when(a.needs_sign_in, |d| d.child(sign_in(state, cx)));
+        list = list.child(account);
         for item in a.sub {
             if !accounts_collapsed || item.active {
                 list = list.child(row(item, true, state, cx));

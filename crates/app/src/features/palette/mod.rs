@@ -366,19 +366,30 @@ fn palette_items(state: &Entity<AppState>, cx: &App) -> Vec<Item> {
             state.update(cx, |s, cx| s.add_account(cx))
         }));
     }
-    for a in &state.read(cx).accounts {
-        let (id, state, email) = (a.id, state.clone(), a.email.clone());
-        let item = if a.signed_out {
-            Item::new(format!("Sign in: {}", a.email), move |_, cx| {
-                state.update(cx, |s, cx| s.add_account(cx))
-            })
-        } else {
-            Item::new(format!("Sign out: {}", a.email), move |_, cx| {
-                let email = email.clone();
-                state.update(cx, |s, cx| s.confirm_sign_out(id, email, cx))
-            })
-        };
-        items.push(item.dot(Some(format::parse_color(&a.color))));
+    let st = state.read(cx);
+    for a in &st.accounts {
+        let (id, email) = (a.id, a.email.clone());
+        let dot = Some(format::parse_color(&a.color));
+        // A refused token offers both: sign in again, or sign out.
+        if st.needs_sign_in(a) {
+            let state = state.clone();
+            items.push(
+                Item::new(format!("Sign in: {}", a.email), move |_, cx| {
+                    state.update(cx, |s, cx| s.add_account(cx))
+                })
+                .dot(dot),
+            );
+        }
+        if !a.signed_out {
+            let state = state.clone();
+            items.push(
+                Item::new(format!("Sign out: {}", a.email), move |_, cx| {
+                    let email = email.clone();
+                    state.update(cx, |s, cx| s.confirm_sign_out(id, email, cx))
+                })
+                .dot(dot),
+            );
+        }
     }
     {
         let (state, on) = (state.clone(), settings.notifications);

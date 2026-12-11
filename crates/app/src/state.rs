@@ -10,8 +10,8 @@ use gpui_kit::{App, AppContext, Context, EventEmitter, SharedString, Task, Windo
 use tidemail_db::{
     read,
     types::{
-        Account, ActionKind, ActionRequest, Label, OutgoingMail, ReplyKind, SyncStatus,
-        ThreadRow, UnreadCount, View,
+        Account, AccountSyncState, ActionKind, ActionRequest, Label, OutgoingMail, ReplyKind,
+        SyncStatus, ThreadRow, UnreadCount, View,
     },
 };
 use tidemail_sync::Engine;
@@ -200,6 +200,17 @@ impl AppState {
 
     pub fn account(&self, id: i64) -> Option<&Account> {
         self.accounts.iter().find(|a| a.id == id)
+    }
+
+    /// The account needs a new Google sign-in: signed out with its mail kept,
+    /// or Google refused its token (expired or revoked).
+    pub fn needs_sign_in(&self, account: &Account) -> bool {
+        account.signed_out
+            || self
+                .status
+                .accounts
+                .iter()
+                .any(|s| s.account_id == account.id && s.state == AccountSyncState::AuthError)
     }
 
     /// Unread threads in a view (summed over accounts when unified).
@@ -811,6 +822,34 @@ mod tests {
         assert_eq!(state.compose_account(), Some(2));
         state.accounts = vec![account(1, true)];
         assert_eq!(state.compose_account(), None);
+    }
+
+    #[test]
+    fn refused_token_needs_sign_in() {
+        let (mut state, _dir) = for_test();
+        let account = |id, signed_out| Account {
+            id,
+            email: format!("{id}@example.com"),
+            display_name: None,
+            color: "#888888".into(),
+            signature: String::new(),
+            signed_out,
+        };
+        let sync = |account_id, state| tidemail_db::types::AccountSync {
+            account_id,
+            state,
+            last_sync_at: None,
+            sync_from: None,
+            backfill: None,
+        };
+        let (out, refused, fine) = (account(1, true), account(2, false), account(3, false));
+        state.status.accounts = vec![
+            sync(2, AccountSyncState::AuthError),
+            sync(3, AccountSyncState::Idle),
+        ];
+        assert!(state.needs_sign_in(&out));
+        assert!(state.needs_sign_in(&refused));
+        assert!(!state.needs_sign_in(&fine));
     }
 
     #[gpui_kit::test]

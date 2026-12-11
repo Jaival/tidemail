@@ -212,7 +212,7 @@ impl AccountsPanel {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(account.email.clone()),
                     )
-                    .when(account.signed_out, |d| {
+                    .when(self.state.read(cx).needs_sign_in(account), |d| {
                         d.child(
                             ui::button(SharedString::from(format!("accounts-{id}-sign-in")), "Sign in", true, c)
                                 .on_click(cx.listener(|this, _, _, cx| {
