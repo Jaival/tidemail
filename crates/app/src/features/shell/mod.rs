@@ -660,7 +660,17 @@ impl Shell {
                 .when(tabs, |d| d.child(tabs::render(&self.state, cx)))
                 .child(div().flex_1())
                 .when(search_here, |d| {
-                    d.child(div().w(px(360.)).child(self.search.clone()))
+                    // The title bar drags the window on mouse down + move and
+                    // marks itself a drag area; that ate clicks on the
+                    // input's clear button. The slot keeps its clicks.
+                    d.child(
+                        div()
+                            .id("search-slot")
+                            .w(px(360.))
+                            .occlude()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(self.search.clone()),
+                    )
                 })
                 .when(!tabs, |d| d.child(div().flex_1()))
                 .when(tabs, |d| d.child(div().w(px(12.))))
