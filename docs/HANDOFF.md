@@ -1,6 +1,6 @@
 # Tidemail handoff
 
-Branch `phase3`, not pushed. History of every phase (benches, slice notes, per-slice open decisions): `docs/handoff/archive/2026-12-10.md`.
+Branch `phase3`, pushed 2026-12-11 (no PR yet). History of every phase (benches, slice notes, per-slice open decisions): `docs/handoff/archive/2026-12-10.md`.
 
 ## Done
 
@@ -28,19 +28,23 @@ Reported by the user or read back from Gmail with the Gmail connector.
 
 ## Next
 
+Order decided 2026-12-11.
+
 1. #7: redesign the duplicate check (decided: send through a Gmail draft; on an unknown outcome, check whether the draft still exists — gone = sent, still there = send again, check failed = stay "may have been sent"). Replaces the `rfc822msgid:` search in `crates/sync/src/outbox.rs`.
-2. Plan 014: on or after 2026-12-19, sync must still work without a new sign-in (Testing tokens expired after 7 days). Then set plan 014 DONE.
-3. End-of-phase gate: release build and bench.
+2. Sync speed (`docs/research/gmail-quota-and-sync-speed.md`): real quota costs, no fixed pause between batches. List all mail first, then bodies of the last 30 days, then show "Synced"; the other bodies (6 months) follow in the background.
+3. Sync details panel (click the status line): last sync and next check, bodies left, window and backfill %, last error with its time. "Sync now" in the panel, in Ctrl+K and on F5.
+4. #9 (`prefetch: database is locked`), #8 (stray spaces in the plain-text part), a re-sanitize test, and an issue plus fix for Enter right after typing in search.
+5. Branch `mark-all-read` (`81916d5`, Shift+U): review, rebase on `phase3`, run the checks, merge.
+6. End-of-phase gate: release build and bench.
+7. Plan 014: on or after 2026-12-19, sync must still work without a new sign-in (Testing tokens expired after 7 days). Then set plan 014 DONE.
 
 ## Open decisions
 
-- Issues to triage: #8 (stray spaces in the plain-text part), #9 (`prefetch: database is locked`).
+- The user feels something is missing in sync; not known what. Talk about it when everything above is done. Downloading all mail was offered and declined (the window stays 6 months).
 - Sign-out does not revoke the Google grant.
-- From the real-Gmail test log: Gmail 503 errors after the second start (2026-12-01). Not investigated. The `sign-in expired or revoked` errors match the old Testing-mode token.
-- The user said sync "needs something more"; not discussed yet.
-- Compose formatting: Markdown with buttons, or show formatting while typing (would change ADR 0004).
-- Phase 2 leftovers: first-sync tray icon and long sign-in notice not checked by eye; re-sanitize untested; Enter right after typing in search can open nothing.
-- Branch `mark-all-read` (`81916d5`, Shift+U) is not merged.
+- By eye, at the next fresh sign-in (the user): first-sync tray icon, long sign-in notice.
+
+Closed 2026-12-11: compose stays Markdown with buttons (ADR 0004). Gmail 503 errors: not investigated unless they come back.
 
 ## Gotchas
 
