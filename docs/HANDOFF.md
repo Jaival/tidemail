@@ -8,9 +8,9 @@ Branch `phase3`, not pushed. History of every phase (benches, slice notes, per-s
 - Fix plans 001-011 and 013 (`plans/README.md` has the status rows).
 - UX fixes from the user's real-Gmail test: no-accounts screen `08c8118`, collapsible sidebar `7b1ba62`, toasts `1efa897`, compose formatting `5885b4b`, copy/menu in HTML mail `650e79e`, sign-out keep-or-delete `0f29593` (migration 0015), new-mail notifications `18da0cf`.
 - Plan 012 Phase B code (`6a4671a`): a retried send searches Gmail for its own `Message-ID`. **Does not work against real Gmail** (see Phase A below and #7).
-- Audience decided (2026-12-10): the app is for the user only. Unverified "In production" OAuth app, no Google verification.
+- Audience decided (2026-12-10): the app is for the user only. OAuth app set to "In production" (unverified) on 2026-12-11; signed in again with a production token.
 - Privacy policy and homepage published from branch `gh-pages`: <https://jaival.github.io/tidemail/>, <https://jaival.github.io/tidemail/privacy.html> (source `docs/privacy.md`).
-- Sign in offered when Google refuses the token (`ff0e4ac`, #5). Search clear button in the title bar (`0cf3de5`, #6; not yet checked by eye).
+- Sign in offered when Google refuses the token (`ff0e4ac`, #5). Search clear button in the title bar (`0cf3de5`, #6; checked by eye 2026-12-11).
 
 ## Plan 012 Phase A results (real account, 2026-12-11)
 
@@ -29,9 +29,8 @@ Reported by the user or read back from Gmail with the Gmail connector.
 ## Next
 
 1. #7: redesign the duplicate check (decided: send through a Gmail draft; on an unknown outcome, check whether the draft still exists — gone = sent, still there = send again, check failed = stay "may have been sent"). Replaces the `rfc822msgid:` search in `crates/sync/src/outbox.rs`.
-2. Check the search clear button by eye in a release build (#6).
-3. Plan 014: confirm the console shows "In production"; 8 days after the new sign-in, sync must still work without a new sign-in.
-4. End-of-phase gate: release build and bench.
+2. Plan 014: on or after 2026-12-19, sync must still work without a new sign-in (Testing tokens expired after 7 days). Then set plan 014 DONE.
+3. End-of-phase gate: release build and bench.
 
 ## Open decisions
 
