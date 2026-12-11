@@ -371,9 +371,6 @@ pub struct PlainMessage<'a> {
     /// HTML alternative of `body`; empty for plain text only.
     pub html: &'a str,
     pub date_ms: i64,
-    /// `<…>`, chosen by the sender so a retry can find the message in
-    /// Gmail (`rfc822msgid:`); empty: Gmail adds one.
-    pub message_id: &'a str,
     pub in_reply_to: &'a str,
     pub references: &'a str,
     pub attachments: &'a [AttachmentPart<'a>],
@@ -395,10 +392,6 @@ impl PlainMessage<'_> {
                 .join(",\r\n ")
         };
         header("Date", &rfc2822_date(self.date_ms));
-        // One token, like In-Reply-To below.
-        if let Some(id) = self.message_id.split_whitespace().next() {
-            header("Message-ID", id);
-        }
         header("From", &self.from.header());
         for (name, v) in [("To", self.to), ("Cc", self.cc), ("Bcc", self.bcc)] {
             if !v.is_empty() {
@@ -557,7 +550,6 @@ mod tests {
             body: "Hi\nsee you ☕\n",
             html: "",
             date_ms: 0,
-            message_id: "",
             in_reply_to: "",
             references: "",
             attachments: &[],
@@ -589,7 +581,6 @@ mod tests {
             body: "**Hi**\n",
             html: "<p><strong>Hi</strong></p>",
             date_ms: 255,
-            message_id: "",
             in_reply_to: "",
             references: "",
             attachments: &[],
@@ -726,7 +717,6 @@ mod tests {
             body: "Yes",
             html: "",
             date_ms: 0,
-            message_id: "",
             in_reply_to: "<b@x>",
             references: "<a@x> <b@x>",
             attachments: &[],
@@ -753,7 +743,6 @@ mod tests {
             body: "Yes",
             html: "",
             date_ms: 0,
-            message_id: "",
             in_reply_to: "<b@x>\r\nBcc: evil@x.io",
             references: "",
             attachments: &files,
@@ -781,7 +770,6 @@ mod tests {
             body: "Here\n",
             html: "<p>Here</p>",
             date_ms: 255,
-            message_id: "",
             in_reply_to: "",
             references: "",
             attachments: &files,

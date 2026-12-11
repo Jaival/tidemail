@@ -65,7 +65,13 @@ mode with diagnostics squiggles, code actions, completion provider,
 
 - Send goes through a durable queue with a **10 s "Undo send"** toast (actions
   keep 5 s). Offline mail waits in Outbox and retries with backoff like the
-  action queue. Drafts synced to Gmail are sent with `drafts.send`.
+  action queue.
+- Every message is sent with `drafts.send`, also one that has no Gmail draft
+  yet (decided 2026-12-11, #7). Gmail removes a draft when it sends it. After
+  a lost answer the retry sends the same draft again: "not found" means it was
+  sent. Gmail replaces a client `Message-ID`, so it cannot identify a message.
+  Accepted risk: a draft deleted in Gmail between the two attempts counts as
+  sent.
 - The sent message is inserted locally at once with `SENT`, in its thread; the
   reader tags it "Sending…" / "Queued (offline)" until Gmail confirms, then the
   Gmail ids replace the local ones.

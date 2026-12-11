@@ -1150,27 +1150,39 @@ async fn send_that_may_have_reached_gmail_cannot_be_taken_back() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn retry_finds_the_message_in_gmail_and_does_not_send_it_again() {
+async fn lost_answer_to_a_send_does_not_send_it_again() {
     let h = backfilled().await;
-    // Gmail stores the message, but the answer is lost.
+    // Gmail sends the message, but the answer is lost.
     h.gmail.st().send_then_fail = Some(ApiError::MaybeSent("timed out".into()));
     h.engine.queue_send(mail("ann@example.com")).unwrap();
-    until(|| count(&h.ro, "SELECT attempts FROM outbox") == 1).await;
+    until(|| count(&h.ro, "SELECT count(*) FROM outbox WHERE maybe_sent_draft = 'd1'") == 1).await;
+    // The sync sees that the draft is gone before the retry runs.
+    until(|| count(&h.ro, "SELECT count(*) FROM drafts WHERE gmail_draft_id IS NULL") == 1).await;
     until_long(|| count(&h.ro, "SELECT count(*) FROM outbox") == 0).await;
+    assert_eq!(draft_calls(&h), ["create d1", "send d1", "send d1"]);
     assert_eq!(h.gmail.st().sent.len(), 1);
-    assert_eq!(h.gmail.st().id_searches, 1);
-    let raw = String::from_utf8(h.gmail.st().sent[0].clone()).unwrap();
-    assert!(raw.contains("\r\nMessage-ID: <"), "{raw}");
-    assert!(raw.contains("@tidemail.invalid>\r\n"), "{raw}");
+    assert_eq!(*h.rec.sends.lock().unwrap(), [crate::SendOutcome::Sent]);
+    // One copy (Gmail's), no draft left.
+    secs(30).await;
+    assert_eq!(
+        count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id = 'sent1' OR gmail_id LIKE 'local-%'"),
+        1
+    );
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM drafts"), 0);
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_first_attempt_does_not_search_gmail() {
+async fn refused_send_whose_draft_is_then_deleted_goes_with_a_new_draft() {
     let h = backfilled().await;
+    h.gmail.st().fail_send = Some(ApiError::Other("400 invalid".into()));
     h.engine.queue_send(mail("ann@example.com")).unwrap();
+    until(|| draft_calls(&h) == ["create d1", "send d1"]).await;
+    // Gmail said no, so a missing draft does not mean "sent".
+    h.gmail.drop_draft("d1");
+    h.gmail.st().fail_send = None;
+    until_long(|| h.gmail.st().sent.len() == 1).await;
     until(|| count(&h.ro, "SELECT count(*) FROM outbox") == 0).await;
-    assert_eq!(h.gmail.st().sent.len(), 1);
-    assert_eq!(h.gmail.st().id_searches, 0);
+    assert_eq!(draft_calls(&h).last().map(String::as_str), Some("send d2"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -1539,14 +1551,14 @@ async fn draft_saved_to_gmail_is_sent_with_drafts_send() {
     assert!(raw.contains("Subject: Lunch\r\n"));
     until(|| count(&h.ro, "SELECT count(*) FROM drafts") == 0).await;
     assert!(h.gmail.st().drafts.is_empty());
-    // Its Gmail message is now sent mail: stored once, as mail.
+    // Gmail's sent message has a new id: stored once, as mail.
     secs(20).await;
-    assert_eq!(count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id = 'dm1-1'"), 1);
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id = 'sent1'"), 1);
     assert_eq!(count(&h.ro, "SELECT count(*) FROM outbox"), 0);
 }
 
 #[tokio::test(start_paused = true)]
-async fn draft_deleted_in_gmail_before_send_goes_as_a_new_message() {
+async fn draft_deleted_in_gmail_before_send_goes_with_a_new_draft() {
     let h = backfilled().await;
     let rev = tidemail_db::now_ms();
     h.engine.save_draft(&draft("k", rev, "hi")).unwrap();
@@ -1753,7 +1765,7 @@ async fn attached_files_are_copied_pushed_sent_and_swept() {
     until(|| count(&h.ro, "SELECT count(*) FROM drafts") == 0).await;
     assert!(!outbox_dir(&h, "k").exists());
     assert_eq!(
-        count(&h.ro, "SELECT count(*) FROM messages WHERE has_attachment = 1 AND gmail_id = 'dm1-1'"),
+        count(&h.ro, "SELECT count(*) FROM messages WHERE has_attachment = 1 AND gmail_id = 'sent1'"),
         1
     );
 }

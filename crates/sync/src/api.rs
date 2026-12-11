@@ -9,8 +9,8 @@
 //! - Return `ApiError::Offline` for transport errors, `ApiError::Auth` for
 //!   401 / revoked tokens, `ApiError::HistoryExpired` for 404 on `history.list`,
 //!   `ApiError::NotFound` for 404 on `drafts.update` / `drafts.send`.
-//! - `messages_send` / `drafts_send` return `ApiError::MaybeSent` for a
-//!   transport error after the connection was made.
+//! - `drafts_send` returns `ApiError::MaybeSent` for a transport error after
+//!   the connection was made.
 //! - `get_messages` takes at most 50 ids (one batch request). Ids that Gmail
 //!   reports as 404 are left out of the result; any other per-id failure fails
 //!   the whole call.
@@ -24,7 +24,7 @@ pub enum ApiError {
     #[error("offline: {0}")]
     Offline(String),
     /// Transport error after the request reached the network (timeout, reset):
-    /// a send may have been accepted. Only `messages_send` / `drafts_send` return it.
+    /// a send may have been accepted. Only `drafts_send` returns it.
     #[error("connection lost while sending: {0}")]
     MaybeSent(String),
     #[error("authorization failed: {0}")]
@@ -180,8 +180,6 @@ pub trait GmailApi: Send + Sync {
     ) -> ApiResult<()>;
     async fn threads_trash(&self, thread_id: &str) -> ApiResult<()>;
     async fn threads_untrash(&self, thread_id: &str) -> ApiResult<()>;
-    /// `messages.send`; returns Gmail's ids of the sent message.
-    async fn messages_send(&self, raw: &[u8], thread_id: Option<&str>) -> ApiResult<MessageRef>;
     /// `drafts.list`, every page.
     async fn drafts_list(&self) -> ApiResult<Vec<RemoteDraft>>;
     async fn drafts_create(&self, raw: &[u8], thread_id: Option<&str>) -> ApiResult<RemoteDraft>;
@@ -192,7 +190,9 @@ pub trait GmailApi: Send + Sync {
         raw: &[u8],
         thread_id: Option<&str>,
     ) -> ApiResult<RemoteDraft>;
-    /// Sends the draft with this content; `ApiError::NotFound` when it is gone.
+    /// Sends the draft with this content and returns the sent message's ids
+    /// (not the draft message's). Gmail removes the draft;
+    /// `ApiError::NotFound` when it is gone.
     async fn drafts_send(&self, id: &str, raw: &[u8], thread_id: Option<&str>)
         -> ApiResult<MessageRef>;
     /// A draft that is already gone counts as deleted.

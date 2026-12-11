@@ -381,7 +381,7 @@ pub(crate) async fn push_due(
             let (Some(mail), Some((draft, thread))) = (load(&conn, id)?, row) else {
                 continue;
             };
-            let built = outbox::build(&conn, &mail, now, "");
+            let built = outbox::build(&conn, &mail, now);
             (mail, draft, gmail_thread(&conn, thread)?, built)
         };
         let (mail, draft, thread, built) = job;
@@ -645,7 +645,7 @@ pub(crate) async fn import(
                 continue;
             }
             if l.sending || (l.pending && !l.discarded) {
-                // Being sent (falls back to `messages.send`), or edited
+                // Being sent (the outbox keeps the id it tried), or edited
                 // here since: saved to Gmail again as a new draft.
                 conn.execute(
                     "UPDATE drafts SET gmail_draft_id = NULL, gmail_message_id = NULL WHERE id = ?1",

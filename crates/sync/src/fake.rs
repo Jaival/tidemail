@@ -44,18 +44,16 @@ pub struct FakeState {
     pub other_calls: Vec<String>,
     pub max_batch: usize,
     pub attachment_fetches: usize,
-    /// Raw messages accepted by `messages_send`.
+    /// Raw messages accepted by `drafts_send`.
     pub sent: Vec<Vec<u8>>,
-    /// `thread_id` argument of each `messages_send`.
+    /// `thread_id` argument of each `drafts_send`.
     pub sent_threads: Vec<Option<String>>,
     /// Gmail starts a new thread for the next send (e.g. changed subject).
     pub send_new_thread: bool,
     pub fail_send: Option<ApiError>,
-    /// The next `messages_send` reaches Gmail but answers with this error
-    /// (e.g. a timeout after Gmail stored the message).
+    /// The next `drafts_send` sends, but answers with this error (e.g. a
+    /// timeout after Gmail took the message).
     pub send_then_fail: Option<ApiError>,
-    /// `list_message_ids` calls with an `rfc822msgid:` query.
-    pub id_searches: usize,
     /// Gmail drafts: `(draft id, message id)`; the message is in `msgs`
     /// with `DRAFT`.
     pub drafts: Vec<(String, String)>,
@@ -95,7 +93,6 @@ impl FakeGmail {
             send_new_thread: false,
             fail_send: None,
             send_then_fail: None,
-            id_searches: 0,
             drafts: vec![],
             draft_raws: Default::default(),
             draft_calls: vec![],
@@ -264,23 +261,9 @@ impl GmailApi for FakeGmail {
         query: Option<&str>,
         page_token: Option<&str>,
     ) -> ApiResult<IdPage> {
-        let mut s = self.st();
+        let s = self.st();
         Self::check_online(&s)?;
-        // A retried send looks for its Message-ID (`messages_send` only).
-        if let Some(id) = query.and_then(|q| q.strip_prefix("rfc822msgid:")) {
-            s.id_searches += 1;
-            let id = id.split_whitespace().next().unwrap_or_default();
-            let ids = s
-                .sent
-                .iter()
-                .position(|raw| String::from_utf8_lossy(raw).contains(&format!("<{id}>")))
-                .and_then(|i| s.msgs.iter().find(|m| m.id == format!("sent{}", i + 1)))
-                .map(|m| MessageRef { id: m.id.clone(), thread_id: m.thread_id.clone() })
-                .into_iter()
-                .collect();
-            return Ok(IdPage { ids, ..IdPage::default() });
-        }
-        // Otherwise only the query the sync sends: `after:<epoch seconds>`.
+        // Only the query the sync sends: `after:<epoch seconds>`.
         let after_ms = query.map(|q| {
             let secs: i64 = q.strip_prefix("after:").and_then(|n| n.parse().ok()).expect("after:<secs>");
             secs * 1000
@@ -419,45 +402,6 @@ impl GmailApi for FakeGmail {
         Ok(())
     }
 
-    async fn messages_send(&self, raw: &[u8], thread_id: Option<&str>) -> ApiResult<MessageRef> {
-        let n = {
-            let mut s = self.st();
-            Self::check_online(&s)?;
-            if let Some(e) = s.fail_send.clone() {
-                return Err(e);
-            }
-            s.sent.push(raw.to_vec());
-            s.sent_threads.push(thread_id.map(str::to_owned));
-            (s.sent.len(), std::mem::take(&mut s.send_new_thread))
-        };
-        let (n, new_thread) = n;
-        let r = MessageRef {
-            id: format!("sent{n}"),
-            thread_id: match thread_id {
-                Some(t) if !new_thread => t.to_owned(),
-                _ => format!("st{n}"),
-            },
-        };
-        self.add(FakeMsg {
-            id: r.id.clone(),
-            thread_id: r.thread_id.clone(),
-            labels: label_set(&["SENT"]),
-            date: tidemail_db::now_ms(),
-            from: "me@example.com".into(),
-            to: String::new(),
-            cc: String::new(),
-            reply_to: String::new(),
-            subject: "sent".into(),
-            html: None,
-            text: Some("sent".into()),
-            attachments: vec![],
-        });
-        match self.st().send_then_fail.take() {
-            Some(e) => Err(e),
-            None => Ok(r),
-        }
-    }
-
     async fn drafts_list(&self) -> ApiResult<Vec<RemoteDraft>> {
         let s = self.st();
         Self::check_online(&s)?;
@@ -511,29 +455,48 @@ impl GmailApi for FakeGmail {
         })
     }
 
+    /// As Gmail does (checked 2026-12-11): the draft and its message go, the
+    /// sent message has a new id.
     async fn drafts_send(&self, id: &str, raw: &[u8], thread_id: Option<&str>) -> ApiResult<MessageRef> {
         self.draft_call(format!("send {id}"))?;
-        let msg = {
+        let (n, new_thread) = {
             let mut s = self.st();
             if let Some(e) = s.fail_send.clone() {
                 return Err(e);
             }
-            let Some(i) = s.drafts.iter().position(|(d, _)| d == id) else {
+            if !s.drafts.iter().any(|(d, _)| d == id) {
                 return Err(ApiError::NotFound);
-            };
+            }
             s.sent.push(raw.to_vec());
             s.sent_threads.push(thread_id.map(str::to_owned));
-            s.drafts.remove(i).1
+            (s.sent.len(), std::mem::take(&mut s.send_new_thread))
         };
-        // The draft's message becomes the sent one (same id).
-        let mut s = self.st();
-        s.hid += 1;
-        let hid = s.hid;
-        let m = s.msgs.iter_mut().find(|m| m.id == msg).expect("draft message");
-        m.labels = label_set(&["SENT"]);
-        let r = MessageRef { id: m.id.clone(), thread_id: m.thread_id.clone() };
-        s.history.push((hid, Event::Labels(msg)));
-        Ok(r)
+        self.drop_draft(id);
+        let r = MessageRef {
+            id: format!("sent{n}"),
+            thread_id: match thread_id {
+                Some(t) if !new_thread => t.to_owned(),
+                _ => format!("st{n}"),
+            },
+        };
+        self.add(FakeMsg {
+            id: r.id.clone(),
+            thread_id: r.thread_id.clone(),
+            labels: label_set(&["SENT"]),
+            date: tidemail_db::now_ms(),
+            from: "me@example.com".into(),
+            to: String::new(),
+            cc: String::new(),
+            reply_to: String::new(),
+            subject: "sent".into(),
+            html: None,
+            text: Some("sent".into()),
+            attachments: vec![],
+        });
+        match self.st().send_then_fail.take() {
+            Some(e) => Err(e),
+            None => Ok(r),
+        }
     }
 
     async fn drafts_delete(&self, id: &str) -> ApiResult<()> {

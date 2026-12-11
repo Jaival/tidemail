@@ -7,7 +7,7 @@ Branch `phase3`, pushed 2026-12-11 (no PR yet). History of every phase (benches,
 - Phase 3 "Compose" slices 0-8 (slice 8 autocomplete: `f1ed455`). Decisions: `docs/adr/0004-compose-and-drafts.md`.
 - Fix plans 001-011 and 013 (`plans/README.md` has the status rows).
 - UX fixes from the user's real-Gmail test: no-accounts screen `08c8118`, collapsible sidebar `7b1ba62`, toasts `1efa897`, compose formatting `5885b4b`, copy/menu in HTML mail `650e79e`, sign-out keep-or-delete `0f29593` (migration 0015), new-mail notifications `18da0cf`.
-- Plan 012 Phase B code (`6a4671a`): a retried send searches Gmail for its own `Message-ID`. **Does not work against real Gmail** (see Phase A below and #7).
+- Duplicate-send check (#7, replaces plan 012 Phase B): every message is sent through a Gmail draft. After a lost answer the retry sends the same draft again; "not found" means it was sent (`send_through_draft` in `crates/sync/src/outbox.rs`, migration 0016). Tested with the fake Gmail; a normal send with the new build is not yet checked on the real account.
 - Audience decided (2026-12-10): the app is for the user only. OAuth app set to "In production" (unverified) on 2026-12-11; signed in again with a production token.
 - Privacy policy and homepage published from branch `gh-pages`: <https://jaival.github.io/tidemail/>, <https://jaival.github.io/tidemail/privacy.html> (source `docs/privacy.md`).
 - Sign in offered when Google refuses the token (`ff0e4ac`, #5). Search clear button in the title bar (`0cf3de5`, #6; checked by eye 2026-12-11).
@@ -30,10 +30,10 @@ Reported by the user or read back from Gmail with the Gmail connector.
 
 Order decided 2026-12-11.
 
-1. #7: redesign the duplicate check (decided: send through a Gmail draft; on an unknown outcome, check whether the draft still exists — gone = sent, still there = send again, check failed = stay "may have been sent"). Replaces the `rfc822msgid:` search in `crates/sync/src/outbox.rs`.
+1. #7: after the next release build, send one new message and one reply from the real account (each must arrive once, no draft left). Then close #7 and set plan 012 DONE.
 2. Sync speed (`docs/research/gmail-quota-and-sync-speed.md`): real quota costs, no fixed pause between batches. List all mail first, then bodies of the last 30 days, then show "Synced"; the other bodies (6 months) follow in the background.
 3. Sync details panel (click the status line): last sync and next check, bodies left, window and backfill %, last error with its time. "Sync now" in the panel, in Ctrl+K and on F5.
-4. #9 (`prefetch: database is locked`), #8 (stray spaces in the plain-text part), a re-sanitize test, and an issue plus fix for Enter right after typing in search.
+4. #9 (`prefetch: database is locked`), #8 (stray spaces in the plain-text part), a re-sanitize test, #10 (failed sign-in says "Signed in" and "Offline"), #11 (Enter right after typing in search).
 5. Branch `mark-all-read` (`81916d5`, Shift+U): review, rebase on `phase3`, run the checks, merge.
 6. End-of-phase gate: release build and bench.
 7. Plan 014: on or after 2026-12-19, sync must still work without a new sign-in (Testing tokens expired after 7 days). Then set plan 014 DONE.
