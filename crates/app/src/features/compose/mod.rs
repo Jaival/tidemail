@@ -113,6 +113,12 @@ fn blank(m: &OutgoingMail, signature: &str) -> bool {
 
 impl EventEmitter<ComposeEvent> for Compose {}
 
+impl Focusable for Compose {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
 /// Suggestions open under one address field.
 struct Suggest {
     field: Entity<InputState>,

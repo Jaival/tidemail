@@ -11,14 +11,14 @@ use std::{
 };
 
 use futures::StreamExt;
-use gpui_kit::component::ActiveTheme;
+use gpui_kit::component::{tooltip::Tooltip, ActiveTheme};
 use gpui_kit::{prelude::FluentBuilder, *};
 use tidemail_db::{
     read, types::Body, types::DraftRow, types::MessageMeta, types::SendState, types::ThreadDetail, write,
 };
 
 use crate::{
-    actions::{Archive, PickLabel, PickMove, ToggleStar, Trash},
+    actions::{Archive, Forward, PickLabel, PickMove, Reply, ReplyAll, ToggleStar, Trash},
     features::compose::Compose,
     fonts::Fonts,
     format,
@@ -548,8 +548,30 @@ impl Reader {
             .flex_none()
             .items_center()
             .gap_0p5()
-            // The icon lines up with the subject, not its hover box.
-            .ml(px(-6.))
+            // The main action: the only one with a word.
+            .child(
+                div()
+                    .id("reply")
+                    .h(px(28.))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(c.border)
+                    .text_size(px(ui::TEXT_SM))
+                    .font_weight(FontWeight::MEDIUM)
+                    .cursor_pointer()
+                    .hover(|d| d.bg(c.hover))
+                    .child(ui::icon("icons/tide-reply.svg", 16., c.fg))
+                    .child("Reply")
+                    .tooltip(|window, cx| Tooltip::new("Reply  r").build(window, cx))
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(Reply), cx)),
+            )
+            .child(button!("reply-all", "icons/tide-replyall.svg", "Reply all  a", ReplyAll))
+            .child(button!("forward", "icons/tide-forward.svg", "Forward  f", Forward))
+            .child(div().w(px(12.)).flex_none())
             .child(button!("archive", "icons/tide-archive.svg", "Archive  e", Archive))
             .child(button!("trash", "icons/tide-trash.svg", "Trash  #", Trash))
             .child(button!("star", star, star_color, "Star  s", ToggleStar))

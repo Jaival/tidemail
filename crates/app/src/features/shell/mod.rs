@@ -5,7 +5,7 @@ pub mod nav;
 mod sidebar;
 mod tabs;
 
-use gpui_kit::component::{ActiveTheme, TitleBar};
+use gpui_kit::component::{input::Escape, ActiveTheme, TitleBar};
 use gpui_kit::{prelude::FluentBuilder, *};
 use tidemail_db::types::{ActionKind, OutgoingMail, ReplyKind, ThreadPage};
 
@@ -813,37 +813,44 @@ impl Shell {
         )
     }
 
-    /// Command: key hints and the status line along the bottom.
+    /// Command: key hints (a click does the same) and the status line along
+    /// the bottom.
     fn hint_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let s = self.state.read(cx);
         let c = colors(cx);
-        let hints: &[(&[&str], &str)] = if self.compose.is_some() {
+        let hints: &[(&[&str], &str, &dyn Action)] = if self.compose.is_some() {
             &[
-                (&["Ctrl", "Enter"], "Send"),
-                (&["Tab"], "Next field"),
-                (&["Esc"], "Save draft"),
-                (&["Ctrl", "Shift", "D"], "Discard"),
+                (&["Ctrl", "Enter"], "Send", &SendMail),
+                (&["Tab"], "Next field", &FocusNextField),
+                (&["Esc"], "Save draft", &Escape),
+                (&["Ctrl", "Shift", "D"], "Discard", &DiscardDraft),
             ]
         } else if s.reading {
             &[
-                (&["Esc"], "Back"),
-                (&["j", "k"], "Next / previous"),
-                (&["e"], "Archive"),
-                (&["#"], "Trash"),
-                (&["s"], "Star"),
-                (&["l"], "Label"),
+                (&["Esc"], "Back", &CloseReader),
+                (&["r"], "Reply", &Reply),
+                (&["j"], "Next", &SelectNext),
+                (&["k"], "Previous", &SelectPrev),
+                (&["e"], "Archive", &Archive),
+                (&["#"], "Trash", &Trash),
+                (&["s"], "Star", &ToggleStar),
+                (&["l"], "Label", &PickLabel),
             ]
         } else {
             &[
-                (&["j", "k"], "Move"),
-                (&["Enter"], "Open"),
-                (&["e"], "Archive"),
-                (&["#"], "Trash"),
-                (&["/"], "Search"),
-                (&["g", "l"], "Labels"),
-                (&["Ctrl", "K"], "Commands"),
+                (&["c"], "Compose", &ComposeNew),
+                (&["j"], "Next", &SelectNext),
+                (&["k"], "Previous", &SelectPrev),
+                (&["Enter"], "Open", &OpenThread),
+                (&["e"], "Archive", &Archive),
+                (&["#"], "Trash", &Trash),
+                (&["/"], "Search", &FocusSearch),
+                (&["g", "l"], "Labels", &GoLabel),
+                (&["Ctrl", "K"], "Commands", &CommandPalette),
             ]
         };
+        // The open form handles its keys, also while focus is elsewhere.
+        let target = self.compose().map_or(self.focus.clone(), |f| f.focus_handle(cx));
         div()
             .h(px(30.))
             .flex_none()
@@ -857,13 +864,34 @@ impl Shell {
             .map(|d| match self.toast_content(cx) {
                 // Toasts take the place of the hints (never over the webview).
                 Some(t) => d.child(t),
-                None => d.children(
-                    hints
-                        .iter()
-                        .map(|(keys, text)| ui::key_hint(keys, text, cx)),
+                // Hints that do not fit wrap to a second line, out of sight.
+                None => d.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .flex_wrap()
+                        .gap_x_4()
+                        .overflow_hidden()
+                        .children(hints.iter().map(|(keys, text, action)| {
+                            let (action, target) = (action.boxed_clone(), target.clone());
+                            ui::key_hint(keys, text, cx)
+                                .id(*text)
+                                .h_full()
+                                .cursor_pointer()
+                                .hover(|d| d.text_color(c.fg))
+                                // Focus stays in the compose field.
+                                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                    window.prevent_default()
+                                })
+                                .on_click(move |_, window, cx| {
+                                    target.dispatch_action(action.as_ref(), window, cx)
+                                })
+                        })),
                 ),
             })
-            .child(div().flex_1())
-            .child(crate::features::status::line(&self.state, cx))
+            .when(self.toast.is_some(), |d| d.child(div().flex_1()))
+            .child(div().flex_none().child(status::line(&self.state, cx)))
     }
 }
