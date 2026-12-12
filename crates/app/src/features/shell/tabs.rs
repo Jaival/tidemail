@@ -77,6 +77,7 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
 
     div()
         .flex()
+        .flex_none()
         .items_center()
         .gap_1()
         .children(tabs)

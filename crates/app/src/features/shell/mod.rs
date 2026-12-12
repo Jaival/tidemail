@@ -682,10 +682,11 @@ impl Shell {
         TitleBar::new().child(
             div()
                 .flex_1()
+                .min_w_0()
                 .flex()
                 .items_center()
                 .gap_3()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child("Tidemail"))
+                .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child("Tidemail"))
                 .when(tabs, |d| d.child(tabs::render(&self.state, cx)))
                 .child(div().flex_1())
                 // The title bar drags the window on mouse down + move and
@@ -694,7 +695,9 @@ impl Shell {
                 .child(
                     div()
                         .id("search-slot")
+                        // Narrow window: it gives way to the window buttons.
                         .w(px(360.))
+                        .min_w(px(200.))
                         .occlude()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(self.search.clone()),
