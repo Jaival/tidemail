@@ -46,11 +46,10 @@ Order decided 2026-12-11.
 
 1. Plan 014: on or after 2026-12-19, sync must still work without a new sign-in (Testing tokens expired after 7 days). Then set plan 014 DONE.
 2. Plan 015: run `bench-all` (j/k < 50 ms in both presets; compare "Search per keystroke" with 44 ms), then merge.
-3. Plan 016. Design decisions: `DESIGN.md`.
+3. Plan 016, now with Step 9: in Command at 900 px the window buttons are pushed off the title bar. Design decisions: `DESIGN.md`.
 
 ## Open decisions
 
-- Command at 900 px: the window buttons are pushed off the title bar (the search box keeps 360 px). Seen 2026-12-12 in the plan 015 captures; not in a plan.
 - Attachment downloads show "Downloading …" without a percentage.
 - Missing in sync: the user named the progress bar for sending and other states (done). Downloading all mail was offered and declined (the window stays 6 months).
 - Sign-out does not revoke the Google grant.
