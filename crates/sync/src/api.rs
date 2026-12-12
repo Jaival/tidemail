@@ -29,6 +29,9 @@ pub enum ApiError {
     MaybeSent(String),
     #[error("authorization failed: {0}")]
     Auth(String),
+    /// Sign-in finished without the Gmail permission.
+    #[error("no Gmail permission: {0}")]
+    NoAccess(String),
     #[error("history expired")]
     HistoryExpired,
     #[error("rate limited")]

@@ -75,6 +75,9 @@ pub fn user_error(e: &tidemail_sync::Error) -> String {
         E::Api(A::Auth(_)) | E::Gmail(G::Auth(_) | G::AuthExpired) => {
             "Google sign-in failed or expired. Sign in again".into()
         }
+        E::Api(A::NoAccess(_)) | E::Gmail(G::NoAccess(_)) => {
+            "Gmail refused access. Sign in again and allow the Gmail permission".into()
+        }
         E::Api(A::RateLimited) | E::Gmail(G::RateLimited) => {
             "Gmail is busy. Try again in a minute".into()
         }

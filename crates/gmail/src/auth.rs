@@ -4,15 +4,20 @@ use std::time::Duration;
 
 use oauth2::{
     basic::BasicClient, reqwest as oauth_reqwest, AuthUrl, AuthorizationCode, ClientId,
-    ClientSecret, CsrfToken, PkceCodeChallenge, RedirectUrl, Scope, TokenResponse, TokenUrl,
+    ClientSecret, CsrfToken, EndpointNotSet, EndpointSet, PkceCodeChallenge, PkceCodeVerifier,
+    RedirectUrl, Scope, TokenResponse, TokenUrl,
 };
 use serde::Deserialize;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
 };
 
 use crate::{tokens::RefreshStore, Config, Error, KeyringStore, SCOPE};
+
+/// Auth and token endpoints set.
+type AuthClient =
+    BasicClient<EndpointSet, EndpointNotSet, EndpointNotSet, EndpointNotSet, EndpointSet>;
 
 /// How long to wait for the user to finish in the browser.
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
@@ -93,10 +98,33 @@ pub async fn sign_in_with(
         .url();
     open(auth_url.as_str())?;
 
-    let code = tokio::time::timeout(SIGN_IN_TIMEOUT, wait_for_redirect(&listener, csrf.secret()))
-        .await
-        .map_err(|_| Error::Auth("timed out waiting for the browser".into()))??;
+    let (code, mut tab) =
+        tokio::time::timeout(SIGN_IN_TIMEOUT, wait_for_redirect(&listener, csrf.secret()))
+            .await
+            .map_err(|_| Error::Auth("timed out waiting for the browser".into()))??;
+    let signed = finish_sign_in(client, code, verifier, endpoints, store).await;
+    // The tab waits for the outcome: a token alone is not a working sign-in.
+    match &signed {
+        Ok(_) => {
+            let page = "Signed in. You can close this tab and return to Tidemail.";
+            respond(&mut tab, "200 OK", page).await;
+        }
+        Err(_) => respond(&mut tab, "400 Bad Request", FAILED_PAGE).await,
+    }
+    signed
+}
 
+const FAILED_PAGE: &str = "Sign-in failed. Return to Tidemail for details.";
+
+/// Trade the code for tokens, ask Gmail whose mailbox it is, store the token.
+async fn finish_sign_in(
+    client: AuthClient,
+    code: String,
+    verifier: PkceCodeVerifier,
+    endpoints: &Endpoints,
+    store: &dyn RefreshStore,
+) -> Result<SignedIn, Error> {
+    let bad = |e: &dyn std::fmt::Display| Error::Auth(e.to_string());
     let http = oauth_reqwest::ClientBuilder::new()
         .redirect(oauth_reqwest::redirect::Policy::none())
         .build()?;
@@ -115,11 +143,15 @@ pub async fn sign_in_with(
     struct Profile {
         email_address: String,
     }
-    let profile: Profile = http
+    let resp = http
         .get(format!("{}/gmail/v1/users/me/profile", endpoints.api_base))
         .bearer_auth(token.access_token().secret())
         .send()
-        .await?
+        .await?;
+    if resp.status().as_u16() == 403 {
+        return Err(Error::NoAccess(resp.text().await?));
+    }
+    let profile: Profile = resp
         .error_for_status()?
         .json()
         .await
@@ -133,8 +165,21 @@ pub async fn sign_in_with(
     })
 }
 
-/// Accept connections until one carries the OAuth redirect; return the code.
-async fn wait_for_redirect(listener: &TcpListener, state: &str) -> Result<String, Error> {
+async fn respond(tab: &mut TcpStream, status: &str, page: &str) {
+    let response = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+        page.len()
+    );
+    // The browser tab may already be gone; the outcome is what matters.
+    let _ = tab.write_all(response.as_bytes()).await;
+}
+
+/// Accept connections until one carries the OAuth redirect; return the code
+/// and the browser tab's connection, which still waits for its page.
+async fn wait_for_redirect(
+    listener: &TcpListener,
+    state: &str,
+) -> Result<(String, TcpStream), Error> {
     loop {
         let (mut stream, _) = listener.accept().await?;
         let mut buf = vec![0u8; 8192];
@@ -150,33 +195,20 @@ async fn wait_for_redirect(listener: &TcpListener, state: &str) -> Result<String
             .unwrap_or_default();
         let get = |k: &str| params.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
 
-        let result = match (get("code"), get("error")) {
-            (_, Some(e)) => Some(Err(Error::Auth(format!("Google denied access: {e}")))),
-            (Some(code), None) if get("state").as_deref() == Some(state) => Some(Ok(code)),
-            (Some(_), None) => Some(Err(Error::Auth("state mismatch".into()))),
+        let error = match (get("code"), get("error")) {
+            (_, Some(e)) => format!("Google denied access: {e}"),
+            (Some(code), None) if get("state").as_deref() == Some(state) => {
+                return Ok((code, stream));
+            }
+            (Some(_), None) => "state mismatch".into(),
             // Favicon or speculative connections: ignore.
-            (None, None) => None,
+            (None, None) => {
+                respond(&mut stream, "404 Not Found", "").await;
+                continue;
+            }
         };
-        let (status, page) = match &result {
-            Some(Ok(_)) => (
-                "200 OK",
-                "Signed in. You can close this tab and return to Tidemail.",
-            ),
-            Some(Err(_)) => (
-                "400 Bad Request",
-                "Sign-in failed. Return to Tidemail for details.",
-            ),
-            None => ("404 Not Found", ""),
-        };
-        let response = format!(
-            "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
-            page.len()
-        );
-        // The browser tab may already be gone; the code is what matters.
-        let _ = stream.write_all(response.as_bytes()).await;
-        if let Some(r) = result {
-            return r;
-        }
+        respond(&mut stream, "400 Bad Request", FAILED_PAGE).await;
+        return Err(Error::Auth(error));
     }
 }
 

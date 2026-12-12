@@ -30,6 +30,7 @@ fn map_err(e: gm::Error) -> ApiError {
     match e {
         gm::Error::Http(e) => ApiError::Offline(e.to_string()),
         gm::Error::AuthExpired | gm::Error::Auth(_) => ApiError::Auth(e.to_string()),
+        gm::Error::NoAccess(e) => ApiError::NoAccess(e),
         gm::Error::HistoryExpired => ApiError::HistoryExpired,
         gm::Error::RateLimited => ApiError::RateLimited,
         gm::Error::Config(e) => ApiError::Setup(e),

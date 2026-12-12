@@ -32,6 +32,10 @@ pub enum Error {
     AuthExpired,
     #[error("sign-in failed: {0}")]
     Auth(String),
+    /// Signed in, but Gmail answered 403: the Gmail permission was not given
+    /// on Google's page (or the project has no Gmail API). Holds the answer.
+    #[error("Gmail refused access: {0}")]
+    NoAccess(String),
     /// `history.list` returned 404: the start history id is too old.
     #[error("history id expired")]
     HistoryExpired,

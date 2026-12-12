@@ -127,6 +127,48 @@ async fn sign_in_runs_pkce_flow_and_stores_refresh_token() {
     );
 }
 
+/// The Gmail permission box was left empty on Google's page: a token comes,
+/// but Gmail refuses. The browser must not say "Signed in".
+#[tokio::test]
+async fn sign_in_without_the_gmail_permission_fails_in_the_browser_too() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "at-1", "refresh_token": "rt-new",
+            "expires_in": 3600, "token_type": "Bearer"
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/gmail/v1/users/me/profile"))
+        .respond_with(ResponseTemplate::new(403).set_body_string("insufficient scopes"))
+        .mount(&server)
+        .await;
+    let endpoints = Endpoints {
+        auth_url: format!("{}/auth", server.uri()),
+        token_url: format!("{}/token", server.uri()),
+        api_base: server.uri(),
+    };
+    let store = MemStore::default();
+    let (page_tx, page_rx) = tokio::sync::oneshot::channel();
+    let err = sign_in_with(&config(), &endpoints, &store, |url| {
+        let url = url::Url::parse(url).unwrap();
+        let q: HashMap<_, _> = url.query_pairs().into_owned().collect();
+        let redirect = format!("{}?code=x&state={}", q["redirect_uri"], q["state"]);
+        tokio::spawn(async move {
+            let page = reqwest::get(redirect).await.unwrap().text().await.unwrap();
+            page_tx.send(page).unwrap();
+        });
+        Ok(())
+    })
+    .await
+    .unwrap_err();
+    assert!(matches!(&err, Error::NoAccess(m) if m.contains("scopes")), "{err}");
+    assert!(page_rx.await.unwrap().starts_with("Sign-in failed"));
+    assert!(store.get("me@example.com").unwrap().is_none());
+}
+
 #[tokio::test]
 async fn sign_in_rejects_state_mismatch() {
     let server = MockServer::start().await;
@@ -618,8 +660,9 @@ async fn quota_throttles_client_calls() {
         .mount(&server)
         .await;
     let start = Instant::now();
-    // 15 modifies x 10 units = 150 units at 100/s with 100 banked: >= 0.5 s.
-    for _ in 0..15 {
+    // Small calls may overdraw by 10 s of budget: 100 banked + 1000, then
+    // 50 more at 100/s: >= 0.5 s.
+    for _ in 0..115 {
         c.modify_thread("t", &[], &["INBOX"]).await.unwrap();
     }
     assert!(start.elapsed() >= Duration::from_millis(450));
