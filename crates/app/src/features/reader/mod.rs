@@ -503,7 +503,7 @@ fn load_body(
 ) -> tidemail_db::Result<BodyView> {
     let body = read::get_body(c, message)?;
     if body.is_none() {
-        engine.prefetch_bodies(&[message]);
+        engine.fetch_body(message);
     }
     let remote_images = body
         .as_ref()

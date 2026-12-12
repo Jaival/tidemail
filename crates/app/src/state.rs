@@ -76,6 +76,8 @@ pub enum Overlay {
     Appearance { fonts: bool },
     /// How much mail each account keeps; download older mail (`features::accounts`).
     Accounts,
+    /// Last and next check, what is left, the last error (`features::status`).
+    SyncDetails,
     /// Not pushed: toasts sit in the list pane or hint bar, never over the webview (ADR 0002).
     #[allow(dead_code)]
     Toast,
@@ -567,6 +569,12 @@ impl AppState {
         self.overlays.last()
     }
 
+    /// Check for mail now (F5, Ctrl+K, Sync details).
+    pub fn sync_now(&self, cx: &App) {
+        let engine = self.engine.clone();
+        cx.background_spawn(async move { engine.sync_now() }).detach();
+    }
+
     pub fn push_overlay(&mut self, overlay: Overlay, cx: &mut Context<Self>) {
         self.overlays.push(overlay);
         cx.emit(StateEvent::OverlaysChanged);
@@ -838,9 +846,7 @@ mod tests {
         let sync = |account_id, state| tidemail_db::types::AccountSync {
             account_id,
             state,
-            last_sync_at: None,
-            sync_from: None,
-            backfill: None,
+            ..Default::default()
         };
         let (out, refused, fine) = (account(1, true), account(2, false), account(3, false));
         state.status.accounts = vec![

@@ -22,6 +22,9 @@ struct Rec {
     status: Mutex<Vec<SyncStatus>>,
     sends: Mutex<Vec<crate::SendOutcome>>,
     new_mail: Mutex<Vec<crate::NewMail>>,
+    /// State of the first account and bodies fetched at each status change.
+    states: Mutex<Vec<(AccountSyncState, usize)>>,
+    gmail: std::sync::OnceLock<Arc<FakeGmail>>,
 }
 
 impl Notifier for Rec {
@@ -29,6 +32,10 @@ impl Notifier for Rec {
         self.data.lock().unwrap().push((t, k));
     }
     fn status_changed(&self, s: SyncStatus) {
+        if let (Some(a), Some(g)) = (s.accounts.first(), self.gmail.get()) {
+            let bodies = g.st().gets.iter().filter(|(full, _)| *full).map(|(_, n)| n).sum();
+            self.states.lock().unwrap().push((a.state, bodies));
+        }
         self.status.lock().unwrap().push(s);
     }
     fn send_finished(&self, o: crate::SendOutcome) {
@@ -80,6 +87,7 @@ fn setup(cfg: Config, with_account: bool, gmail: Arc<FakeGmail>) -> H {
         }
     }
     let rec = Arc::new(Rec::default());
+    let _ = rec.gmail.set(gmail.clone());
     let provider = Arc::new(FakeProvider {
         api: gmail.clone(),
         email: "me@example.com".into(),
@@ -104,7 +112,6 @@ fn setup(cfg: Config, with_account: bool, gmail: Arc<FakeGmail>) -> H {
 
 fn cfg() -> Config {
     Config {
-        batch_gap: Duration::ZERO,
         sync_window: None,
         ..Config::default()
     }
@@ -421,7 +428,7 @@ async fn big_accounts_defer_old_bodies_until_opened() {
             |r| r.get(0),
         )
         .unwrap();
-    h.engine.prefetch_bodies(&[old]);
+    h.engine.fetch_body(old);
     until(|| {
         count(
             &h.ro,
@@ -433,6 +440,57 @@ async fn big_accounts_defer_old_bodies_until_opened() {
         count(&h.ro, "SELECT count(*) FROM messages WHERE body_state = 2"),
         19
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn first_sync_lists_all_mail_then_recent_bodies_then_counts_as_synced() {
+    let g = FakeGmail::new();
+    let base = tidemail_db::now_ms();
+    // 30 recent and 90 older messages, all inside the 6-month window.
+    for i in 0..120 {
+        let age = if i < 30 { i } else { 60 * DAY_MIN + i };
+        g.add(msg(i, i, &["INBOX"], age, base));
+    }
+    g.st().page_size = 40;
+    let h = setup(window_cfg(), true, g);
+    until(|| backfill_done(&h.ro)).await;
+    let gets = h.gmail.st().gets.clone();
+    let full = gets.iter().position(|(full, _)| *full).unwrap();
+    assert!(gets[full..].iter().all(|(full, _)| *full), "a list page after a body batch");
+    assert_eq!(gets[..full].iter().map(|(_, n)| n).sum::<usize>(), 120);
+    // Syncing until the 30 recent bodies are stored (and one old batch), then
+    // Idle while the other old bodies come.
+    let states = h.rec.states.lock().unwrap().clone();
+    let synced = states
+        .iter()
+        .skip_while(|(s, _)| *s != AccountSyncState::Syncing)
+        .find(|(s, _)| *s == AccountSyncState::Idle);
+    assert_eq!(synced, Some(&(AccountSyncState::Idle, 50)), "{states:?}");
+    assert_eq!(states.last().unwrap().0, AccountSyncState::Idle);
+}
+
+#[tokio::test(start_paused = true)]
+async fn sync_now_ends_the_wait_after_an_error_and_the_error_stays_listed() {
+    let h = backfilled().await;
+    h.gmail.st().offline = true;
+    let account = || h.engine.status().accounts[0].clone();
+    until(|| account().state == AccountSyncState::Offline).await;
+    secs(400).await; // the wait between tries has grown to minutes
+    let a = account();
+    assert_eq!(a.last_error.unwrap().text, "No connection to Gmail");
+    assert_eq!(a.bodies_left, 0);
+    h.gmail.st().offline = false;
+    h.gmail.add(msg(500, 500, &["INBOX"], 0, tidemail_db::now_ms()));
+    h.engine.sync_now();
+    secs(1).await;
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id = 'm500'"), 1);
+    assert!(account().last_error.is_some());
+
+    // Within the poll interval it polls at once too.
+    h.gmail.add(msg(501, 501, &["INBOX"], 0, tidemail_db::now_ms()));
+    h.engine.sync_now();
+    secs(1).await;
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id = 'm501'"), 1);
 }
 
 // ---- live changes ----

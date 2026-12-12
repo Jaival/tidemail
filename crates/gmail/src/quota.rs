@@ -13,10 +13,13 @@ pub mod cost {
     pub const LABELS_LIST: u32 = 1;
     pub const HISTORY_LIST: u32 = 2;
     pub const MESSAGES_LIST: u32 = 5;
-    pub const MESSAGES_GET: u32 = 5;
-    pub const ATTACHMENTS_GET: u32 = 5;
+    /// `format=metadata`.
+    pub const MESSAGES_GET: u32 = 20;
+    /// `format=full`.
+    pub const MESSAGES_GET_FULL: u32 = 60;
+    pub const ATTACHMENTS_GET: u32 = 20;
     pub const THREADS_MODIFY: u32 = 10;
-    pub const THREADS_TRASH: u32 = 10;
+    pub const THREADS_TRASH: u32 = 20;
     pub const THREADS_UNTRASH: u32 = 10;
     pub const MESSAGES_SEND: u32 = 100;
     pub const DRAFTS_LIST: u32 = 5;
@@ -31,6 +34,11 @@ const UNITS_PER_SECOND: f64 = 250.0;
 const MIN_RATE: f64 = 10.0;
 /// Rate regained per second without a quota error (units/s per s).
 const RECOVERY: f64 = 0.5;
+
+/// Calls up to this many units (a send is the largest) may overdraw the bucket.
+const SMALL: f64 = 100.0;
+/// How far they may overdraw, in seconds of budget.
+const MAX_DEBT_SECS: f64 = 10.0;
 
 struct State {
     tokens: f64,
@@ -64,7 +72,10 @@ impl Quota {
         }
     }
 
-    /// Wait until `units` can be spent. Costs above one second of budget are clamped.
+    /// Wait until `units` can be spent. A call above one second of budget waits
+    /// for a full bucket and leaves a debt that later calls wait for. A small
+    /// call (a user action, a poll, one opened mail) does not wait for the debt
+    /// of bulk work.
     pub async fn acquire(&self, units: u32) {
         loop {
             let wait = {
@@ -74,9 +85,14 @@ impl Quota {
                 s.rate = (s.rate + dt * RECOVERY).min(self.max);
                 s.tokens = (s.tokens + dt * s.rate).min(s.rate);
                 s.at = now;
-                let need = f64::from(units).min(s.rate);
+                let units = f64::from(units);
+                let need = if units <= SMALL {
+                    units - MAX_DEBT_SECS * s.rate
+                } else {
+                    units.min(s.rate)
+                };
                 if s.tokens >= need {
-                    s.tokens -= need;
+                    s.tokens -= units;
                     return;
                 }
                 Duration::from_secs_f64((need - s.tokens) / s.rate)
@@ -112,13 +128,15 @@ mod tests {
     async fn bucket_throttles_to_rate() {
         let q = Quota::new(100.0);
         let start = Instant::now();
-        // 100 free (full bucket) + 50 more at 100/s = about 0.5 s.
-        for _ in 0..15 {
-            q.acquire(10).await;
-        }
+        // 100 free (full bucket); the rest of the 150 is a debt, and the next
+        // call waits for that and a full bucket: 1.5 s.
+        q.acquire(150).await;
+        q.acquire(10).await;
+        assert!(start.elapsed() < Duration::from_millis(100), "a small call waited");
+        q.acquire(110).await;
         let t = start.elapsed();
-        assert!(t >= Duration::from_millis(400), "{t:?}");
-        assert!(t < Duration::from_millis(900), "{t:?}");
+        assert!(t >= Duration::from_millis(1400), "{t:?}");
+        assert!(t < Duration::from_millis(2100), "{t:?}");
     }
 
     #[tokio::test]

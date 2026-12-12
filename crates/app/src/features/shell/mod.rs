@@ -25,7 +25,7 @@ use crate::{
         },
         reader::Reader,
         search::{Results, Search, SearchEvent},
-        status,
+        status::{self, SyncDetails},
     },
     preset::{NavStyle, ReaderPlacement},
     state::{AppState, Nav, Overlay, StateEvent},
@@ -47,6 +47,8 @@ pub struct Shell {
     appearance: Option<Entity<Appearance>>,
     /// The Accounts and sync overlay, while it is the top overlay.
     accounts: Option<Entity<AccountsPanel>>,
+    /// The Sync details overlay, while it is the top overlay.
+    sync_details: Option<Entity<SyncDetails>>,
     toast: Option<Toast>,
     toast_timer: Option<Task<()>>,
     /// Compose form: a new message in the reader's place, a reply / forward
@@ -166,6 +168,7 @@ impl Shell {
             picker: None,
             appearance: None,
             accounts: None,
+            sync_details: None,
             toast: None,
             toast_timer: None,
             compose: None,
@@ -182,7 +185,7 @@ impl Shell {
             (Some((o, _)), ..) => Some(o.clone()),
             (None, Some(a), _) => Some(a.read(cx).overlay()),
             (None, None, Some(_)) => Some(Overlay::Accounts),
-            (None, None, None) => None,
+            (None, None, None) => self.sync_details.as_ref().map(|_| Overlay::SyncDetails),
         };
         if shown == top {
             return;
@@ -208,15 +211,25 @@ impl Shell {
                 None
             }
         };
+        self.sync_details = matches!(top, Some(Overlay::SyncDetails))
+            .then(|| cx.new(|cx| SyncDetails::new(self.state.clone(), window, cx)));
         self.picker =
             top.and_then(|o| palette::open(&o, &self.state, window, cx).map(|picker| (o, picker)));
-        if self.picker.is_none() && self.appearance.is_none() && self.accounts.is_none() {
+        if !self.overlay_shown() {
             match self.compose_focus.take().filter(|_| self.compose.is_some()) {
                 Some(field) => field.focus(window, cx),
                 None => self.focus.focus(window, cx),
             }
         }
         cx.notify();
+    }
+
+    /// An overlay has the focus: the single-key shortcuts are off.
+    fn overlay_shown(&self) -> bool {
+        self.picker.is_some()
+            || self.appearance.is_some()
+            || self.accounts.is_some()
+            || self.sync_details.is_some()
     }
 
     /// Show a toast for its lifetime (replaces the current one).
@@ -475,7 +488,7 @@ impl Render for Shell {
         let mut context = KeyContext::default();
         // While a picker or the search input has focus the single-key
         // bindings must not match: the shell context is replaced.
-        context.add(if self.picker.is_some() || self.appearance.is_some() || self.accounts.is_some() {
+        context.add(if self.overlay_shown() {
             PICKER_CONTEXT
         } else if self.search.read(cx).focused || composing {
             SEARCH_CONTEXT
@@ -586,6 +599,9 @@ impl Render for Shell {
                     cx.propagate();
                 }
             }))
+            .on_action(cx.listener(|this, _: &crate::actions::SyncNow, _, cx| {
+                this.state.update(cx, |s, cx| s.sync_now(cx))
+            }))
             .on_action(cx.listener(|this, _: &ComposeNew, window, cx| {
                 this.open_compose(OutgoingMail::default(), window, cx)
             }))
@@ -628,6 +644,7 @@ impl Render for Shell {
             .when_some(self.picker.as_ref(), |d, (_, p)| d.child(p.clone()))
             .when_some(self.appearance.clone(), |d, a| d.child(a))
             .when_some(self.accounts.clone(), |d, a| d.child(a))
+            .when_some(self.sync_details.clone(), |d, s| d.child(s))
     }
 }
 

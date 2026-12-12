@@ -244,7 +244,7 @@ impl GmailClient {
 
     pub async fn get_message(&self, id: &str, format: MessageFormat) -> Result<Message, Error> {
         let (_, query) = message_get_query(format);
-        self.get(cost::MESSAGES_GET, &format!("messages/{id}"), &query)
+        self.get(message_get_cost(format), &format!("messages/{id}"), &query)
             .await
     }
 
@@ -430,6 +430,13 @@ Content-Type: message/rfc822
 }
 
 /// `(format name, query pairs)` for `messages.get`; shared with the batch builder.
+pub(crate) fn message_get_cost(format: MessageFormat) -> u32 {
+    match format {
+        MessageFormat::Metadata => cost::MESSAGES_GET,
+        MessageFormat::Full => cost::MESSAGES_GET_FULL,
+    }
+}
+
 pub(crate) fn message_get_query(
     format: MessageFormat,
 ) -> (&'static str, Vec<(&'static str, String)>) {

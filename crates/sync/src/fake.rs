@@ -43,6 +43,8 @@ pub struct FakeState {
     pub modify_calls: Vec<(Instant, String, Vec<String>, Vec<String>)>,
     pub other_calls: Vec<String>,
     pub max_batch: usize,
+    /// `get_messages` calls: full format, number of ids.
+    pub gets: Vec<(bool, usize)>,
     pub attachment_fetches: usize,
     /// Raw messages accepted by `drafts_send`.
     pub sent: Vec<Vec<u8>>,
@@ -87,6 +89,7 @@ impl FakeGmail {
             modify_calls: vec![],
             other_calls: vec![],
             max_batch: 0,
+            gets: Vec::new(),
             attachment_fetches: 0,
             sent: vec![],
             sent_threads: vec![],
@@ -294,6 +297,7 @@ impl GmailApi for FakeGmail {
         Self::check_online(&s)?;
         assert!(ids.len() <= 50, "batch too large: {}", ids.len());
         s.max_batch = s.max_batch.max(ids.len());
+        s.gets.push((matches!(format, Format::Full), ids.len()));
         if let Some(n) = s.offline_after_gets {
             if n == 0 {
                 s.offline = true;

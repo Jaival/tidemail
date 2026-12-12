@@ -362,16 +362,17 @@ pub struct SearchHit {
     pub snippet_html: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AccountSyncState {
+    #[default]
     Idle,
     Syncing,
     Offline,
     AuthError,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountSync {
     pub account_id: i64,
@@ -381,6 +382,20 @@ pub struct AccountSync {
     pub sync_from: Option<i64>,
     /// While a backfill runs.
     pub backfill: Option<Backfill>,
+    /// Messages whose body still has to download (not the deferred old ones).
+    pub bodies_left: u32,
+    /// Next poll, or the next try after an error (epoch ms).
+    pub next_check_at: Option<i64>,
+    /// Last sync error since the start of the app.
+    pub last_error: Option<SyncError>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncError {
+    pub text: String,
+    /// Epoch ms.
+    pub at: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

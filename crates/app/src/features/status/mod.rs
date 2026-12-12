@@ -3,12 +3,21 @@
 //! "1 action failed" with Retry / Dismiss. The shell repaints it every few
 //! seconds so the age stays current.
 
+mod details;
+
 use std::time::Duration;
 
 use gpui_kit::{prelude::FluentBuilder, *};
 use tidemail_db::types::{AccountSyncState, SyncStatus};
 
-use crate::{format, state::AppState, theme::colors, ui};
+use crate::{
+    format,
+    state::{AppState, Overlay},
+    theme::colors,
+    ui,
+};
+
+pub use details::SyncDetails;
 
 /// How often the shell repaints for the "Synced N s ago" text.
 pub const TICK: Duration = Duration::from_secs(5);
@@ -63,7 +72,7 @@ enum Fix {
     EditSend,
 }
 
-/// One status line. With failed sends it shows Retry and Edit; with failed
+/// One status line; a click on the text opens the Sync details. With failed sends it shows Retry and Edit; with failed
 /// actions Retry and Dismiss. Retry and Dismiss call the engine for every
 /// failed item (the engine reports the new status).
 pub fn line(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
@@ -116,7 +125,19 @@ pub fn line(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
         .gap_1()
         .text_size(px(ui::TEXT_XS))
         .text_color(if failed { c.danger } else { c.muted_fg })
-        .child(text(s, tidemail_db::now_ms()))
+        .child(
+            div()
+                .id("status-text")
+                .cursor_pointer()
+                .hover(|d| d.text_color(c.fg))
+                .child(text(s, tidemail_db::now_ms()))
+                .on_click({
+                    let state = state.clone();
+                    move |_, _, cx| {
+                        state.update(cx, |s, cx| s.push_overlay(Overlay::SyncDetails, cx))
+                    }
+                }),
+        )
         .map(|d| match (sends.is_empty(), actions.is_empty()) {
             (false, _) => d
                 .child(button("status-retry", "Retry", Fix::RetrySends))
@@ -141,8 +162,7 @@ mod tests {
             account_id: 1,
             state,
             last_sync_at: at,
-            sync_from: None,
-            backfill: None,
+            ..Default::default()
         }
     }
 

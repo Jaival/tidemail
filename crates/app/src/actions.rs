@@ -22,6 +22,7 @@ actions!(
         CloseReader,
         Undo,
         Dismiss,
+        SyncNow,
         ComposeNew,
         Reply,
         ReplyAll,
@@ -99,6 +100,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+I", "Italic (in the message text)"),
     ("Esc", "Close reader"),
     ("Ctrl+Z", "Undo"),
+    ("F5", "Sync now"),
 ];
 
 pub fn bind_keys(cx: &mut App) {
@@ -121,6 +123,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("g i", GoInbox, c),
         KeyBinding::new("ctrl-z", Undo, c),
         KeyBinding::new("g l", GoLabel, c),
+        KeyBinding::new("f5", SyncNow, c),
+        KeyBinding::new("f5", SyncNow, Some(SEARCH_CONTEXT)),
+        KeyBinding::new("f5", SyncNow, Some(PICKER_CONTEXT)),
         // The HTML body: focus stays in GPUI, so the shell copies for it.
         // A focused input or plain-text body keeps its own (deeper) keys.
         KeyBinding::new("ctrl-c", ReaderCopy, c),

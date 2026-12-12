@@ -32,7 +32,7 @@ use std::time::Duration;
 use tidemail_db::rusqlite::{params, Connection, OptionalExtension};
 use tidemail_db::types::{
     Account, AccountSync, AccountSyncState, ActionRequest, ActionTicket, Backfill, FailedAction,
-    OutgoingAttachment, OutgoingMail, ReplySource, SendTicket, SyncStatus,
+    OutgoingAttachment, OutgoingMail, ReplySource, SendTicket, SyncError, SyncStatus,
 };
 use tokio::runtime::{Handle, Runtime};
 use tokio::sync::{mpsc, Notify};
@@ -105,9 +105,9 @@ pub struct Config {
     /// Delay before a queued message is sent ("Undo send", ADR 0004: 10 s).
     pub send_delay: Duration,
     pub max_attempts: u32,
-    /// Pause after each `messages.get` batch (quota: 250 units/s, a 50-batch
-    /// of metadata gets costs 250).
-    pub batch_gap: Duration,
+    /// An account counts as synced when its mail is listed and the bodies of
+    /// this much recent mail are stored; older bodies follow in the background.
+    pub recent_bodies: Duration,
     /// Above this many messages, bodies older than `body_window` are deferred
     /// (fetched when opened). Default: every account, 6 months (decided
     /// 2026-11-21: all metadata, recent bodies).
@@ -128,7 +128,7 @@ impl Default for Config {
             undo_delay: Duration::from_secs(5),
             send_delay: Duration::from_secs(10),
             max_attempts: 8,
-            batch_gap: Duration::from_secs(1),
+            recent_bodies: Duration::from_secs(30 * 24 * 3600),
             body_policy_threshold: 0,
             body_window: Duration::from_secs(183 * 24 * 3600),
             sync_window: Some(Duration::from_secs(183 * 24 * 3600)),
@@ -164,6 +164,10 @@ pub(crate) struct Inner {
     /// Foreground connection (Engine methods).
     pub fg: Mutex<Connection>,
     pub states: Mutex<HashMap<i64, AccountSyncState>>,
+    /// Per account: next poll or retry (epoch ms), and the last error.
+    pub checks: Mutex<HashMap<i64, (i64, Option<SyncError>)>>,
+    /// Accounts to poll without waiting for `Config::poll_interval`.
+    pub poll_now: Mutex<HashSet<i64>>,
     pub sender_wake: Notify,
     pub outbox_wake: Notify,
     pub account_wake: Mutex<HashMap<i64, Arc<Notify>>>,
@@ -172,6 +176,8 @@ pub(crate) struct Inner {
     /// Recently created actions, for undo after the row is gone.
     pub recent: Mutex<BTreeMap<i64, (i64, i64, actions::Payload)>>,
     pub prefetch_tx: mpsc::Sender<i64>,
+    /// The opened message: its own worker, so it does not wait for prefetch.
+    pub open_tx: mpsc::Sender<i64>,
     pub tasks: Mutex<HashMap<i64, tokio::task::JoinHandle<()>>>,
     pub handle: Handle,
     /// Draft keys with copied files but no draft row yet (`files::sweep`).
@@ -229,6 +235,7 @@ impl Engine {
     ) -> Self {
         let fg = tidemail_db::open(&db_path).expect("open database");
         let (prefetch_tx, prefetch_rx) = mpsc::channel(cfg.prefetch_queue.max(1));
+        let (open_tx, open_rx) = mpsc::channel(cfg.prefetch_queue.max(1));
         let inner = Arc::new(Inner {
             db_path,
             notifier,
@@ -237,12 +244,15 @@ impl Engine {
             clock: Clock::new(),
             fg: Mutex::new(fg),
             states: Mutex::default(),
+            checks: Mutex::default(),
+            poll_now: Mutex::default(),
             sender_wake: Notify::new(),
             outbox_wake: Notify::new(),
             account_wake: Mutex::default(),
             restore: Mutex::default(),
             recent: Mutex::default(),
             prefetch_tx,
+            open_tx,
             tasks: Mutex::default(),
             handle: handle.clone(),
             fresh_keys: Mutex::default(),
@@ -269,7 +279,8 @@ impl Engine {
                 }
                 tokio::spawn(queue::run(i.clone(), queue::Queue::Actions));
                 tokio::spawn(queue::run(i.clone(), queue::Queue::Outbox));
-                tokio::spawn(syncer::prefetch_loop(i, prefetch_rx));
+                tokio::spawn(syncer::prefetch_loop(i.clone(), prefetch_rx));
+                tokio::spawn(syncer::prefetch_loop(i, open_rx));
             });
         }
         Self {
@@ -348,8 +359,23 @@ impl Engine {
         }
     }
 
+    /// Fetch the body of the message on screen now.
+    pub fn fetch_body(&self, message_id: i64) {
+        let _ = self.inner.open_tx.try_send(message_id);
+    }
+
     pub fn status(&self) -> SyncStatus {
         self.inner.status()
+    }
+
+    /// Check every syncing account now, also one that waits after an error.
+    pub fn sync_now(&self) {
+        let ids: Vec<i64> = self.inner.tasks.lock().expect("lock").keys().copied().collect();
+        for id in ids {
+            self.inner.poll_now.lock().expect("lock").insert(id);
+            self.inner.set_state(id, AccountSyncState::Syncing);
+            self.inner.account_wake(id).notify_one();
+        }
     }
 
     /// Download older mail: the backfill lists back to `from` (epoch ms;
@@ -537,8 +563,23 @@ impl Inner {
         }
     }
 
+    /// Wider than the default window (30 days of slack: the first sync of a
+    /// big mailbox can run for days).
+    pub fn is_wider_window(&self, from: Option<i64>, now: i64) -> bool {
+        let default_from = self
+            .cfg
+            .sync_window
+            .map(|w| now - w.as_millis() as i64 - 30 * 86_400_000);
+        match (from, default_from) {
+            (_, None) => false,
+            (None, Some(_)) => true,
+            (Some(f), Some(d)) => f < d,
+        }
+    }
+
     pub fn status(&self) -> SyncStatus {
         let states = self.states.lock().expect("lock").clone();
+        let checks = self.checks.lock().expect("lock").clone();
         let conn = self.fg();
         let q = || -> Result<SyncStatus> {
             let rows = conn
@@ -588,16 +629,15 @@ impl Inner {
                         }
                     },
                 };
-                // Wider than the default window (30 days of slack: the first
-                // sync of a big mailbox can run for days).
-                let default_from = self
-                    .cfg
-                    .sync_window
-                    .map(|w| now - w.as_millis() as i64 - 30 * 86_400_000);
-                let older = match (from, default_from) {
-                    (_, None) => false,
-                    (None, Some(_)) => true,
-                    (Some(f), Some(d)) => f < d,
+                let older = self.is_wider_window(from, now);
+                let bodies_left = conn
+                    .prepare_cached(
+                        "SELECT count(*) FROM messages WHERE body_state = 0 AND account_id = ?1",
+                    )?
+                    .query_row([id], |r| r.get(0))?;
+                let (next_check_at, last_error) = match checks.get(&id) {
+                    Some((at, error)) => (Some(*at), error.clone()),
+                    None => (None, None),
                 };
                 accounts.push(AccountSync {
                     account_id: id,
@@ -608,6 +648,9 @@ impl Inner {
                         percent: p.clamp(0, 99) as u8,
                         older,
                     }),
+                    bodies_left,
+                    next_check_at,
+                    last_error,
                 });
             }
             let pending: u32 = conn
