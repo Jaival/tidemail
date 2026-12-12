@@ -688,21 +688,28 @@ impl Shell {
                 .gap_3()
                 .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child("Tidemail"))
                 .when(tabs, |d| d.child(tabs::render(&self.state, cx)))
-                .child(div().flex_1())
-                // The title bar drags the window on mouse down + move and
-                // marks itself a drag area; that ate clicks on the input's
-                // clear button. The slot keeps its clicks.
+                // The search box is 360 px wide, but gives way to the window
+                // buttons: the title bar never gets narrower than its content,
+                // so that content may ask for 200 px only.
                 .child(
                     div()
-                        .id("search-slot")
-                        // Narrow window: it gives way to the window buttons.
-                        .w(px(360.))
+                        .flex_1()
                         .min_w(px(200.))
-                        .occlude()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(self.search.clone()),
+                        .flex()
+                        .map(|d| if tabs { d.justify_end() } else { d.justify_center() })
+                        // The title bar drags the window on mouse down + move and
+                        // marks itself a drag area; that ate clicks on the input's
+                        // clear button. The slot keeps its clicks.
+                        .child(
+                            div()
+                                .id("search-slot")
+                                .w_full()
+                                .max_w(px(360.))
+                                .occlude()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(self.search.clone()),
+                        ),
                 )
-                .when(!tabs, |d| d.child(div().flex_1()))
                 .when(tabs, |d| d.child(div().w(px(12.))))
                 .text_color(c.fg),
         )
