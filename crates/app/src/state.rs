@@ -407,6 +407,17 @@ impl AppState {
             .or_else(|| self.accounts.iter().find(|a| !a.signed_out).map(|a| a.id))
     }
 
+    /// The first download of this account (`None`: of every account) is done.
+    /// A signed-out account does not download.
+    pub fn first_sync_done(&self, account_id: Option<i64>) -> bool {
+        self.status
+            .accounts
+            .iter()
+            .filter(|a| account_id.is_none_or(|id| id == a.account_id))
+            .filter(|a| !self.account(a.account_id).is_some_and(|a| a.signed_out))
+            .all(|a| a.last_sync_at.is_some() && a.backfill.as_ref().is_none_or(|b| b.older))
+    }
+
     /// Queue a message (sent after the 10 s undo window). On failure the
     /// message comes back in compose.
     pub fn send(&mut self, mail: OutgoingMail, cx: &mut Context<Self>) {

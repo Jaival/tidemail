@@ -330,12 +330,24 @@ impl Render for Results {
             .text_color(c.muted_fg)
             .child(match self.hits.len() {
                 1 => "1 result".to_string(),
+                // The query stops there: more mail can match.
+                n if n == LIMIT as usize => format!("Newest {n} results"),
                 n => format!("{n} results"),
             });
         let body = if let Some(e) = &self.error {
             note(format!("Search failed: {e}").into()).into_any_element()
         } else if self.hits.is_empty() {
-            note("No results".into()).into_any_element()
+            note("No results".into())
+                .flex_col()
+                .gap_2()
+                .px_4()
+                .child(
+                    div()
+                        .text_size(px(ui::TEXT_SM))
+                        .text_center()
+                        .child("Try from:, to:, label:, has:attachment, before: or after:"),
+                )
+                .into_any_element()
         } else {
             uniform_list(
                 "results",

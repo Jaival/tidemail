@@ -307,7 +307,11 @@ impl Shell {
         let Some(account_id) = account else {
             self.show_toast(
                 Toast {
-                    text: "Add a Gmail account first (Ctrl+K, Add account…)".into(),
+                    text: if self.state.read(cx).accounts.is_empty() {
+                        "Add a Gmail account first (Ctrl+K, Add account…)".into()
+                    } else {
+                        "Sign in to an account first (Ctrl+K, Sign in)".into()
+                    },
                     undo: None,
                     tone: Tone::Info,
                 },
