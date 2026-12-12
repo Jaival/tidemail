@@ -49,6 +49,7 @@ pub struct Reader {
     /// Message shown in full (default: the last).
     expanded: Option<i64>,
     body: Option<BodyView>,
+    strip_scroll: ScrollHandle,
     host: Option<Host>,
     /// The webview could not be created: bodies show as plain text.
     host_failed: bool,
@@ -116,6 +117,7 @@ impl Reader {
             thread: None,
             expanded: None,
             body: None,
+            strip_scroll: ScrollHandle::new(),
             host: None,
             host_failed: false,
             html_mode: false,
@@ -291,6 +293,10 @@ impl Reader {
             let _ = this.update(cx, |this, cx| {
                 this.loading = None;
                 if let Ok(Some((detail, message, body))) = loaded {
+                    // A long thread: show the messages next to the open one.
+                    if this.thread.as_ref().is_none_or(|t| t.thread.id != detail.thread.id) {
+                        this.strip_scroll.scroll_to_bottom();
+                    }
                     this.thread = Some(detail);
                     this.expanded = message;
                     this.body = body;
@@ -642,6 +648,7 @@ impl Reader {
             // Smaller while a reply is open under the thread.
             .max_h(relative(if self.compose_here() { 0.12 } else { 0.3 }))
             .overflow_y_scroll()
+            .track_scroll(&self.strip_scroll)
             .flex()
             .flex_col()
             .children(
