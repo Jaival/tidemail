@@ -176,6 +176,30 @@ pub fn list_threads(
     Ok(ThreadPage { items, next })
 }
 
+pub const SQL_UNREAD_UNIFIED: &str = "SELECT t.id FROM thread_labels tl \
+     JOIN threads t ON t.id = tl.thread_id WHERE tl.label_key = ?1 AND t.unread_count > 0 \
+     AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id = t.account_id AND a.signed_out = 1)";
+
+pub const SQL_UNREAD_ACCOUNT: &str = "SELECT t.id FROM thread_labels tl \
+     JOIN threads t ON t.id = tl.thread_id \
+     WHERE tl.account_id = ?2 AND tl.label_key = ?1 AND t.unread_count > 0 \
+     AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id = t.account_id AND a.signed_out = 1)";
+
+/// Ids of every unread thread in a view (for "mark all read"). Not those of
+/// signed-out accounts: they are read-only.
+pub fn unread_thread_ids(conn: &Connection, view: &View) -> Result<Vec<i64>> {
+    match view.account_id {
+        None => conn
+            .prepare_cached(SQL_UNREAD_UNIFIED)?
+            .query_map(params![view.label_key], |r| r.get(0))?
+            .collect(),
+        Some(acct) => conn
+            .prepare_cached(SQL_UNREAD_ACCOUNT)?
+            .query_map(params![view.label_key, acct], |r| r.get(0))?
+            .collect(),
+    }
+}
+
 pub fn get_thread(conn: &Connection, thread_id: i64) -> Result<Option<ThreadDetail>> {
     let thread = conn
         .prepare_cached(&format!(
@@ -380,6 +404,29 @@ mod tests {
         );
     }
 
+    #[test]
+    fn unread_thread_ids_skip_read_threads_and_signed_out_accounts() {
+        let conn = crate::open_in_memory().unwrap();
+        conn.execute_batch(
+            "INSERT INTO accounts (id, email, color, sort_order, signed_out)
+               VALUES (1, 'a@x.io', '#1', 0, 0), (2, 'b@x.io', '#2', 1, 1), (3, 'c@x.io', '#3', 2, 0);
+             INSERT INTO threads (id, account_id, gmail_id, last_date, subject, snippet, participants,
+                                  message_count, unread_count, has_attachment, is_starred)
+               VALUES (1, 1, 't1', 0, '', '', '', 1, 1, 0, 0), (2, 1, 't2', 0, '', '', '', 1, 0, 0, 0),
+                      (3, 2, 't3', 0, '', '', '', 1, 1, 0, 0), (4, 3, 't4', 0, '', '', '', 1, 1, 0, 0);
+             INSERT INTO thread_labels (thread_id, account_id, label_key, last_date)
+               VALUES (1, 1, 'INBOX', 0), (2, 1, 'INBOX', 0), (3, 2, 'INBOX', 0), (4, 3, 'INBOX', 0);",
+        )
+        .unwrap();
+        let ids = |account_id| {
+            let view = View { label_key: "INBOX".into(), account_id };
+            unread_thread_ids(&conn, &view).unwrap()
+        };
+        assert_eq!(ids(None), [4, 1]);
+        assert_eq!(ids(Some(1)), [1]);
+        assert!(ids(Some(2)).is_empty());
+    }
+
     fn plan(conn: &Connection, sql: &str) -> String {
         let mut st = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
         let n = st.parameter_count();
@@ -405,6 +452,8 @@ mod tests {
         let conn = crate::open_in_memory().unwrap();
         assert_no_scan(&conn, SQL_LIST_UNIFIED);
         assert_no_scan(&conn, SQL_LIST_ACCOUNT);
+        assert_no_scan(&conn, SQL_UNREAD_UNIFIED);
+        assert_no_scan(&conn, SQL_UNREAD_ACCOUNT);
     }
 
     /// Reads only unread threads (partial index), then their labels by index.

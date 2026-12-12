@@ -637,6 +637,9 @@ impl Render for Shell {
                     cx,
                 )
             }))
+            .on_action(cx.listener(|this, _: &MarkAllRead, _, cx| {
+                this.state.update(cx, |s, cx| s.mark_all_read(cx))
+            }))
             .relative()
             .child(self.title_bar(cx))
             .child(self.body(cx))
@@ -721,6 +724,22 @@ impl Shell {
                         .text_size(px(ui::TEXT_SM))
                         .text_color(c.muted_fg)
                         .child(format!("{unread} unread")),
+                )
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .id("mark-all-read")
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_size(px(ui::TEXT_SM))
+                        .text_color(c.muted_fg)
+                        .hover(|d| d.bg(c.border).text_color(c.fg))
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(MarkAllRead), cx)
+                        })
+                        .child("Mark all read"),
                 )
             })
     }

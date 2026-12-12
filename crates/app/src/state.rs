@@ -310,6 +310,30 @@ impl AppState {
         .detach();
     }
 
+    /// Mark every unread thread in the current view read, with an undo toast.
+    /// Not while search results hide the view.
+    pub fn mark_all_read(&mut self, cx: &mut Context<Self>) {
+        if self.searching {
+            return;
+        }
+        let view = self.nav.view.clone();
+        let task = self.db.read(cx, move |c| read::unread_thread_ids(c, &view));
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(ids) if ids.is_empty() => {}
+                Ok(ids) => {
+                    let text = format!("Marked {} read", ids.len());
+                    this.apply(ActionKind::MarkRead, ids, Some(text.into()), cx);
+                }
+                Err(e) => cx.emit(StateEvent::ActionFailed {
+                    text: format!("Mark all read failed: {e}").into(),
+                }),
+            });
+        })
+        .detach();
+    }
+
     pub fn undo(&mut self, action_ids: Vec<i64>, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
         let task = cx.background_spawn(async move { engine.undo_action(&action_ids) });

@@ -290,6 +290,7 @@ fn shortcut_action(keys: &str) -> Option<Box<dyn Action>> {
         "#" => Box::new(Trash),
         "s" => Box::new(ToggleStar),
         "u" => Box::new(ToggleRead),
+        "Shift+U" => Box::new(MarkAllRead),
         "l" => Box::new(PickLabel),
         "v" => Box::new(PickMove),
         "/" => Box::new(FocusSearch),
