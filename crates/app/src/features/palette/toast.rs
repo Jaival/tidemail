@@ -124,7 +124,7 @@ pub fn content(
                     .items_center()
                     .gap_1()
                     .px_1()
-                    .rounded(px(4.))
+                    .rounded(px(ui::RADIUS_SM))
                     .cursor_pointer()
                     .hover(|d| d.bg(c.hover))
                     .text_color(c.accent)
@@ -142,7 +142,7 @@ pub fn content(
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(4.))
+                .rounded(px(ui::RADIUS_SM))
                 .cursor_pointer()
                 .hover(|d| d.bg(c.hover))
                 .child(ui::icon("icons/tide-close.svg", 14., c.muted_fg))
@@ -155,7 +155,7 @@ pub fn card(content: Div, tone: Tone, cx: &App) -> Div {
     let c = colors(cx);
     div()
         .relative()
-        .rounded(px(8.))
+        .rounded(px(ui::RADIUS_LG))
         .border_1()
         .border_color(c.border)
         .bg(c.chrome)
@@ -169,7 +169,7 @@ pub fn card(content: Div, tone: Tone, cx: &App) -> Div {
                 .top_0()
                 .bottom_0()
                 .w(px(20.))
-                .rounded_l(px(7.))
+                .rounded_l(px(ui::RADIUS_LG - 1.))
                 .bg(tone_color(tone, cx)),
         )
         .child(
@@ -179,7 +179,7 @@ pub fn card(content: Div, tone: Tone, cx: &App) -> Div {
                 .pl_3()
                 .pr_2()
                 .py_2()
-                .rounded_r(px(7.))
+                .rounded_r(px(ui::RADIUS_LG - 1.))
                 .bg(c.chrome)
                 .child(content),
         )

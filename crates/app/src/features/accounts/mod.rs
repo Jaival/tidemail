@@ -195,7 +195,7 @@ impl AccountsPanel {
             .flex_col()
             .gap(px(8.))
             .p(px(12.))
-            .rounded(px(8.))
+            .rounded(px(ui::RADIUS))
             .border_1()
             .border_color(c.border)
             .child(
@@ -300,7 +300,7 @@ impl Render for AccountsPanel {
             .flex_col()
             .gap(px(4.))
             .p(px(12.))
-            .rounded(px(8.))
+            .rounded(px(ui::RADIUS))
             .bg(c.chrome)
             .text_size(px(ui::TEXT_SM))
             .child(
@@ -327,7 +327,7 @@ impl Render for AccountsPanel {
             .max_h(max_h)
             .flex()
             .flex_col()
-            .rounded(px(10.))
+            .rounded(px(ui::RADIUS_LG))
             .border_1()
             .border_color(c.border)
             .bg(c.bg)

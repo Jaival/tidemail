@@ -737,7 +737,7 @@ impl Shell {
                         .id("mark-all-read")
                         .px_2()
                         .py_1()
-                        .rounded_md()
+                        .rounded(px(ui::RADIUS))
                         .cursor_pointer()
                         .text_size(px(ui::TEXT_SM))
                         .text_color(c.muted_fg)

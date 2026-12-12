@@ -144,7 +144,7 @@ impl Render for Search {
             .px_2()
             .flex()
             .items_center()
-            .rounded(theme.radius)
+            .rounded(px(ui::RADIUS))
             .bg(crate::theme::colors(cx).field)
             .border_1()
             .border_color(theme.input)

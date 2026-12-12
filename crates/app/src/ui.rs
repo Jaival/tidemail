@@ -7,6 +7,12 @@ use gpui_kit::{prelude::FluentBuilder, *};
 
 use crate::theme::{colors, Colors};
 
+/// Corner radii in px: keys and small chips; rows, buttons and inputs; panels
+/// and the toast. Dots, pills, hairlines and the theme pictures have their own.
+pub const RADIUS_SM: f32 = 4.0;
+pub const RADIUS: f32 = 6.0;
+pub const RADIUS_LG: f32 = 10.0;
+
 /// Text sizes in px.
 pub const TEXT_XS: f32 = 11.0;
 pub const TEXT_SM: f32 = 12.0;
@@ -50,7 +56,7 @@ pub fn icon_button_in(
         .flex_none()
         .items_center()
         .justify_center()
-        .rounded(px(6.))
+        .rounded(px(RADIUS))
         .cursor_pointer()
         .hover(|d| d.bg(c.hover))
         .child(icon(path, 16., color))
@@ -67,7 +73,7 @@ pub fn key(k: &'static str, c: &Colors) -> Div {
         .flex_none()
         .items_center()
         .justify_center()
-        .rounded(px(4.))
+        .rounded(px(RADIUS_SM))
         .border_1()
         .border_color(c.border)
         .text_size(px(TEXT_XS))
@@ -180,7 +186,7 @@ pub fn button(
         .px(px(14.))
         .flex()
         .items_center()
-        .rounded(px(6.))
+        .rounded(px(RADIUS))
         .text_size(px(TEXT_SM))
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()

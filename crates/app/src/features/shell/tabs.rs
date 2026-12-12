@@ -25,7 +25,7 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
             .flex()
             .items_center()
             .gap_1p5()
-            .rounded(px(6.))
+            .rounded(px(ui::RADIUS))
             .cursor_pointer()
             .when(active, |d| d.bg(c.selection).text_color(c.fg))
             .when(!active, |d| {
