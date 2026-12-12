@@ -896,6 +896,27 @@ mod tests {
         assert!(!state.needs_sign_in(&fine));
     }
 
+    #[test]
+    fn first_sync_is_done_per_account() {
+        let (mut state, _dir) = for_test();
+        let sync = |account_id, last_sync_at, backfill: Option<bool>| tidemail_db::types::AccountSync {
+            account_id,
+            last_sync_at,
+            backfill: backfill.map(|older| tidemail_db::types::Backfill { percent: 1, older }),
+            ..Default::default()
+        };
+        state.status.accounts = vec![
+            sync(1, Some(1), None),
+            sync(2, Some(1), Some(true)),
+            sync(3, Some(1), Some(false)),
+        ];
+        assert!(state.first_sync_done(Some(1)));
+        // Older mail on request: the first download was done before.
+        assert!(state.first_sync_done(Some(2)));
+        assert!(!state.first_sync_done(Some(3)));
+        assert!(!state.first_sync_done(None));
+    }
+
     #[gpui_kit::test]
     fn collapse_saves_without_settings_changed(cx: &mut TestAppContext) {
         let (state, dir) = for_test();
