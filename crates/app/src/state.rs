@@ -144,6 +144,9 @@ pub struct AppState {
     /// Unread threads per account and label; reloaded with `labels`.
     pub unread: Vec<UnreadCount>,
     pub nav: Nav,
+    /// Account whose Starred / Sent / Drafts rows the sidebar shows. A label
+    /// does not change it: the labels below would move under the mouse.
+    pub open_account: Option<i64>,
     /// Current thread: selected in the list, shown by the reader.
     pub selected: Option<i64>,
     /// The reader is on screen. With `ReaderPlacement::Replace` it replaces the list.
@@ -190,6 +193,7 @@ impl AppState {
             labels,
             unread,
             nav: Nav::inbox(),
+            open_account: None,
             selected: None,
             reading: false,
             searching: false,
@@ -236,6 +240,9 @@ impl AppState {
 
     pub fn navigate(&mut self, nav: Nav, cx: &mut Context<Self>) {
         if self.nav != nav {
+            if !nav.view.label_key.starts_with("u:") {
+                self.open_account = nav.view.account_id;
+            }
             self.nav = nav;
             self.selected = None;
             cx.emit(StateEvent::NavChanged);
