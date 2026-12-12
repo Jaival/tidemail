@@ -7,10 +7,17 @@ Branch `phase3`, pushed 2026-12-11 (no PR yet). History of every phase (benches,
 - Phase 3 "Compose" slices 0-8 (slice 8 autocomplete: `f1ed455`). Decisions: `docs/adr/0004-compose-and-drafts.md`.
 - Fix plans 001-011 and 013 (`plans/README.md` has the status rows).
 - UX fixes from the user's real-Gmail test: no-accounts screen `08c8118`, collapsible sidebar `7b1ba62`, toasts `1efa897`, compose formatting `5885b4b`, copy/menu in HTML mail `650e79e`, sign-out keep-or-delete `0f29593` (migration 0015), new-mail notifications `18da0cf`.
-- Duplicate-send check (#7, replaces plan 012 Phase B): every message is sent through a Gmail draft. After a lost answer the retry sends the same draft again; "not found" means it was sent (`send_through_draft` in `crates/sync/src/outbox.rs`, migration 0016). Tested with the fake Gmail; a normal send with the new build is not yet checked on the real account.
+- Duplicate-send check (#7, replaces plan 012 Phase B): every message is sent through a Gmail draft. After a lost answer the retry sends the same draft again; "not found" means it was sent (`send_through_draft` in `crates/sync/src/outbox.rs`, migration 0016). Tested with the fake Gmail; a normal send with the build of 2026-12-12 is not yet checked on the real account.
 - Audience decided (2026-12-10): the app is for the user only. OAuth app set to "In production" (unverified) on 2026-12-11; signed in again with a production token.
 - Privacy policy and homepage published from branch `gh-pages`: <https://jaival.github.io/tidemail/>, <https://jaival.github.io/tidemail/privacy.html> (source `docs/privacy.md`).
 - Sign in offered when Google refuses the token (`ff0e4ac`, #5). Search clear button in the title bar (`0cf3de5`, #6; checked by eye 2026-12-11).
+
+- Sync speed (2026-12-12): real quota costs at 170 units/s, no fixed pause, list first, then 30 days of bodies, then "Synced"; the rest in the background. Measured limits: `docs/research/gmail-quota-and-sync-speed.md`.
+- Sync details panel (click the status line or Ctrl+K), "Sync now" there, in Ctrl+K and on F5.
+- #9: transactions take the write lock first. #10: a sign-in without the Gmail permission says so, also in the browser. #11: Enter in search waits for the running query. #8 is not a bug: the plain part is the typed text, HTML hides leading spaces.
+- Mark all read in view (Shift+U, button in the list header), from branch `mark-all-read`.
+
+- End-of-phase gate (2026-12-12): release build done; build, clippy and tests pass. Bench: all app budgets pass except the first launch of a new exe (1.5 s, as after every build). "Search per keystroke" fails at p95 44 ms (budget 30): the PC, not the code. The 2026-11-24 code, which passed then, also gives 44 ms today on the same `bench.db`. Run the bench again before the PR.
 
 ## Plan 012 Phase A results (real account, 2026-12-11)
 
@@ -31,12 +38,8 @@ Reported by the user or read back from Gmail with the Gmail connector.
 Order decided 2026-12-11.
 
 1. #7: after the next release build, send one new message and one reply from the real account (each must arrive once, no draft left). Then close #7 and set plan 012 DONE.
-2. Sync speed (`docs/research/gmail-quota-and-sync-speed.md`): real quota costs, no fixed pause between batches. List all mail first, then bodies of the last 30 days, then show "Synced"; the other bodies (6 months) follow in the background.
-3. Sync details panel (click the status line): last sync and next check, bodies left, window and backfill %, last error with its time. "Sync now" in the panel, in Ctrl+K and on F5.
-4. #9 (`prefetch: database is locked`), #8 (stray spaces in the plain-text part), a re-sanitize test, #10 (failed sign-in says "Signed in" and "Offline"), #11 (Enter right after typing in search).
-5. Branch `mark-all-read` (`81916d5`, Shift+U): review, rebase on `phase3`, run the checks, merge.
-6. End-of-phase gate: release build and bench.
-7. Plan 014: on or after 2026-12-19, sync must still work without a new sign-in (Testing tokens expired after 7 days). Then set plan 014 DONE.
+2. By eye with the same build: the status line and the Sync details panel on the real account.
+3. Plan 014: on or after 2026-12-19, sync must still work without a new sign-in (Testing tokens expired after 7 days). Then set plan 014 DONE.
 
 ## Open decisions
 

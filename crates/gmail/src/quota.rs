@@ -1,7 +1,7 @@
-//! Per-account token bucket. Starts at 250 quota units per second (the
-//! documented Gmail per-user limit) and adapts: a quota error halves the rate,
-//! then it creeps back up. Some projects get a lower "units per minute per
-//! user" limit than documented.
+//! Per-account token bucket. Gmail documents 6,000 units per minute and user;
+//! measured, it accepts about 10,000 (docs/research/gmail-quota-and-sync-speed.md).
+//! The bucket starts at that rate and adapts: a quota error lowers the rate by
+//! a quarter, then it creeps back up.
 
 use std::time::{Duration, Instant};
 
@@ -29,11 +29,16 @@ pub mod cost {
     pub const DRAFTS_DELETE: u32 = 10;
 }
 
-const UNITS_PER_SECOND: f64 = 250.0;
-/// Floor of the adaptive rate.
-const MIN_RATE: f64 = 10.0;
+const UNITS_PER_SECOND: f64 = 170.0;
+/// Floor of the adaptive rate: half the documented limit.
+const MIN_RATE: f64 = 50.0;
+/// Quota errors within this time count once: Gmail can refuse everything for
+/// some seconds, which says nothing new about the rate.
+const SLOW_DOWN_GAP: Duration = Duration::from_secs(10);
 /// Rate regained per second without a quota error (units/s per s).
-const RECOVERY: f64 = 0.5;
+const RECOVERY: f64 = 1.0;
+/// Factor on the rate after a quota error.
+const SLOW_DOWN: f64 = 0.75;
 
 /// Calls up to this many units (a send is the largest) may overdraw the bucket.
 const SMALL: f64 = 100.0;
@@ -44,7 +49,7 @@ struct State {
     tokens: f64,
     at: Instant,
     rate: f64,
-    /// Last `slow_down`; errors within a second count once (one batch).
+    /// Last `slow_down` that lowered the rate (`SLOW_DOWN_GAP`).
     slowed: Option<Instant>,
 }
 
@@ -101,16 +106,15 @@ impl Quota {
         }
     }
 
-    /// Gmail said the quota is used up: halve the rate and empty the bucket.
+    /// Gmail said the quota is used up: lower the rate and empty the bucket.
     pub async fn slow_down(&self) {
         let mut s = self.state.lock().await;
         let now = Instant::now();
-        if s.slowed.is_some_and(|t| now.duration_since(t) < Duration::from_secs(1)) {
-            return;
+        if s.slowed.is_none_or(|t| now.duration_since(t) >= SLOW_DOWN_GAP) {
+            s.slowed = Some(now);
+            s.rate = (s.rate * SLOW_DOWN).max(MIN_RATE);
         }
-        s.slowed = Some(now);
-        s.rate = (s.rate / 2.0).max(MIN_RATE);
-        s.tokens = 0.0;
+        s.tokens = s.tokens.min(0.0);
         s.at = now;
     }
 
@@ -140,12 +144,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn slow_down_halves_once_per_burst_and_has_a_floor() {
+    async fn slow_down_counts_once_per_burst_and_has_a_floor() {
         let q = Quota::new(100.0);
         q.slow_down().await;
         q.slow_down().await; // same batch: ignored
-        assert!((q.rate().await - 50.0).abs() < 0.1);
-        let q = Quota::new(12.0);
+        assert!((q.rate().await - 75.0).abs() < 0.1);
+        let q = Quota::new(55.0);
         q.slow_down().await;
         assert!((q.rate().await - MIN_RATE).abs() < 0.1);
     }
