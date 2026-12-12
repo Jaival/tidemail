@@ -173,7 +173,7 @@ impl Picker {
             .when(ix == self.selected, |d| d.bg(c.selection))
             .hover(|d| d.bg(c.hover))
             .child(div().size(px(14.)).flex_none().when(item.checked, |d| {
-                d.child(ui::icon("icons/check.svg", 14., c.accent))
+                d.child(ui::icon("icons/tide-check.svg", 14., c.accent))
             }))
             .when_some(item.dot, |d, color| d.child(ui::dot(Some(color), 8.)))
             .child(

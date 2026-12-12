@@ -22,10 +22,13 @@ Picked from four directions (`docs/design/prototypes/icons.html`): Lucide as it 
 
 - **Signature:** water rises in the icon of the selected folder. The Inbox is the logo's envelope; Compose writes on
   a wave.
-- 14 own icons for mail (`docs/design/icons/`, plan 018). General icons (arrows, check, close, text formatting) stay
-  Lucide, at stroke 1.8, so both sets have the same line weight.
+- Every icon in the app is our own (`docs/design/icons/`). The general icons (arrows, check, close, toasts, text
+  formatting) were Lucide at first; redrawn the same day at the user's request. The window buttons stay as Windows
+  draws them.
 - **Drawing rules:** 20 x 20 grid, stroke 1.5, round caps and joins, no fill. Straight edges on .25 or .75, so they
   are sharp at 125 % scale (16 px = 20 device pixels). One colour: GPUI uses only the alpha of the SVG.
+  Exceptions: Bold has stroke 2, the digits of the numbered list 1.25.
+- **Tones:** info and success are circles, an error is a triangle, so the shape tells them apart without the colour.
 - **States:** selected folder = water (`-on`). Starred mail = full star (`tide-star-fill`). Do not use water for any
   other state.
 - Rejected: Fluent (makes the app look like Outlook), Phosphor (not its own, no good "Move to").

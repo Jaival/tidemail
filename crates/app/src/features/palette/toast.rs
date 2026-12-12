@@ -99,9 +99,9 @@ pub fn content(
 ) -> Div {
     let c = colors(cx);
     let icon = match toast.tone {
-        Tone::Info => "icons/info.svg",
-        Tone::Success => "icons/circle-check.svg",
-        Tone::Error => "icons/circle-alert.svg",
+        Tone::Info => "icons/tide-info.svg",
+        Tone::Success => "icons/tide-done.svg",
+        Tone::Error => "icons/tide-alert.svg",
     };
     div()
         .flex()
@@ -145,7 +145,7 @@ pub fn content(
                 .rounded(px(4.))
                 .cursor_pointer()
                 .hover(|d| d.bg(c.hover))
-                .child(ui::icon("icons/x.svg", 14., c.muted_fg))
+                .child(ui::icon("icons/tide-close.svg", 14., c.muted_fg))
                 .on_click(on_close),
         )
 }

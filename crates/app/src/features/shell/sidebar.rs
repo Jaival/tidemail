@@ -82,9 +82,9 @@ fn heading(
     let c = colors(cx);
     let state = state.clone();
     let chevron = if collapsed {
-        "icons/chevron-right.svg"
+        "icons/tide-chevron-right.svg"
     } else {
-        "icons/chevron-down.svg"
+        "icons/tide-chevron-down.svg"
     };
     div()
         .id(text)

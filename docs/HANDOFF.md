@@ -22,7 +22,7 @@ Phase 3 goes to `main` with PR #4 (2026-12-12). History of every phase (benches,
 - End-of-phase gate (2026-12-12): release build done; build, clippy and tests pass. Bench: all app budgets pass except the first launch of a new exe (1.5 s, as after every build). "Search per keystroke" fails at p95 44 ms (budget 30): the PC, not the code. The 2026-11-24 code, which passed then, also gives 44 ms today on the same `bench.db`. The user accepted this for the merge (2026-12-12).
 
 - Paper layout removed (2026-12-12, plan 017, asked for by the user): Tide and Command remain; its colours are the themes "Paper dark" and "Paper" (ADR 0002, amended).
-- Own mail icons (2026-12-12, plan 018): `crates/app/assets/icons/tide-*.svg`, sources in `docs/design/icons/`, rules in `DESIGN.md`. Checked in the app at 125 % scale, not at 100 %. Compose, Reply, Reply all and Forward icons are in the assets for plan 015. Bench: every budget passes except cold launch, which missed 400 ms in most runs for both this code and `c207172`, measured in turns on the same PC (2026-12-12).
+- Own icons everywhere (2026-12-12, plan 018; the last Lucide ones replaced at the user's request): `crates/app/assets/icons/tide-*.svg`, sources in `docs/design/icons/`, rules in `DESIGN.md`. Checked in the app at 125 % scale, not at 100 %. Compose, Reply, Reply all and Forward icons are in the assets for plan 015. Bench: every budget passes except cold launch, which missed 400 ms in most runs for both this code and `c207172`, measured in turns on the same PC (2026-12-12).
 
 ## Plan 012 Phase A results (real account, 2026-12-11)
 

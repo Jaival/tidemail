@@ -1,6 +1,5 @@
-//! App assets: the `gpui-kit` component icons, and our own in `assets/icons`.
-//! `tide-*` are Tidemail's drawings (rules: `DESIGN.md`). The others are Lucide
-//! (ISC licence next to them) with a 1.8 stroke, so both have the same weight.
+//! App assets: Tidemail's own icons in `assets/icons` (drawing rules:
+//! `DESIGN.md`), over the `gpui-kit` component icons.
 
 use std::borrow::Cow;
 
@@ -8,30 +7,30 @@ use gpui_kit::{AssetSource, SharedString};
 
 /// Our icons by name; they win over the kit's. `Icon::path` takes `icons/<name>.svg`.
 const EXTRA: &[(&str, &[u8])] = &[
-    ("icons/bold.svg", include_bytes!("../assets/icons/bold.svg")),
-    ("icons/check.svg", include_bytes!("../assets/icons/check.svg")),
-    ("icons/chevron-down.svg", include_bytes!("../assets/icons/chevron-down.svg")),
-    ("icons/chevron-right.svg", include_bytes!("../assets/icons/chevron-right.svg")),
-    ("icons/circle-alert.svg", include_bytes!("../assets/icons/circle-alert.svg")),
-    ("icons/circle-check.svg", include_bytes!("../assets/icons/circle-check.svg")),
-    ("icons/code.svg", include_bytes!("../assets/icons/code.svg")),
-    ("icons/info.svg", include_bytes!("../assets/icons/info.svg")),
-    ("icons/italic.svg", include_bytes!("../assets/icons/italic.svg")),
-    ("icons/link.svg", include_bytes!("../assets/icons/link.svg")),
-    ("icons/list.svg", include_bytes!("../assets/icons/list.svg")),
-    ("icons/list-ordered.svg", include_bytes!("../assets/icons/list-ordered.svg")),
-    ("icons/text-quote.svg", include_bytes!("../assets/icons/text-quote.svg")),
-    ("icons/x.svg", include_bytes!("../assets/icons/x.svg")),
+    ("icons/tide-alert.svg", include_bytes!("../assets/icons/tide-alert.svg")),
     ("icons/tide-archive.svg", include_bytes!("../assets/icons/tide-archive.svg")),
     ("icons/tide-attach.svg", include_bytes!("../assets/icons/tide-attach.svg")),
+    ("icons/tide-bold.svg", include_bytes!("../assets/icons/tide-bold.svg")),
+    ("icons/tide-bullets.svg", include_bytes!("../assets/icons/tide-bullets.svg")),
+    ("icons/tide-check.svg", include_bytes!("../assets/icons/tide-check.svg")),
+    ("icons/tide-chevron-down.svg", include_bytes!("../assets/icons/tide-chevron-down.svg")),
+    ("icons/tide-chevron-right.svg", include_bytes!("../assets/icons/tide-chevron-right.svg")),
+    ("icons/tide-close.svg", include_bytes!("../assets/icons/tide-close.svg")),
+    ("icons/tide-code.svg", include_bytes!("../assets/icons/tide-code.svg")),
     ("icons/tide-compose.svg", include_bytes!("../assets/icons/tide-compose.svg")),
+    ("icons/tide-done.svg", include_bytes!("../assets/icons/tide-done.svg")),
     ("icons/tide-drafts.svg", include_bytes!("../assets/icons/tide-drafts.svg")),
     ("icons/tide-drafts-on.svg", include_bytes!("../assets/icons/tide-drafts-on.svg")),
     ("icons/tide-forward.svg", include_bytes!("../assets/icons/tide-forward.svg")),
     ("icons/tide-inbox.svg", include_bytes!("../assets/icons/tide-inbox.svg")),
     ("icons/tide-inbox-on.svg", include_bytes!("../assets/icons/tide-inbox-on.svg")),
+    ("icons/tide-info.svg", include_bytes!("../assets/icons/tide-info.svg")),
+    ("icons/tide-italic.svg", include_bytes!("../assets/icons/tide-italic.svg")),
     ("icons/tide-label.svg", include_bytes!("../assets/icons/tide-label.svg")),
+    ("icons/tide-link.svg", include_bytes!("../assets/icons/tide-link.svg")),
     ("icons/tide-move.svg", include_bytes!("../assets/icons/tide-move.svg")),
+    ("icons/tide-numbers.svg", include_bytes!("../assets/icons/tide-numbers.svg")),
+    ("icons/tide-quote.svg", include_bytes!("../assets/icons/tide-quote.svg")),
     ("icons/tide-reply.svg", include_bytes!("../assets/icons/tide-reply.svg")),
     ("icons/tide-replyall.svg", include_bytes!("../assets/icons/tide-replyall.svg")),
     ("icons/tide-search.svg", include_bytes!("../assets/icons/tide-search.svg")),
@@ -41,6 +40,8 @@ const EXTRA: &[(&str, &[u8])] = &[
     ("icons/tide-star-fill.svg", include_bytes!("../assets/icons/tide-star-fill.svg")),
     ("icons/tide-star-on.svg", include_bytes!("../assets/icons/tide-star-on.svg")),
     ("icons/tide-trash.svg", include_bytes!("../assets/icons/tide-trash.svg")),
+    // The kit's name for the clear button of an input.
+    ("icons/close.svg", include_bytes!("../assets/icons/tide-close.svg")),
 ];
 
 pub struct Assets;
