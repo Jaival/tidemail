@@ -10,6 +10,7 @@ mod mime;
 mod quota;
 mod tokens;
 mod types;
+mod upload;
 
 use std::path::{Path, PathBuf};
 
@@ -20,6 +21,7 @@ pub use mime::{decode_base64url, extract_bodies, list_attachments, AttachmentInf
 pub use quota::{cost, Quota};
 pub use tokens::{KeyringStore, RefreshStore, TokenSource};
 pub use types::*;
+pub use upload::Upload;
 
 pub const SCOPE: &str = "https://www.googleapis.com/auth/gmail.modify";
 

@@ -381,7 +381,7 @@ async fn drafts_endpoints_send_raw_and_thread() {
         .respond_with(ResponseTemplate::new(200).set_body_json(draft.clone()))
         .mount(&server)
         .await;
-    assert_eq!(c.create_draft(b"hi", Some("t1")).await.unwrap().id, "r1");
+    assert_eq!(c.create_draft(b"hi", Some("t1"), &Upload::default()).await.unwrap().id, "r1");
 
     Mock::given(method("PUT"))
         .and(path(format!("{api}/drafts/r1")))
@@ -397,7 +397,7 @@ async fn drafts_endpoints_send_raw_and_thread() {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "m1", "threadId": "t1"})))
         .mount(&server)
         .await;
-    assert_eq!(c.send_draft("r1", b"hi", None).await.unwrap().id, "m1");
+    assert_eq!(c.send_draft("r1", b"hi", None, &Upload::default()).await.unwrap().id, "m1");
 
     Mock::given(method("DELETE"))
         .and(path(format!("{api}/drafts/r1")))
@@ -457,9 +457,9 @@ body
             .await;
     }
     c.send_message(raw, Some("t1")).await.unwrap();
-    c.create_draft(raw, Some("t1")).await.unwrap();
+    c.create_draft(raw, Some("t1"), &Upload::default()).await.unwrap();
     c.update_draft("r1", raw, Some("t1")).await.unwrap();
-    c.send_draft("r1", raw, Some("t1")).await.unwrap();
+    c.send_draft("r1", raw, Some("t1"), &Upload::default()).await.unwrap();
 }
 
 #[tokio::test]

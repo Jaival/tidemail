@@ -21,7 +21,7 @@ use tidemail_db::rusqlite::{params, Connection, OptionalExtension};
 use tidemail_db::types::{OutgoingMail, ReplyKind, ReplyRef};
 use tidemail_db::write;
 
-use crate::api::{ApiError, Format, GmailApi, RemoteDraft, RemoteMessage};
+use crate::api::{ApiError, Format, GmailApi, RemoteDraft, RemoteMessage, Upload};
 use crate::{files, outbox, store, Error, Inner, Result};
 
 /// Discard can be undone this long.
@@ -400,10 +400,10 @@ pub(crate) async fn push_due(
         let result = match &draft {
             Some(d) => match api.drafts_update(d, &raw, thread.as_deref()).await {
                 // Deleted in Gmail meanwhile: make it again.
-                Err(ApiError::NotFound) => api.drafts_create(&raw, thread.as_deref()).await,
+                Err(ApiError::NotFound) => api.drafts_create(&raw, thread.as_deref(), &Upload::default()).await,
                 r => r,
             },
-            None => api.drafts_create(&raw, thread.as_deref()).await,
+            None => api.drafts_create(&raw, thread.as_deref(), &Upload::default()).await,
         };
         let saved = match result {
             Ok(saved) => saved,

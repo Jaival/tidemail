@@ -53,6 +53,8 @@ pub struct FakeState {
     /// Gmail starts a new thread for the next send (e.g. changed subject).
     pub send_new_thread: bool,
     pub fail_send: Option<ApiError>,
+    /// Uploads take time and report progress.
+    pub slow_upload: bool,
     /// The next `drafts_send` sends, but answers with this error (e.g. a
     /// timeout after Gmail took the message).
     pub send_then_fail: Option<ApiError>,
@@ -94,6 +96,7 @@ impl FakeGmail {
             sent: vec![],
             sent_threads: vec![],
             send_new_thread: false,
+            slow_upload: false,
             fail_send: None,
             send_then_fail: None,
             drafts: vec![],
@@ -421,7 +424,13 @@ impl GmailApi for FakeGmail {
             .collect())
     }
 
-    async fn drafts_create(&self, raw: &[u8], thread_id: Option<&str>) -> ApiResult<RemoteDraft> {
+    async fn drafts_create(
+        &self,
+        raw: &[u8],
+        thread_id: Option<&str>,
+        upload: &Upload,
+    ) -> ApiResult<RemoteDraft> {
+        self.upload(upload).await;
         let n = {
             let mut s = self.st();
             Self::check_online(&s)?;
@@ -461,7 +470,14 @@ impl GmailApi for FakeGmail {
 
     /// As Gmail does (checked 2026-12-11): the draft and its message go, the
     /// sent message has a new id.
-    async fn drafts_send(&self, id: &str, raw: &[u8], thread_id: Option<&str>) -> ApiResult<MessageRef> {
+    async fn drafts_send(
+        &self,
+        id: &str,
+        raw: &[u8],
+        thread_id: Option<&str>,
+        upload: &Upload,
+    ) -> ApiResult<MessageRef> {
+        self.upload(upload).await;
         self.draft_call(format!("send {id}"))?;
         let (n, new_thread) = {
             let mut s = self.st();
@@ -514,6 +530,17 @@ impl GmailApi for FakeGmail {
 }
 
 impl FakeGmail {
+    /// With `slow_upload`: a second at half of the upload, a second at its end.
+    async fn upload(&self, upload: &Upload) {
+        if !self.st().slow_upload {
+            return;
+        }
+        for percent in [(upload.from + upload.to) / 2, upload.to] {
+            upload.percent.store(percent, std::sync::atomic::Ordering::Relaxed);
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    }
+
     fn draft_call(&self, call: String) -> ApiResult<()> {
         let mut s = self.st();
         Self::check_online(&s)?;

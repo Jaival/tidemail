@@ -11,6 +11,7 @@ use tidemail_gmail as gm;
 use tidemail_sync::api::{
     ApiError, ApiResult, Format, GmailApi, GmailProvider, HistoryPage, IdPage, MessageRef, Profile,
     RemoteAttachment, RemoteDraft, RemoteBody, RemoteLabel, RemoteMessage, SignedInAccount,
+    Upload,
 };
 
 /// Rounds of resubmitting per-part rate-limited batch calls before giving up.
@@ -366,8 +367,13 @@ impl GmailApi for Api {
         }
     }
 
-    async fn drafts_create(&self, raw: &[u8], thread_id: Option<&str>) -> ApiResult<RemoteDraft> {
-        let d = self.0.create_draft(raw, thread_id).await.map_err(map_err)?;
+    async fn drafts_create(
+        &self,
+        raw: &[u8],
+        thread_id: Option<&str>,
+        upload: &Upload,
+    ) -> ApiResult<RemoteDraft> {
+        let d = self.0.create_draft(raw, thread_id, upload).await.map_err(map_err)?;
         Ok(to_draft(d))
     }
 
@@ -390,10 +396,11 @@ impl GmailApi for Api {
         id: &str,
         raw: &[u8],
         thread_id: Option<&str>,
+        upload: &Upload,
     ) -> ApiResult<MessageRef> {
         let m = self
             .0
-            .send_draft(id, raw, thread_id)
+            .send_draft(id, raw, thread_id, upload)
             .await
             .map_err(map_send_err)?;
         Ok(MessageRef {

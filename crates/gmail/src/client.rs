@@ -2,11 +2,12 @@
 
 use std::{sync::Arc, time::Duration};
 
+use bytes::Bytes;
 use serde::de::DeserializeOwned;
 
 use crate::{
     cost, AttachmentBody, Draft, DraftList, Error, HistoryList, LabelList, Message, MessageList, Profile, Quota,
-    Thread, TokenSource,
+    Thread, TokenSource, Upload,
 };
 
 /// HTTP client for Gmail and token calls. Without timeouts a stalled
@@ -310,7 +311,7 @@ impl GmailClient {
     /// server error (it may have been sent); 401 and rate limits are retried
     /// because Gmail rejected those requests.
     pub async fn send_message(&self, raw: &[u8], thread_id: Option<&str>) -> Result<Message, Error> {
-        self.write_message(cost::MESSAGES_SEND, reqwest::Method::POST, "messages/send", None, raw, thread_id)
+        self.write_message(cost::MESSAGES_SEND, reqwest::Method::POST, "messages/send", None, raw, thread_id, &Upload::default())
             .await
     }
 
@@ -320,8 +321,13 @@ impl GmailClient {
     }
 
     /// `drafts.create` with a raw RFC 822 message.
-    pub async fn create_draft(&self, raw: &[u8], thread_id: Option<&str>) -> Result<Draft, Error> {
-        self.write_message(cost::DRAFTS_CREATE, reqwest::Method::POST, "drafts", Some(None), raw, thread_id)
+    pub async fn create_draft(
+        &self,
+        raw: &[u8],
+        thread_id: Option<&str>,
+        upload: &Upload,
+    ) -> Result<Draft, Error> {
+        self.write_message(cost::DRAFTS_CREATE, reqwest::Method::POST, "drafts", Some(None), raw, thread_id, upload)
             .await
     }
 
@@ -333,7 +339,7 @@ impl GmailClient {
         thread_id: Option<&str>,
     ) -> Result<Draft, Error> {
         let path = format!("drafts/{id}");
-        self.write_message(cost::DRAFTS_UPDATE, reqwest::Method::PUT, &path, Some(Some(id)), raw, thread_id)
+        self.write_message(cost::DRAFTS_UPDATE, reqwest::Method::PUT, &path, Some(Some(id)), raw, thread_id, &Upload::default())
             .await
     }
 
@@ -344,8 +350,9 @@ impl GmailClient {
         id: &str,
         raw: &[u8],
         thread_id: Option<&str>,
+        upload: &Upload,
     ) -> Result<Message, Error> {
-        self.write_message(cost::DRAFTS_SEND, reqwest::Method::POST, "drafts/send", Some(Some(id)), raw, thread_id)
+        self.write_message(cost::DRAFTS_SEND, reqwest::Method::POST, "drafts/send", Some(Some(id)), raw, thread_id, upload)
             .await
     }
 
@@ -354,6 +361,7 @@ impl GmailClient {
     /// over `upload_over` bytes go through the upload URI as
     /// `multipart/related` (JSON metadata, then the raw `message/rfc822`):
     /// the JSON `raw` path stops near 5 MB (docs/research/gmail-upload-size-limits.md).
+    #[allow(clippy::too_many_arguments)]
     async fn write_message<T: DeserializeOwned>(
         &self,
         units: u32,
@@ -362,6 +370,7 @@ impl GmailClient {
         draft: Option<Option<&str>>,
         raw: &[u8],
         thread_id: Option<&str>,
+        progress: &Upload,
     ) -> Result<T, Error> {
         use base64::{engine::general_purpose::URL_SAFE, Engine};
         let upload = raw.len() > self.upload_over;
@@ -398,17 +407,24 @@ Content-Type: message/rfc822
 --{boundary}--
 ").as_bytes());
 
+            let body = Bytes::from(body);
             let kind = format!("multipart/related; boundary=\"{boundary}\"");
             self.send(units, |h| {
                 h.request(method.clone(), &url)
                     .query(&[("uploadType", "multipart")])
                     .header(reqwest::header::CONTENT_TYPE, &kind)
-                    .body(body.clone())
+                    .body(progress.body(body.clone()))
             })
             .await?
         } else {
             let url = format!("{}/gmail/v1/users/me/{path}", self.base);
-            self.send(units, |h| h.request(method.clone(), &url).json(&meta)).await?
+            let body = Bytes::from(meta.to_string());
+            self.send(units, |h| {
+                h.request(method.clone(), &url)
+                    .header(reqwest::header::CONTENT_TYPE, "application/json")
+                    .body(progress.body(body.clone()))
+            })
+            .await?
         };
         resp.json().await.map_err(|e| Error::Parse(e.to_string()))
     }

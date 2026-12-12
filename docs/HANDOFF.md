@@ -15,6 +15,7 @@ Branch `phase3`, pushed 2026-12-11 (no PR yet). History of every phase (benches,
 - Sync speed (2026-12-12): real quota costs at 170 units/s, no fixed pause, list first, then 30 days of bodies, then "Synced"; the rest in the background. Measured limits: `docs/research/gmail-quota-and-sync-speed.md`.
 - Sync details panel (click the status line or Ctrl+K), "Sync now" there, in Ctrl+K and on F5.
 - #9: transactions take the write lock first. #10: a sign-in without the Gmail permission says so, also in the browser. #11: Enter in search waits for the running query. #8 is not a bug: the plain part is the typed text, HTML hides leading spaces.
+- Progress bar in the status line (2026-12-12, asked for by the user): upload of a message (`crates/gmail/src/upload.rs`, `Inner::with_progress`), first sync, message text, 10 or more actions. Checked by eye with actions on fake mail in all three presets; an upload was not yet seen on the real account.
 - Mark all read in view (Shift+U, button in the list header), from branch `mark-all-read`.
 
 - End-of-phase gate (2026-12-12): release build done; build, clippy and tests pass. Bench: all app budgets pass except the first launch of a new exe (1.5 s, as after every build). "Search per keystroke" fails at p95 44 ms (budget 30): the PC, not the code. The 2026-11-24 code, which passed then, also gives 44 ms today on the same `bench.db`. Run the bench again before the PR.
@@ -37,12 +38,12 @@ Reported by the user or read back from Gmail with the Gmail connector.
 
 Order decided 2026-12-11.
 
-1. By eye with the build of 2026-12-12: the status line and the Sync details panel on the real account.
+1. By eye with the next release build: send one mail with a big attachment from the real account; the status line counts down, then shows the upload.
 2. Plan 014: on or after 2026-12-19, sync must still work without a new sign-in (Testing tokens expired after 7 days). Then set plan 014 DONE.
 
 ## Open decisions
 
-- The user feels something is missing in sync; not known what. Talk about it when everything above is done. Downloading all mail was offered and declined (the window stays 6 months).
+- Missing in sync: the user named the progress bar for sending and other states (done). Downloading all mail was offered and declined (the window stays 6 months).
 - Sign-out does not revoke the Google grant.
 - By eye, at the next fresh sign-in (the user): first-sync tray icon, long sign-in notice.
 

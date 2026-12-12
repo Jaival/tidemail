@@ -429,6 +429,12 @@ pub struct SyncStatus {
     /// Of `pending_sends`: waiting for a connection or sign-in.
     #[serde(default)]
     pub queued_offline: u32,
+    /// Next send (epoch ms): the end of the undo window, or a retry.
+    #[serde(default)]
+    pub next_send_at: Option<i64>,
+    /// 0..=99 while a message uploads.
+    #[serde(default)]
+    pub send_percent: Option<u8>,
     #[serde(default)]
     pub failed_sends: Vec<FailedSend>,
 }

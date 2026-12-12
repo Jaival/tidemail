@@ -18,6 +18,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+pub use tidemail_gmail::Upload;
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum ApiError {
@@ -185,7 +186,12 @@ pub trait GmailApi: Send + Sync {
     async fn threads_untrash(&self, thread_id: &str) -> ApiResult<()>;
     /// `drafts.list`, every page.
     async fn drafts_list(&self) -> ApiResult<Vec<RemoteDraft>>;
-    async fn drafts_create(&self, raw: &[u8], thread_id: Option<&str>) -> ApiResult<RemoteDraft>;
+    async fn drafts_create(
+        &self,
+        raw: &[u8],
+        thread_id: Option<&str>,
+        upload: &Upload,
+    ) -> ApiResult<RemoteDraft>;
     /// `ApiError::NotFound` when the draft is gone.
     async fn drafts_update(
         &self,
@@ -196,8 +202,13 @@ pub trait GmailApi: Send + Sync {
     /// Sends the draft with this content and returns the sent message's ids
     /// (not the draft message's). Gmail removes the draft;
     /// `ApiError::NotFound` when it is gone.
-    async fn drafts_send(&self, id: &str, raw: &[u8], thread_id: Option<&str>)
-        -> ApiResult<MessageRef>;
+    async fn drafts_send(
+        &self,
+        id: &str,
+        raw: &[u8],
+        thread_id: Option<&str>,
+        upload: &Upload,
+    ) -> ApiResult<MessageRef>;
     /// A draft that is already gone counts as deleted.
     async fn drafts_delete(&self, id: &str) -> ApiResult<()>;
 }

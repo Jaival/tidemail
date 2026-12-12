@@ -368,6 +368,7 @@ impl AccountLoop {
         }
         let threads = store_bodies(&self.db, self.id, api, &rows).await?;
         self.inner.notifier.data_changed(threads, vec![]);
+        self.inner.notifier.status_changed(self.inner.status());
         Ok(true)
     }
 

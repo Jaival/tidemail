@@ -6,7 +6,9 @@ publish.workspace = true
 
 [dependencies]
 base64 = "0.22"
+bytes = "1"
 encoding_rs = "0.8"
+http-body = "1"
 keyring = "4.2.0"
 oauth2 = "5.0.0"
 rand = "0.9"

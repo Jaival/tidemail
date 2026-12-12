@@ -18,6 +18,7 @@ use tidemail_sync::Engine;
 
 use crate::{
     data::{self, Db},
+    features::status::Peaks,
     format,
     preset::{Preset, PresetSpec},
     settings::{Settings, ThemePref},
@@ -154,6 +155,7 @@ pub struct AppState {
     /// Thread whose reply / forward is open inline at the bottom of the reader.
     pub compose_thread: Option<i64>,
     pub status: SyncStatus,
+    pub status_peaks: Peaks,
     pub settings: Settings,
     /// Spell check language of the open compose (the picker checks it).
     pub spell_language: Option<String>,
@@ -175,6 +177,8 @@ impl AppState {
         preset_override: Option<Preset>,
     ) -> Self {
         let status = engine.status();
+        let mut status_peaks = Peaks::default();
+        status_peaks.update(&status);
         let mut settings = Settings::load(&settings_path);
         if let Some(p) = preset_override {
             settings.preset = p;
@@ -191,6 +195,7 @@ impl AppState {
             searching: false,
             composing: false,
             compose_thread: None,
+            status_peaks,
             status,
             settings,
             spell_language: None,
@@ -796,6 +801,7 @@ impl AppState {
     }
 
     pub fn on_status(&mut self, status: SyncStatus, cx: &mut Context<Self>) {
+        self.status_peaks.update(&status);
         self.status = status;
         cx.emit(StateEvent::StatusChanged);
     }

@@ -153,5 +153,6 @@ At the end of each phase: `cargo build --release`, `cargo clippy --workspace --a
 - Windows Defender: add a README step to exclude the data folder (it slows SQLite writes).
 - Do not add features I did not list. Ask before adding code for unlikely edge cases.
 - Errors: show sync errors in a small status area ("Synced 12 s ago" / "Offline" / "3 actions pending" / "1 action failed"). Never block the UI on errors.
+- Progress: a bar under the status text while a message uploads ("Sending 1 message · 40 %"; before that the undo window counts down, "in 8 s"), during the first sync or an older-mail download, and for 10 or more message texts or actions (share done of the most seen since there were none).
 
 Start with Phase 1G-A. Before writing code, show me the module layout for approval.

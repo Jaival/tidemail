@@ -140,9 +140,17 @@ impl Shell {
             _ => {}
         });
         // The "Synced N s ago" text ages: repaint now and then.
+        let mut age = std::time::Duration::ZERO;
         cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(status::TICK).await;
-            if this.update(cx, |_, cx| cx.notify()).is_err() {
+            cx.background_executor().timer(status::SEND_TICK).await;
+            let tick = this.update(cx, |this, cx| {
+                age += status::SEND_TICK;
+                if age >= status::TICK || this.state.read(cx).status.pending_sends > 0 {
+                    age = std::time::Duration::ZERO;
+                    cx.notify();
+                }
+            });
+            if tick.is_err() {
                 break;
             }
         })

@@ -168,6 +168,8 @@ pub(crate) struct Inner {
     pub checks: Mutex<HashMap<i64, (i64, Option<SyncError>)>>,
     /// Accounts to poll without waiting for `Config::poll_interval`.
     pub poll_now: Mutex<HashSet<i64>>,
+    /// 0..=99 while a message uploads.
+    pub send_percent: Mutex<Option<u8>>,
     pub sender_wake: Notify,
     pub outbox_wake: Notify,
     pub account_wake: Mutex<HashMap<i64, Arc<Notify>>>,
@@ -246,6 +248,7 @@ impl Engine {
             states: Mutex::default(),
             checks: Mutex::default(),
             poll_now: Mutex::default(),
+            send_percent: Mutex::default(),
             sender_wake: Notify::new(),
             outbox_wake: Notify::new(),
             account_wake: Mutex::default(),
@@ -580,12 +583,14 @@ impl Inner {
     pub fn status(&self) -> SyncStatus {
         let states = self.states.lock().expect("lock").clone();
         let checks = self.checks.lock().expect("lock").clone();
+        let send_percent = *self.send_percent.lock().expect("lock");
         let conn = self.fg();
         let q = || -> Result<SyncStatus> {
             let rows = conn
                 .prepare_cached(
                     "SELECT a.id, s.last_sync_at, s.sync_from, \
-                     s.account_id IS NOT NULL AND s.backfill_cursor IS NOT 'done', \
+                     s.account_id IS NOT NULL AND s.backfill_cursor IS NOT 'done' \
+                     AND NOT a.signed_out, \
                      s.messages_total \
                      FROM accounts a LEFT JOIN sync_state s ON s.account_id = a.id \
                      ORDER BY a.sort_order, a.id",
@@ -632,7 +637,8 @@ impl Inner {
                 let older = self.is_wider_window(from, now);
                 let bodies_left = conn
                     .prepare_cached(
-                        "SELECT count(*) FROM messages WHERE body_state = 0 AND account_id = ?1",
+                        "SELECT count(*) FROM messages WHERE body_state = 0 AND account_id = ?1 \
+                         AND NOT (SELECT signed_out FROM accounts WHERE id = ?1)",
                     )?
                     .query_row([id], |r| r.get(0))?;
                 let (next_check_at, last_error) = match checks.get(&id) {
@@ -681,13 +687,15 @@ impl Inner {
                     })
                 })
                 .collect();
-            let (pending_sends, queued_offline, failed_sends) = outbox::status(&conn)?;
+            let (pending_sends, queued_offline, next_send_at, failed_sends) = outbox::status(&conn)?;
             Ok(SyncStatus {
                 accounts,
                 pending_actions: pending,
                 failed_actions,
                 pending_sends,
                 queued_offline,
+                next_send_at,
+                send_percent,
                 failed_sends,
             })
         };

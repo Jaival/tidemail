@@ -8,7 +8,9 @@
 //! it sends it, so a retry after a lost answer can tell that the message was
 //! sent. (Gmail replaces a client `Message-ID`, so searching for it fails.)
 
-use std::sync::Mutex;
+use std::future::Future;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tidemail_db::rusqlite::{params, Connection, OptionalExtension};
@@ -17,7 +19,7 @@ use tidemail_db::write::{self, NewMessage};
 use tidemail_gmail::compose::{field_text, parse_addresses, Mailbox, PlainMessage};
 use tidemail_search::fts::{self, FtsRow};
 
-use crate::api::{ApiError, ApiResult, GmailApi, MessageRef};
+use crate::api::{ApiError, ApiResult, GmailApi, MessageRef, Upload};
 use crate::queue::backoff;
 use crate::{files, store, Error, Inner, Result};
 
@@ -25,6 +27,8 @@ const OFFLINE_RETRY: Duration = Duration::from_secs(10);
 const AUTH_RETRY: Duration = Duration::from_secs(60);
 /// A send that keeps failing is shown quickly (a bad request will not heal).
 const MAX_ATTEMPTS: u32 = 3;
+/// How often a running upload reports its progress.
+const PROGRESS: Duration = Duration::from_millis(200);
 
 /// Gmail id of the sent copy before Gmail confirms; full diff skips these.
 pub const LOCAL_PREFIX: &str = "local-";
@@ -171,13 +175,14 @@ pub(crate) fn build(conn: &Connection, mail: &OutgoingMail, now: i64) -> Result<
     })
 }
 
-/// `pending, queued_offline, failed` for `SyncStatus`.
-pub fn status(conn: &Connection) -> Result<(u32, u32, Vec<FailedSend>)> {
-    let (pending, offline): (u32, u32) = conn
+/// `pending, queued_offline, next send, failed` for `SyncStatus`.
+pub fn status(conn: &Connection) -> Result<(u32, u32, Option<i64>, Vec<FailedSend>)> {
+    let (pending, offline, next): (u32, u32, Option<i64>) = conn
         .prepare_cached(
-            "SELECT count(*), COALESCE(sum(offline), 0) FROM outbox WHERE failed = 0",
+            "SELECT count(*), COALESCE(sum(offline), 0), min(next_attempt_at) \
+             FROM outbox WHERE failed = 0",
         )?
-        .query_row([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        .query_row([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
     let failed = conn
         .prepare_cached(
             "SELECT id, mail_json, COALESCE(last_error, '') FROM outbox WHERE failed = 1 ORDER BY id",
@@ -195,18 +200,20 @@ pub fn status(conn: &Connection) -> Result<(u32, u32, Vec<FailedSend>)> {
             error,
         })
         .collect();
-    Ok((pending, offline, failed))
+    Ok((pending, offline, next, failed))
 }
 
 /// Send `raw` as the Gmail draft of outbox row `id` (made here if it has none).
-/// `Ok(None)`: an earlier attempt already sent it.
+/// `Ok(None)`: an earlier attempt already sent it. `percent` follows the upload.
 async fn send_through_draft(
     db: &Mutex<Connection>,
     id: i64,
     api: &dyn GmailApi,
     raw: &[u8],
     thread: Option<&str>,
+    percent: &Arc<AtomicU8>,
 ) -> Result<ApiResult<Option<MessageRef>>> {
+    let upload = |from, to| Upload { percent: percent.clone(), from, to };
     let (maybe_sent, saved): (Option<String>, Option<String>) = db
         .lock()
         .expect("lock")
@@ -225,7 +232,7 @@ async fn send_through_draft(
     };
     if let Some(draft) = maybe_sent.as_deref().or(saved.as_deref()) {
         mark(Some(draft))?;
-        let result = api.drafts_send(draft, raw, thread).await;
+        let result = api.drafts_send(draft, raw, thread, &upload(0, 100)).await;
         if !matches!(result, Err(ApiError::MaybeSent(_))) {
             mark(maybe_sent.as_deref())?;
         }
@@ -236,7 +243,8 @@ async fn send_through_draft(
             r => return Ok(r.map(Some)),
         }
     }
-    let draft = match api.drafts_create(raw, thread).await {
+    // Two uploads of the same size: the new draft, then the send.
+    let draft = match api.drafts_create(raw, thread, &upload(0, 50)).await {
         Ok(draft) => draft,
         Err(e) => return Ok(Err(e)),
     };
@@ -245,7 +253,7 @@ async fn send_through_draft(
         params![id, draft.id, draft.message.id],
     )?;
     mark(Some(&draft.id))?;
-    let result = api.drafts_send(&draft.id, raw, thread).await;
+    let result = api.drafts_send(&draft.id, raw, thread, &upload(50, 100)).await;
     if !matches!(result, Err(ApiError::MaybeSent(_))) {
         mark(None)?;
     }
@@ -442,6 +450,29 @@ impl Inner {
         Ok(row)
     }
 
+    /// Run `send`; `percent` goes into the status while it runs.
+    async fn with_progress<T>(&self, percent: &AtomicU8, send: impl Future<Output = T>) -> T {
+        let mut send = std::pin::pin!(send);
+        let mut tick = tokio::time::interval(PROGRESS);
+        loop {
+            tokio::select! {
+                // The first tick is at once: the status says 0 % right away.
+                biased;
+                _ = tick.tick() => {
+                    let now = Some(percent.load(Ordering::Relaxed).min(99));
+                    let before = std::mem::replace(&mut *self.send_percent.lock().expect("lock"), now);
+                    if before != now {
+                        self.notifier.status_changed(self.status());
+                    }
+                }
+                result = &mut send => {
+                    *self.send_percent.lock().expect("lock") = None;
+                    return result;
+                }
+            }
+        }
+    }
+
     pub(crate) async fn send_queued(&self, db: &Mutex<Connection>, id: i64) -> Result<()> {
         let (account_id, raw, attempts, gmail_thread, api) = {
             let conn = db.lock().expect("lock");
@@ -466,7 +497,12 @@ impl Inner {
             (account_id, raw, attempts, gmail_thread, api)
         };
         let result = match api {
-            Ok(api) => send_through_draft(db, id, &*api, &raw, gmail_thread.as_deref()).await?,
+            Ok(api) => {
+                let percent = Arc::default();
+                let send =
+                    send_through_draft(db, id, &*api, &raw, gmail_thread.as_deref(), &percent);
+                self.with_progress(&percent, send).await?
+            }
             Err(e) => Err(e),
         };
         let now = self.clock.now_ms();

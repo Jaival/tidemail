@@ -1616,6 +1616,27 @@ async fn draft_saved_to_gmail_is_sent_with_drafts_send() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn status_follows_a_send() {
+    let h = backfilled().await;
+    h.gmail.st().slow_upload = true;
+    h.engine.queue_send(draft("k", tidemail_db::now_ms(), "hi")).unwrap();
+    // The undo window: when it ends, no upload yet.
+    let s = h.engine.status();
+    assert!(s.next_send_at.is_some() && s.send_percent.is_none());
+    h.rec.status.lock().unwrap().clear();
+    until(|| count(&h.ro, "SELECT count(*) FROM outbox") == 0).await;
+    secs(1).await;
+    let mut seen: Vec<_> = h.rec.status.lock().unwrap().iter().map(|s| s.send_percent).collect();
+    seen.dedup();
+    // Two uploads: the draft, then the send. Gone when it is sent.
+    let seen: Vec<u8> = match seen.split_last() {
+        Some((None, rest)) => rest.iter().flatten().copied().collect(),
+        _ => panic!("still uploading: {seen:?}"),
+    };
+    assert_eq!(seen, [0, 25, 50, 75, 99]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn draft_deleted_in_gmail_before_send_goes_with_a_new_draft() {
     let h = backfilled().await;
     let rev = tidemail_db::now_ms();
