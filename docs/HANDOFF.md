@@ -24,6 +24,8 @@ Phase 3 goes to `main` with PR #4 (2026-12-12). History of every phase (benches,
 - Paper layout removed (2026-12-12, plan 017, asked for by the user): Tide and Command remain; its colours are the themes "Paper dark" and "Paper" (ADR 0002, amended).
 - Own icons everywhere (2026-12-12, plan 018; the last Lucide ones replaced at the user's request): `crates/app/assets/icons/tide-*.svg`, sources in `docs/design/icons/`, rules in `DESIGN.md`. Checked in the app at 125 % scale, not at 100 %. Compose, Reply, Reply all and Forward icons are in the assets for plan 015. Bench: every budget passes except cold launch, which missed 400 ms in most runs for both this code and `c207172`, measured in turns on the same PC (2026-12-12).
 
+- Plan 015 (2026-12-12, branch `reply-fits-mouse-paths`): a reply always shows Send and three lines of text, the list gives way in a narrow window, buttons for Compose / Reply / Reply all / Forward, clickable hint bar, From by keyboard, time on the open message, "Sign-in needed" before the queue, right-click menu on thread rows and search results. Checked by captures on fake mail in both presets at 900x640 and 1152x720. **Bench not run** (the user asked to wait).
+
 ## Plan 012 Phase A results (real account, 2026-12-11)
 
 Reported by the user or read back from Gmail with the Gmail connector.
@@ -43,10 +45,12 @@ Reported by the user or read back from Gmail with the Gmail connector.
 Order decided 2026-12-11.
 
 1. Plan 014: on or after 2026-12-19, sync must still work without a new sign-in (Testing tokens expired after 7 days). Then set plan 014 DONE.
-2. UI plans, in this order: 015, 016. Design decisions: `DESIGN.md`.
+2. Plan 015: run `bench-all` (j/k < 50 ms in both presets; compare "Search per keystroke" with 44 ms), then merge.
+3. Plan 016. Design decisions: `DESIGN.md`.
 
 ## Open decisions
 
+- Command at 900 px: the window buttons are pushed off the title bar (the search box keeps 360 px). Seen 2026-12-12 in the plan 015 captures; not in a plan.
 - Attachment downloads show "Downloading …" without a percentage.
 - Missing in sync: the user named the progress bar for sending and other states (done). Downloading all mail was offered and declined (the window stays 6 months).
 - Sign-out does not revoke the Google grant.
