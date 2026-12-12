@@ -21,7 +21,7 @@ fn row(item: Item, sub: bool, state: &Entity<AppState>, cx: &App) -> Stateful<Di
     ));
     let lead = match (item.icon, item.color) {
         (Some(path), _) => {
-            ui::icon(path, 15., if item.active { c.accent } else { c.muted_fg }).into_any_element()
+            ui::icon(path, 16., if item.active { c.accent } else { c.muted_fg }).into_any_element()
         }
         (None, color) => ui::dot(color, 8.).into_any_element(),
     };
@@ -82,9 +82,9 @@ fn heading(
     let c = colors(cx);
     let state = state.clone();
     let chevron = if collapsed {
-        "icons/chevron-right.svg"
+        "icons/tide-chevron-right.svg"
     } else {
-        "icons/chevron-down.svg"
+        "icons/tide-chevron-down.svg"
     };
     div()
         .id(text)

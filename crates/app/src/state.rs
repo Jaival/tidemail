@@ -60,7 +60,7 @@ pub enum Overlay {
         thread_id: i64,
         account_id: i64,
     },
-    /// "Go to label": every label, for tabs and the rail (`g l`).
+    /// "Go to label": every label, for the tabs (`g l`).
     GoPicker,
     /// Installed spell check languages.
     SpellLanguagePicker,
@@ -640,16 +640,6 @@ impl AppState {
             self.save_settings(cx);
         } else {
             cx.emit(StateEvent::SettingsChanged);
-        }
-    }
-
-    /// Font for subjects and list titles: the preset's display font, unless
-    /// the interface font is used for headings too.
-    pub fn display_font(&self) -> Option<&'static str> {
-        if self.settings.headings_use_ui_font {
-            None
-        } else {
-            self.spec().display_font
         }
     }
 

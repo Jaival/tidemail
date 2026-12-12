@@ -147,7 +147,6 @@ impl DraftList {
             thread: &thread,
             selected: self.selected == Some(d.id),
             account,
-            display_font: state.display_font(),
             snippet: None,
         };
         let id = d.id;

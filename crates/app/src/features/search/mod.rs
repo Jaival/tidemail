@@ -288,7 +288,6 @@ impl Results {
                     thread: &hit.thread,
                     selected: state.selected == Some(hit.thread.id),
                     account,
-                    display_font: state.display_font(),
                     snippet: Some(&hit.snippet),
                 };
                 let id = hit.thread.id;

@@ -426,13 +426,15 @@ impl Compose {
                     .child(
                         div()
                             .id(("compose-remove-file", i))
-                            .px_1()
+                            .size(px(18.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
                             .rounded(px(4.))
                             .cursor_pointer()
-                            .text_color(c.muted_fg)
-                            .hover(|d| d.bg(c.hover).text_color(c.fg))
+                            .hover(|d| d.bg(c.hover))
                             .on_click(cx.listener(move |this, _, _, cx| this.remove_file(i, cx)))
-                            .child("×"),
+                            .child(ui::icon("icons/tide-close.svg", 14., c.muted_fg)),
                     ),
             );
         }
@@ -956,13 +958,13 @@ impl Compose {
     fn format_bar(&self, cx: &mut Context<Self>) -> Div {
         use format::Style;
         const BUTTONS: [(&str, &str, &str, Style); 7] = [
-            ("format-bold", "icons/bold.svg", "Bold  Ctrl+B", Style::Bold),
-            ("format-italic", "icons/italic.svg", "Italic  Ctrl+I", Style::Italic),
-            ("format-link", "icons/link.svg", "Link", Style::Link),
-            ("format-bullets", "icons/list.svg", "Bulleted list", Style::Bullets),
-            ("format-numbers", "icons/list-ordered.svg", "Numbered list", Style::Numbers),
-            ("format-quote", "icons/text-quote.svg", "Quote", Style::Quote),
-            ("format-code", "icons/code.svg", "Code", Style::Code),
+            ("format-bold", "icons/tide-bold.svg", "Bold  Ctrl+B", Style::Bold),
+            ("format-italic", "icons/tide-italic.svg", "Italic  Ctrl+I", Style::Italic),
+            ("format-link", "icons/tide-link.svg", "Link", Style::Link),
+            ("format-bullets", "icons/tide-bullets.svg", "Bulleted list", Style::Bullets),
+            ("format-numbers", "icons/tide-numbers.svg", "Numbered list", Style::Numbers),
+            ("format-quote", "icons/tide-quote.svg", "Quote", Style::Quote),
+            ("format-code", "icons/tide-code.svg", "Code", Style::Code),
         ];
         div()
             .flex_none()

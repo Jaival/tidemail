@@ -173,7 +173,7 @@ impl Picker {
             .when(ix == self.selected, |d| d.bg(c.selection))
             .hover(|d| d.bg(c.hover))
             .child(div().size(px(14.)).flex_none().when(item.checked, |d| {
-                d.child(ui::icon("icons/check.svg", 14., c.accent))
+                d.child(ui::icon("icons/tide-check.svg", 14., c.accent))
             }))
             .when_some(item.dot, |d, color| d.child(ui::dot(Some(color), 8.)))
             .child(
@@ -229,7 +229,7 @@ impl Render for Picker {
                     .border_b_1()
                     .border_color(c.border)
                     .child(Input::new(&self.input).appearance(false).prefix(ui::icon(
-                        "icons/search.svg",
+                        "icons/tide-search.svg",
                         14.,
                         c.muted_fg,
                     ))),
@@ -418,7 +418,6 @@ fn palette_items(state: &Entity<AppState>, cx: &App) -> Vec<Item> {
     for (preset, name) in [
         (Preset::Tide, "Tide"),
         (Preset::Command, "Command"),
-        (Preset::Paper, "Paper"),
     ] {
         let state = state.clone();
         items.push(

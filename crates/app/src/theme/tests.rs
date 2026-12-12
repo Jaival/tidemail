@@ -125,7 +125,7 @@ fn choice_picks_the_palette() {
     assert_eq!(palette(&s, true), ThemeId::Fjord.palette());
     assert_eq!(palette(&s, false), derive(s.accent, false));
     // The preset still changes the layout, not a chosen theme.
-    s.preset = Preset::Paper;
+    s.preset = Preset::Command;
     assert_eq!(palette(&s, true), ThemeId::Fjord.palette());
 }
 

@@ -265,7 +265,6 @@ impl ThreadList {
             thread: row,
             selected: state.selected == Some(row.id),
             account,
-            display_font: state.display_font(),
             snippet: None,
         };
         let id = row.id;

@@ -15,7 +15,7 @@ pub const TEXT_LG: f32 = 15.0;
 pub const TEXT_MONO: f32 = 14.0;
 pub const TEXT_XL: f32 = 19.0;
 
-/// Icon from the asset source, e.g. `"icons/inbox.svg"`.
+/// Icon from the asset source, e.g. `"icons/tide-inbox.svg"`.
 pub fn icon(path: &'static str, size: f32, color: Hsla) -> Svg {
     svg()
         .path(path)
@@ -31,6 +31,17 @@ pub fn icon_button(
     tooltip: &'static str,
     cx: &App,
 ) -> Stateful<Div> {
+    icon_button_in(id, path, colors(cx).muted_fg, tooltip, cx)
+}
+
+/// `icon_button` with the icon in `color`.
+pub fn icon_button_in(
+    id: impl Into<ElementId>,
+    path: &'static str,
+    color: Hsla,
+    tooltip: &'static str,
+    cx: &App,
+) -> Stateful<Div> {
     let c = colors(cx);
     div()
         .id(id)
@@ -42,7 +53,7 @@ pub fn icon_button(
         .rounded(px(6.))
         .cursor_pointer()
         .hover(|d| d.bg(c.hover))
-        .child(icon(path, 16., c.muted_fg))
+        .child(icon(path, 16., color))
         .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
 }
 

@@ -1,10 +1,10 @@
-# Full screenshot pass: 3 presets x 2 modes, 17 states each. Run from the repo root.
+# Full screenshot pass: 2 presets x 2 modes, 17 states each. Run from the repo root.
 # Usage: all.ps1 [-Only tide-dark] [-Tag base] [-Exe target\release\tidemail.exe] [-BenchDb bench.db]
 # Then: sheet.ps1 base-tide-dark sheet.png 3 0.4 (contact sheet of one combination).
 param([string]$Only = "", [string]$Tag = "base", [string]$Exe = "target\release\tidemail.exe",
       [string]$BenchDb = "bench.db")
-$open = @{ tide = "send:j"; paper = "send:j"; command = "send:{ENTER}" }
-foreach ($preset in "tide", "command", "paper") {
+$open = @{ tide = "send:j"; command = "send:{ENTER}" }
+foreach ($preset in "tide", "command") {
   foreach ($mode in "dark", "light") {
     $name = "$Tag-$preset-$mode"
     if ($Only -and "$preset-$mode" -ne $Only) { continue }

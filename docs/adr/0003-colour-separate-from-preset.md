@@ -47,3 +47,9 @@ want to choose colours without changing the layout (plan:
   accents), in the modes each theme has.
 - Rejected: theme files the user can import or share, per-account themes,
   colouring the HTML mail body (out of scope in the plan).
+
+## Amended 2026-12-12
+
+The Paper layout is removed (ADR 0002): the display font and
+`headingsUseUiFont` are gone, and its colours are the themes `paper-dark` and
+`paper-light`.

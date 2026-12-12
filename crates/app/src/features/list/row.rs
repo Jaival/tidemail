@@ -1,6 +1,6 @@
 //! Thread rows, one renderer per `RowStyle`. No borders: the selected row is a
 //! tinted, rounded fill; unread is an accent dot and bold text; in unified
-//! views a 2 px rail on the left shows the account colour.
+//! views a 2 px bar on the left shows the account colour.
 
 use gpui_kit::{prelude::FluentBuilder, *};
 use tidemail_db::types::ThreadRow;
@@ -18,7 +18,6 @@ pub struct Row<'a> {
     pub selected: bool,
     /// Account colour, in unified views only.
     pub account: Option<Hsla>,
-    pub display_font: Option<&'static str>,
     /// Search results: the matched snippet replaces the thread snippet and
     /// its marked runs are highlighted.
     pub snippet: Option<&'a Snippet>,
@@ -68,7 +67,7 @@ fn date(row: &Row, c: &Colors) -> Div {
 fn star(row: &Row, c: &Colors) -> Option<Svg> {
     row.thread
         .is_starred
-        .then(|| ui::icon("icons/star-fill.svg", 13., c.warning))
+        .then(|| ui::icon("icons/tide-star-fill.svg", 13., c.warning))
 }
 
 fn count(row: &Row, c: &Colors) -> Option<Div> {
@@ -201,60 +200,7 @@ fn one_line(row: &Row, height: f32, c: &Colors) -> Div {
     })
 }
 
-/// Paper: avatar; sender and date, subject in the display font, snippet. 76 px.
-fn three_line(row: &Row, height: f32, c: &Colors) -> Div {
-    let sender = row.sender();
-    content(row, height, c, |d| {
-        d.items_start()
-            .pt(px(10.))
-            .child(ui::avatar(&sender, 32.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(ui::TEXT_SM))
-                                    .font_weight(row.weight())
-                                    .when(!row.unread(), |d| d.text_color(c.muted_fg))
-                                    .child(sender),
-                            )
-                            .when(row.unread(), |d| d.child(unread_dot(row, c)))
-                            .children(draft(row, c))
-                            .children(star(row, c))
-                            .child(date(row, c)),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(14.5))
-                            .font_weight(row.weight())
-                            .when_some(row.display_font, |d, f| d.font_family(f))
-                            .child(row.subject()),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(ui::TEXT_SM))
-                            .text_color(c.muted_fg)
-                            .child(snippet_text(row, "", c)),
-                    ),
-            )
-    })
-}
-
-/// Row frame (fixed height, inset rounded fill, account rail) with `build`
+/// Row frame (fixed height, inset rounded fill, account bar) with `build`
 /// applied to the fill.
 fn content(row: &Row, height: f32, c: &Colors, build: impl FnOnce(Div) -> Div) -> Div {
     let inner = div()
@@ -293,6 +239,5 @@ pub fn render(style: RowStyle, height: f32, row: &Row, cx: &App) -> Div {
     match style {
         RowStyle::TwoLine => two_line(row, height, c),
         RowStyle::OneLine => one_line(row, height, c),
-        RowStyle::ThreeLine => three_line(row, height, c),
     }
 }
