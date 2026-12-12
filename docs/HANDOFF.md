@@ -46,7 +46,7 @@ Order decided 2026-12-11.
 
 1. Plan 014: on or after 2026-12-19, sync must still work without a new sign-in (Testing tokens expired after 7 days). Then set plan 014 DONE.
 2. Plan 015: run `bench-all` (j/k < 50 ms in both presets; compare "Search per keystroke" with 44 ms), then merge.
-3. Plan 016, now with Step 9: in Command at 900 px the window buttons are pushed off the title bar. Design decisions: `DESIGN.md`.
+3. Plan 016: all nine steps are on branch `ui-polish`, on top of `reply-fits-mouse-paths`; clippy and tests pass. Open: the captures (they take the keyboard and the mouse, ask first). Merge after plan 015.
 
 ## Open decisions
 
