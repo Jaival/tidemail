@@ -79,6 +79,8 @@ const AUTOSAVE: Duration = Duration::from_millis(500);
 const SPELL_DELAY: Duration = Duration::from_millis(300);
 /// Widest the form gets, like the reader column.
 const COLUMN_MAX: f32 = 760.0;
+/// Three lines of body text.
+const EDITOR_MIN: f32 = 72.0;
 /// Gmail's limit for attached files (`tidemail_sync` checks it again).
 const MAX_ATTACH: i64 = 25 * 1024 * 1024;
 const TOO_BIG: &str = "Attachments are over 25 MB (Gmail's limit)";
@@ -841,6 +843,18 @@ impl Compose {
     pub fn thread(&self) -> Option<i64> {
         self.reply.as_ref().map(|r| r.thread_id)
     }
+
+    /// Height an inline form needs to show every row and the Send button.
+    /// Keep it in step with `render`.
+    pub fn min_height(&self) -> f32 {
+        // Title; From, To and Subject; format bar; quote; buttons; padding and border.
+        let rows = 36. + 3. * 36. + 36. + 26. + 40. + 14.;
+        let cc = if self.show_cc { 2. * 36. } else { 0. };
+        let files = if self.attachments.is_empty() && self.copying == 0 { 0. } else { 34. };
+        let simplified = if self.simplified { 28. } else { 0. };
+        rows + EDITOR_MIN + cc + files + simplified
+    }
+
     /// "…": move the collapsed quote into the body, under your text.
     fn expand_quote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(quote) = self.reply.as_mut().map(|r| std::mem::take(&mut r.quote)) else {
@@ -1161,7 +1175,7 @@ impl Render for Compose {
                     .child(
                         div()
                             .flex_1()
-                            .min_h_0()
+                            .min_h(px(EDITOR_MIN))
                             .pt_1()
                             .child(
                                 Editor::new(&self.body)

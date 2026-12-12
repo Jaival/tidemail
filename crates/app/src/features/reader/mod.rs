@@ -30,6 +30,8 @@ use crate::{
 use host::Host;
 use text::TextBody;
 
+/// Below this window height a reply hides the message strip, in px.
+const STRIP_WITH_REPLY: f32 = 760.0;
 /// Widest the message column gets, in px.
 const COLUMN_MAX: f32 = 760.0;
 
@@ -835,7 +837,7 @@ impl Reader {
         let c = colors(cx);
         let area = div()
             .flex_1()
-            .min_h(px(if self.compose_here() { 120. } else { 0. }))
+            .min_h_0()
             .rounded(cx.theme().radius)
             .overflow_hidden()
             // The mail surface is close to the light backgrounds: an edge.
@@ -929,6 +931,7 @@ impl Render for Reader {
             .as_ref()
             .filter(|_| self.compose_here())
             .map(|(c, _)| c.clone());
+        let strip = compose.is_none() || window.viewport_size().height >= px(STRIP_WITH_REPLY);
         // Header and body share one centred column (Command's reader is full width).
         div()
             .size_full()
@@ -949,9 +952,18 @@ impl Render for Reader {
                             .pb_4()
                             .flex()
                             .flex_col()
-                            .child(self.strip(&detail, cx))
-                            .children(open.map(|m| self.meta(&m, cx)))
-                            .child(self.body_area(cx))
+                            // The message gives way to a reply, never the form.
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_hidden()
+                                    .flex()
+                                    .flex_col()
+                                    .when(strip, |d| d.child(self.strip(&detail, cx)))
+                                    .children(open.map(|m| self.meta(&m, cx)))
+                                    .child(self.body_area(cx)),
+                            )
                             // Draft replies to this thread (hidden while one is open here).
                             .when(compose.is_none(), |d| {
                                 d.children(detail.drafts.iter().map(|dr| self.draft_block(dr, cx)))
@@ -959,11 +971,13 @@ impl Render for Reader {
                             // Reply / forward: the body above shrinks (the
                             // webview follows its bounds).
                             .when_some(compose, |d, compose| {
+                                let form = compose.read(cx).min_height();
                                 d.child(
                                     div()
                                         .flex_none()
                                         .h(relative(0.5))
-                                        .min_h(px(260.))
+                                        // Plus the padding above the form.
+                                        .min_h(px(form + 12.))
                                         .pt_3()
                                         .child(compose),
                                 )
