@@ -9,6 +9,7 @@ use std::path::Path;
 
 pub use rusqlite;
 pub use rusqlite::{Connection, Error, Result};
+use rusqlite::TransactionBehavior;
 
 const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_init.sql"),
@@ -37,6 +38,10 @@ pub fn open(path: &Path) -> Result<Connection> {
     let mut conn = Connection::open(path)?;
     configure(&conn)?;
     migrate(&mut conn)?;
+    // Every transaction here writes. A deferred one that reads first fails
+    // with "database is locked" (no busy_timeout) when another connection
+    // wrote in between.
+    conn.set_transaction_behavior(TransactionBehavior::Immediate);
     Ok(conn)
 }
 
@@ -102,6 +107,26 @@ mod tests {
         let mut conn = rusqlite::Connection::open_in_memory().unwrap();
         conn.pragma_update(None, "user_version", 99).unwrap();
         assert!(super::migrate(&mut conn).is_err());
+    }
+
+    /// A transaction that reads before it writes survives a write by another
+    /// connection in between ("database is locked" otherwise, at once).
+    #[test]
+    fn transaction_takes_the_write_lock_first() {
+        let path = std::env::temp_dir().join(format!("tidemail-db-lock-{}.db", std::process::id()));
+        let insert = "INSERT INTO accounts (email, color, sort_order) VALUES (?1, '#1', 0)";
+        let mut a = super::open(&path).unwrap();
+        let b = super::open(&path).unwrap();
+        let tx = a.transaction().unwrap();
+        tx.query_row("SELECT count(*) FROM accounts", [], |r| r.get::<_, i64>(0)).unwrap();
+        let other = std::thread::spawn(move || b.execute(insert, ["b@x.io"]).map(|_| ()));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let wrote = tx.execute(insert, ["a@x.io"]).and_then(|_| tx.commit());
+        let other = other.join().unwrap();
+        drop(a);
+        let _ = std::fs::remove_file(&path);
+        wrote.unwrap();
+        other.unwrap();
     }
 
     /// Run migrations 1..=n only, like an old build would have.
