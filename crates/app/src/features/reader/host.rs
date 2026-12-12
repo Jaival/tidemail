@@ -215,48 +215,6 @@ fn handle_context_menu(
     Ok(())
 }
 
-pub enum MenuItem {
-    Copy,
-    SelectAll,
-}
-
-/// The reader's right-click menu at the mouse (screen position, so no
-/// scaling maths). Blocks in a nested message loop until it closes; call it
-/// outside any GPUI update.
-pub fn context_menu(owner: HWND) -> Option<MenuItem> {
-    use windows_sys::Win32::Foundation::POINT;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, TrackPopupMenuEx, MF_STRING,
-        TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    };
-    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let (copy, all) = (wide("Copy\tCtrl+C"), wide("Select all\tCtrl+A"));
-    unsafe {
-        let menu = CreatePopupMenu();
-        if menu.is_null() {
-            return None;
-        }
-        AppendMenuW(menu, MF_STRING, 1, copy.as_ptr());
-        AppendMenuW(menu, MF_STRING, 2, all.as_ptr());
-        let mut at = POINT { x: 0, y: 0 };
-        GetCursorPos(&mut at);
-        let picked = TrackPopupMenuEx(
-            menu,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON,
-            at.x,
-            at.y,
-            owner,
-            std::ptr::null(),
-        );
-        DestroyMenu(menu);
-        match picked {
-            1 => Some(MenuItem::Copy),
-            2 => Some(MenuItem::SelectAll),
-            _ => None,
-        }
-    }
-}
-
 thread_local! {
     /// The GPUI window the reader lives in (one per process).
     static FOCUS_PARENT: Cell<HWND> = const { Cell::new(std::ptr::null_mut()) };

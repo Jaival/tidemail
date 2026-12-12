@@ -6,9 +6,13 @@ use gpui_kit::{prelude::FluentBuilder, *};
 use tidemail_db::types::ThreadRow;
 
 use crate::{
+    actions::{
+        Archive, Forward, PickLabel, PickMove, Reply, ReplyAll, ToggleRead, ToggleStar, Trash,
+    },
     features::search::Snippet,
     format,
     preset::RowStyle,
+    state::AppState,
     theme::{colors, Colors},
     ui,
 };
@@ -21,6 +25,44 @@ pub struct Row<'a> {
     /// Search results: the matched snippet replaces the thread snippet and
     /// its marked runs are highlighted.
     pub snippet: Option<&'a Snippet>,
+}
+
+/// Right-click on a row: select it (it stays unread), then a menu with the
+/// actions for the selected thread.
+pub fn menu(state: &Entity<AppState>, thread: &ThreadRow, window: &Window, cx: &mut App) {
+    state.update(cx, |s, cx| s.select(thread, cx));
+    let star = if thread.is_starred { "Unstar\ts" } else { "Star\ts" };
+    let read = if thread.unread_count > 0 { "Mark read\tu" } else { "Mark unread\tu" };
+    let entries: [Option<(&str, Box<dyn Action>)>; 12] = [
+        Some(("Reply\tr", Box::new(Reply))),
+        Some(("Reply all\ta", Box::new(ReplyAll))),
+        Some(("Forward\tf", Box::new(Forward))),
+        None,
+        Some(("Archive\te", Box::new(Archive))),
+        Some(("Trash\t#", Box::new(Trash))),
+        None,
+        Some((star, Box::new(ToggleStar))),
+        Some((read, Box::new(ToggleRead))),
+        None,
+        Some(("Label…\tl", Box::new(PickLabel))),
+        Some(("Move to…\tv", Box::new(PickMove))),
+    ];
+    let owner = crate::win::hwnd(window);
+    // The menu runs a nested message loop: not inside this update.
+    window
+        .spawn(cx, async move |cx| {
+            let items: Vec<(&str, u32)> = entries
+                .iter()
+                .zip(1..)
+                .map(|(e, id)| e.as_ref().map_or(("", 0), |(text, _)| (*text, id)))
+                .collect();
+            let picked = crate::win::context_menu(owner, &items);
+            if let Some((_, action)) = picked.and_then(|id| entries[id as usize - 1].as_ref()) {
+                let action = action.boxed_clone();
+                let _ = cx.update(|window, cx| window.dispatch_action(action, cx));
+            }
+        })
+        .detach();
 }
 
 impl Row<'_> {

@@ -213,13 +213,16 @@ impl Reader {
         let parent = crate::win::hwnd(window);
         cx.spawn(async move |this, cx| {
             while let Some(text) = menus.next().await {
-                match host::context_menu(parent) {
-                    Some(host::MenuItem::Copy) if !text.is_empty() => {
+                const COPY: u32 = 1;
+                const SELECT_ALL: u32 = 2;
+                let items = [("Copy\tCtrl+C", COPY), ("Select all\tCtrl+A", SELECT_ALL)];
+                match crate::win::context_menu(parent, &items) {
+                    Some(COPY) if !text.is_empty() => {
                         let _ = this.update(cx, |_, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(text))
                         });
                     }
-                    Some(host::MenuItem::SelectAll) => {
+                    Some(SELECT_ALL) => {
                         let _ = this.update(cx, |this, cx| this.select_all(cx));
                     }
                     _ => {}
