@@ -738,7 +738,7 @@ impl Reader {
                             .flex_none()
                             .text_size(px(ui::TEXT_SM))
                             .text_color(c.muted_fg)
-                            .child(format::list_date(m.internal_date)),
+                            .child(format::message_date(m.internal_date)),
                     ),
             )
             .when(show_images, |d| {

@@ -1,6 +1,6 @@
 //! Display formatting shared by views.
 
-use chrono::{Datelike, Local, TimeZone};
+use chrono::{DateTime, Datelike, Local, TimeZone};
 use gpui_kit::{rgb, Hsla, SharedString};
 
 /// List date: time today, "Mar 4" this year, "Mar 4, 2024" before.
@@ -19,7 +19,26 @@ pub fn list_date(ms: i64) -> SharedString {
     s.into()
 }
 
-/// "12 s", "5 min", "3 h".
+/// Date of the open message, with its time: "Today, 14:05", "Oct 31, 14:05"
+/// this year, "Oct 31, 2025, 14:05" before.
+pub fn message_date(ms: i64) -> String {
+    Local
+        .timestamp_millis_opt(ms)
+        .single()
+        .map_or_else(String::new, |d| message_date_at(d, Local::now()))
+}
+
+fn message_date_at(d: DateTime<Local>, now: DateTime<Local>) -> String {
+    let format = if d.year() != now.year() {
+        "%b %-d, %Y, %-H:%M"
+    } else if d.date_naive() == now.date_naive() {
+        "Today, %-H:%M"
+    } else {
+        "%b %-d, %-H:%M"
+    };
+    d.format(format).to_string()
+}
+
 /// "21 May 2026" in local time.
 pub fn long_date(ms: i64) -> String {
     Local
@@ -36,6 +55,7 @@ pub fn quote_date(ms: i64) -> String {
         .map_or_else(String::new, |d| d.format("%a, %-d %b %Y at %H:%M").to_string())
 }
 
+/// "12 s", "5 min", "3 h".
 pub fn age(ms: i64) -> String {
     let s = (ms.max(0) as f64 / 1000.0).round() as i64;
     match s {
@@ -93,6 +113,15 @@ pub fn user_error(e: &tidemail_sync::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn message_date_has_the_time() {
+        let at = |y, m, d| Local.with_ymd_and_hms(y, m, d, 14, 5, 0).unwrap();
+        let now = at(2026, 12, 12);
+        assert_eq!(message_date_at(at(2026, 12, 12), now), "Today, 14:05");
+        assert_eq!(message_date_at(at(2026, 10, 31), now), "Oct 31, 14:05");
+        assert_eq!(message_date_at(at(2025, 10, 31), now), "Oct 31, 2025, 14:05");
+    }
 
     #[test]
     fn ages() {
