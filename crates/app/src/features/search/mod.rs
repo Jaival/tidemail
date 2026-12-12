@@ -41,6 +41,8 @@ pub struct Search {
     input: Entity<InputState>,
     pub results: Entity<Results>,
     task: Option<Task<()>>,
+    /// Enter was pressed while the query ran: open its first hit.
+    open_first: bool,
     /// The query is not empty: the results list is shown.
     pub active: bool,
     pub focused: bool,
@@ -55,7 +57,11 @@ impl Search {
             cx.subscribe_in(&input, window, |this, _, event, _, cx| match event {
                 InputEvent::Change => this.run(true, cx),
                 InputEvent::PressEnter { .. } if this.active => {
-                    this.results.update(cx, |r, cx| r.open_current(cx));
+                    if this.task.is_some() {
+                        this.open_first = true;
+                    } else {
+                        this.results.update(cx, |r, cx| r.open_current(cx));
+                    }
                     cx.emit(SearchEvent::Leave);
                 }
                 InputEvent::Focus | InputEvent::Blur => {
@@ -76,6 +82,7 @@ impl Search {
             input,
             results,
             task: None,
+            open_first: false,
             active: false,
             focused: false,
             _subscriptions: subscriptions,
@@ -95,6 +102,9 @@ impl Search {
     fn run(&mut self, new_query: bool, cx: &mut Context<Self>) {
         let query = self.input.read(cx).value().trim().to_string();
         self.active = !query.is_empty();
+        if new_query {
+            self.open_first = false;
+        }
         let active = self.active;
         self.state.update(cx, |s, _| s.searching = active);
         if !self.active {
@@ -111,7 +121,14 @@ impl Search {
         self.task = Some(cx.spawn(async move |this, cx| {
             let hits = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.results.update(cx, |r, cx| r.set(hits, new_query, cx));
+                this.task = None;
+                let open = std::mem::take(&mut this.open_first);
+                this.results.update(cx, |r, cx| {
+                    r.set(hits, new_query, cx);
+                    if open {
+                        r.open_current(cx);
+                    }
+                });
             });
         }));
         cx.notify();
@@ -332,5 +349,54 @@ impl Render for Results {
             .flex_col()
             .child(header)
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // No glob: it would shadow the `#[test]` that `#[gpui_kit::test]` expands to.
+    use gpui_kit::{component::input::InputEvent, TestAppContext, AppContext};
+
+    use super::Search;
+    use crate::{actions, settings::Settings, state, theme};
+
+    #[gpui_kit::test]
+    fn enter_before_the_results_opens_the_first_hit(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            actions::bind_keys(cx);
+        });
+        let (state, dir) = state::for_test();
+        tidemail_db::open(&dir.join("mail.db"))
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO accounts (id, email, color, sort_order) VALUES (1, 'a@x.io', '#1', 0);
+                 INSERT INTO threads (id, account_id, gmail_id, last_date, subject, snippet, participants,
+                                      message_count, unread_count, has_attachment, is_starred)
+                 VALUES (7, 1, 't7', 1, 'Zebra', '', 'Bob', 1, 0, 0, 0);
+                 INSERT INTO messages (id, account_id, gmail_id, thread_id, from_name, from_email, to_text,
+                                       subject, snippet, internal_date, is_unread, is_starred,
+                                       has_attachment, body_state)
+                 VALUES (1, 1, 'm1', 7, 'Bob', 'b@x.io', '', 'Zebra', '', 1, 0, 0, 0, 0);
+                 INSERT INTO messages_fts (rowid, from_name, from_email, to_text, subject, body_text)
+                 VALUES (1, 'Bob', 'b@x.io', '', 'Zebra', '');",
+            )
+            .unwrap();
+        let state = cx.new(|_| state);
+        let shared = state.clone();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            theme::apply(&Settings::default(), window, cx);
+            Search::new(shared, window, cx)
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |s, window, cx| {
+            s.input.update(cx, |i, cx| i.set_value("zebra", window, cx));
+            s.run(true, cx);
+            s.input.update(cx, |_, cx| {
+                cx.emit(InputEvent::PressEnter { secondary: false, shift: false })
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(state.read_with(cx, |s, _| (s.selected, s.reading)), (Some(7), true));
     }
 }
