@@ -3,6 +3,7 @@
 
 mod host;
 mod page;
+mod text;
 
 use std::{
     collections::hash_map::DefaultHasher,
@@ -13,11 +14,12 @@ use futures::StreamExt;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::{prelude::FluentBuilder, *};
 use tidemail_db::{
-    read, types::Body, types::MessageMeta, types::ThreadDetail, write,
+    read, types::Body, types::DraftRow, types::MessageMeta, types::SendState, types::ThreadDetail, write,
 };
 
 use crate::{
     actions::{Archive, PickLabel, PickMove, ToggleStar, Trash},
+    features::compose::Compose,
     fonts::Fonts,
     format,
     preset::ReaderPlacement,
@@ -26,6 +28,7 @@ use crate::{
     ui,
 };
 use host::Host;
+use text::TextBody;
 
 /// Widest the message column gets, in px.
 const COLUMN_MAX: f32 = 760.0;
@@ -47,6 +50,10 @@ pub struct Reader {
     host_failed: bool,
     /// The body area shows the webview (else native text).
     html_mode: bool,
+    text: TextBody,
+    /// `present` ran: give `text` the body at the next render (it needs
+    /// the window).
+    text_stale: bool,
     /// What the webview holds: message, images allowed, hash of the HTML.
     key: Option<(i64, bool, u64)>,
     /// Nonce of the last `load_html`.
@@ -59,6 +66,8 @@ pub struct Reader {
     notice: Option<SharedString>,
     loading: Option<Task<()>>,
     download: Option<Task<()>>,
+    /// Reply / forward form and its thread; shown under that thread only.
+    compose: Option<(Entity<Compose>, i64)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -75,7 +84,9 @@ impl Reader {
             {
                 this.load(cx)
             }
-            StateEvent::ReadingChanged | StateEvent::OverlaysChanged => {
+            StateEvent::ReadingChanged
+            | StateEvent::OverlaysChanged
+            | StateEvent::ComposeChanged => {
                 this.sync_visibility(cx);
                 cx.notify();
             }
@@ -104,6 +115,8 @@ impl Reader {
             host: None,
             host_failed: false,
             html_mode: false,
+            text: TextBody::new(window, cx),
+            text_stale: false,
             key: None,
             nonce: 0,
             pending: None,
@@ -111,8 +124,23 @@ impl Reader {
             notice: None,
             loading: None,
             download: None,
+            compose: None,
             _subscriptions: vec![sub],
         }
+    }
+
+    /// Show a reply / forward form at the bottom (its thread only); `None`
+    /// removes it.
+    pub fn set_compose(&mut self, compose: Option<(Entity<Compose>, i64)>, cx: &mut Context<Self>) {
+        self.compose = compose;
+        cx.notify();
+    }
+
+    /// The reply / forward form belongs to the thread on screen.
+    fn compose_here(&self) -> bool {
+        self.compose
+            .as_ref()
+            .is_some_and(|(_, t)| self.thread.as_ref().map(|d| d.thread.id) == Some(*t))
     }
 
     /// Thread whose content is on screen: the page finished loading (bench:
@@ -139,11 +167,16 @@ impl Reader {
 
     fn attach_host(
         &mut self,
-        built: wry::Result<(wry::WebView, host::LoadedTx, host::Loaded)>,
+        built: wry::Result<host::Built>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (webview, tx, mut loaded) = match built {
+        let host::Built {
+            webview,
+            loaded_tx: tx,
+            mut loaded,
+            mut menus,
+        } = match built {
             Ok(built) => built,
             Err(e) => {
                 eprintln!("tidemail: reader webview unavailable: {e}");
@@ -153,12 +186,45 @@ impl Reader {
             }
         };
         let webview = gpui_webview::WebView::new(webview, window, cx);
+        let (copied, mut copies) = futures::channel::mpsc::unbounded();
         let host = Host {
             view: cx.new(|_| webview),
             applied: Default::default(),
             loaded: tx,
             images: None,
+            copied,
         };
+        // Selection script results: to the clipboard, unless another
+        // document came in meanwhile or nothing was selected.
+        cx.spawn(async move |this, cx| {
+            while let Some((nonce, json)) = copies.next().await {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(text) = page::parse_selection(&json).filter(|_| this.nonce == nonce) {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                });
+            }
+        })
+        .detach();
+        // Right-click on selected text: our menu. `TrackPopupMenuEx` runs a
+        // nested message loop, so it runs here, between updates.
+        let parent = crate::win::hwnd(window);
+        cx.spawn(async move |this, cx| {
+            while let Some(text) = menus.next().await {
+                match host::context_menu(parent) {
+                    Some(host::MenuItem::Copy) if !text.is_empty() => {
+                        let _ = this.update(cx, |_, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text))
+                        });
+                    }
+                    Some(host::MenuItem::SelectAll) => {
+                        let _ = this.update(cx, |this, cx| this.select_all(cx));
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .detach();
         let _ = host.view.update(cx, |v, _| v.set_visible(false));
         // Page-load events arrive on the UI thread; turn them into entity updates.
         cx.spawn(async move |this, cx| {
@@ -329,8 +395,46 @@ impl Reader {
                 self.shown = Some(thread_id);
             }
         }
+        self.text_stale = !self.html_mode;
         self.sync_visibility(cx);
         cx.notify();
+    }
+
+    /// The HTML body is on screen.
+    fn html_visible(&self, cx: &App) -> bool {
+        self.html_mode && self.host.as_ref().is_some_and(|h| h.view.read(cx).visible())
+    }
+
+    /// Ctrl+C in the shell: copy the HTML body's selection (plain text).
+    /// `false` when no HTML body is on screen.
+    pub fn copy_selection(&self, cx: &mut Context<Self>) -> bool {
+        let Some(host) = self.host.as_ref().filter(|_| self.html_visible(cx)) else {
+            return false;
+        };
+        let (tx, nonce) = (host.copied.clone(), self.nonce);
+        let asked = host
+            .view
+            .read(cx)
+            .raw()
+            .evaluate_script_with_callback(page::SELECTION_SCRIPT, move |json| {
+                let _ = tx.unbounded_send((nonce, json));
+            });
+        if let Err(e) = asked {
+            eprintln!("tidemail: reading the reader selection failed: {e}");
+        }
+        true
+    }
+
+    /// Ctrl+A in the shell: select the whole HTML body. `false` when no
+    /// HTML body is on screen.
+    pub fn select_all(&self, cx: &mut Context<Self>) -> bool {
+        let Some(host) = self.host.as_ref().filter(|_| self.html_visible(cx)) else {
+            return false;
+        };
+        if let Err(e) = host.view.read(cx).raw().evaluate_script(page::SELECT_ALL_SCRIPT) {
+            eprintln!("tidemail: select all in the reader failed: {e}");
+        }
+        true
     }
 
     /// The OS draws the webview above GPUI: show it only where the reader is
@@ -341,6 +445,8 @@ impl Reader {
         let on = self.html_mode
             && state.selected.is_some()
             && !state.overlay_open()
+            // A new message covers the reader; an inline reply does not.
+            && !(state.composing && state.compose_thread.is_none())
             && (state.spec().reader == ReaderPlacement::Split || state.reading);
         host.view.update(cx, |v, _| {
             if v.visible() != on {
@@ -356,6 +462,10 @@ impl Reader {
             let result = engine.download_attachment(id).await;
             let _ = this.update(cx, |this, cx| {
                 this.notice = match result {
+                    Ok(path) if runs_code(&path) => {
+                        cx.reveal_path(&path);
+                        Some("This file type can run programs. It is shown in its folder; open it only if you trust the sender.".into())
+                    }
                     Ok(path) => {
                         cx.open_with_system(&path);
                         None
@@ -393,7 +503,7 @@ fn load_body(
 ) -> tidemail_db::Result<BodyView> {
     let body = read::get_body(c, message)?;
     if body.is_none() {
-        engine.prefetch_bodies(&[message]);
+        engine.fetch_body(message);
     }
     let remote_images = body
         .as_ref()
@@ -504,7 +614,8 @@ impl Reader {
         div()
             .id("strip")
             .flex_none()
-            .max_h(relative(0.3))
+            // Smaller while a reply is open under the thread.
+            .max_h(relative(if self.compose_here() { 0.12 } else { 0.3 }))
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -596,6 +707,14 @@ impl Reader {
                                     .child(format!("to {}", m.to_text)),
                             ),
                     )
+                    .when_some(m.send_state, |d, state| {
+                        let (text, color) = match state {
+                            SendState::Sending => ("Sending…", c.muted_fg),
+                            SendState::Queued => ("Queued (offline)", c.warning),
+                            SendState::Failed => ("Not sent", c.danger),
+                        };
+                        d.child(ui::chip(text, color))
+                    })
                     .child(
                         div()
                             .flex_none()
@@ -670,12 +789,55 @@ impl Reader {
             })
     }
 
+    /// "Draft" line at the end of the thread; click opens it in compose.
+    fn draft_block(&self, d: &DraftRow, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = colors(cx);
+        let id = d.id;
+        let text = match d.snippet.as_str() {
+            "" => "(empty)".to_string(),
+            s => s.to_string(),
+        };
+        div()
+            .id(("draft", id as usize))
+            .flex_none()
+            .mt_2()
+            .h(px(36.))
+            .px_3()
+            .flex()
+            .items_center()
+            .gap_2()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(c.border)
+            .cursor_pointer()
+            .hover(|d| d.bg(c.hover))
+            .text_size(px(ui::TEXT_SM))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.state.update(cx, |s, cx| s.open_draft(id, cx))
+            }))
+            .child(ui::icon("icons/file-pen-line.svg", 14., c.danger))
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c.danger)
+                    .child(if d.failed { "Not sent" } else { "Draft" }),
+            )
+            .child(div().flex_1().min_w_0().truncate().text_color(c.muted_fg).child(text))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(c.muted_fg)
+                    .child(format::list_date(d.updated_at)),
+            )
+    }
+
     /// The webview, or native text when the message has no HTML.
     fn body_area(&self, cx: &App) -> impl IntoElement {
         let c = colors(cx);
         let area = div()
             .flex_1()
-            .min_h_0()
+            .min_h(px(if self.compose_here() { 120. } else { 0. }))
             .rounded(cx.theme().radius)
             .overflow_hidden()
             // Paper is close to the light backgrounds (Paper light): an edge.
@@ -714,36 +876,41 @@ impl Reader {
                 )
             }
             _ => {
-                let text = match self.body.as_ref().and_then(|b| b.body.as_ref()) {
-                    Some(b) if !b.text.is_empty() => b.text.clone(),
-                    Some(_) => String::new(),
-                    None => "Loading message…".to_string(),
-                };
+                if self.body.as_ref().is_none_or(|b| b.body.is_none()) {
+                    // A signed-out account cannot download it.
+                    let signed_out = self.thread.as_ref().is_some_and(|t| {
+                        let s = self.state.read(cx);
+                        s.account(t.thread.account_id).is_some_and(|a| a.signed_out)
+                    });
+                    return area.child(div().p_4().child(if signed_out {
+                        "Sign in to this account to download this message (Ctrl+K, Sign in)"
+                    } else {
+                        "Loading message…"
+                    }));
+                }
                 let settings = &self.state.read(cx).settings;
                 // Plain-text mail is often code, logs or keys: the code font
                 // (and with it "Hide secrets in code"), unless switched off.
-                let mono = settings
-                    .plain_text_mono
-                    .then(|| Fonts::from_settings(settings).code().family);
-                area.child(
-                    div()
-                        .id("text-body")
-                        .size_full()
-                        .overflow_y_scroll()
-                        .p_4()
-                        .when_some(mono, |d, family| {
-                            d.font_family(family).text_size(px(ui::TEXT_MONO))
-                        })
-                        .when(mono.is_none(), |d| d.text_size(px(ui::TEXT_LG)))
-                        .child(text),
-                )
+                let (font, size) = if settings.plain_text_mono {
+                    let code = Fonts::from_settings(settings).code();
+                    (code.family.into(), ui::TEXT_MONO)
+                } else {
+                    (cx.theme().font_family.clone(), ui::TEXT_LG)
+                };
+                area.child(self.text.element(font, size, c.paper_fg))
             }
         }
     }
 }
 
 impl Render for Reader {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.text_stale) {
+            let body = self.body.as_ref().and_then(|b| b.body.as_ref());
+            if let (Some(message), Some(body)) = (self.expanded, body) {
+                self.text.set(message, &body.text, window, cx);
+            }
+        }
         let Some(detail) = self.thread.clone() else {
             return div()
                 .size_full()
@@ -759,6 +926,11 @@ impl Render for Reader {
             .iter()
             .find(|m| Some(m.id) == self.expanded)
             .cloned();
+        let compose = self
+            .compose
+            .as_ref()
+            .filter(|_| self.compose_here())
+            .map(|(c, _)| c.clone());
         // Header and body share one centred column (Command's reader is full width).
         div()
             .size_full()
@@ -781,9 +953,53 @@ impl Render for Reader {
                             .flex_col()
                             .child(self.strip(&detail, cx))
                             .children(open.map(|m| self.meta(&m, cx)))
-                            .child(self.body_area(cx)),
+                            .child(self.body_area(cx))
+                            // Draft replies to this thread (hidden while one is open here).
+                            .when(compose.is_none(), |d| {
+                                d.children(detail.drafts.iter().map(|dr| self.draft_block(dr, cx)))
+                            })
+                            // Reply / forward: the body above shrinks (the
+                            // webview follows its bounds).
+                            .when_some(compose, |d, compose| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .h(relative(0.5))
+                                        .min_h(px(260.))
+                                        .pt_3()
+                                        .child(compose),
+                                )
+                            }),
                     ),
             )
             .into_any_element()
+    }
+}
+
+/// File types Windows runs (or that run code) when opened. These are shown
+/// selected in Explorer instead: the user decides, with Mark-of-the-Web.
+fn runs_code(path: &std::path::Path) -> bool {
+    const RISKY: &[&str] = &[
+        "exe", "com", "scr", "pif", "msi", "msp", "bat", "cmd", "ps1", "psm1", "vbs", "vbe",
+        "js", "jse", "wsf", "wsh", "hta", "lnk", "url", "reg", "cpl", "jar", "appref-ms",
+        "application", "msc", "scf", "inf", "chm", "iso", "img", "vhd", "vhdx",
+    ];
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| RISKY.iter().any(|r| e.eq_ignore_ascii_case(r)))
+}
+
+#[cfg(test)]
+mod runs_code_tests {
+    use super::runs_code;
+    use std::path::Path;
+
+    #[test]
+    fn flags_risky_types_only() {
+        assert!(runs_code(Path::new("a.EXE")));
+        assert!(runs_code(Path::new("x.lnk")));
+        assert!(!runs_code(Path::new("report.pdf")));
+        assert!(!runs_code(Path::new("noext")));
+        assert!(!runs_code(Path::new("photo.jpg")));
     }
 }

@@ -2,19 +2,46 @@
 
 use std::{sync::Arc, time::Duration};
 
+use bytes::Bytes;
 use serde::de::DeserializeOwned;
 
 use crate::{
-    cost, AttachmentBody, Error, HistoryList, LabelList, Message, MessageList, Profile, Quota,
-    Thread, TokenSource,
+    cost, AttachmentBody, Draft, DraftList, Error, HistoryList, LabelList, Message, MessageList, Profile, Quota,
+    Thread, TokenSource, Upload,
 };
 
+/// HTTP client for Gmail and token calls. Without timeouts a stalled
+/// connection blocks the caller (one outbox task) until restart. The read
+/// timeout is per read, so big attachment downloads still finish.
+pub(crate) fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(60))
+        .build()
+        .expect("HTTP client") // same failure `Client::new()` panics on
+}
+
 pub(crate) const GOOGLE_API_BASE: &str = "https://gmail.googleapis.com";
-pub(crate) const METADATA_HEADERS: [&str; 5] = ["From", "To", "Cc", "Subject", "Date"];
+/// Headers asked for in `format=metadata`. More headers cost no quota
+/// (`messages.get` is 5 units either way). Reply / threading use the last four.
+pub(crate) const METADATA_HEADERS: [&str; 9] = [
+    "From",
+    "To",
+    "Cc",
+    "Subject",
+    "Date",
+    "Reply-To",
+    "Message-ID",
+    "References",
+    "In-Reply-To",
+];
+
+/// Raw messages above this go through the upload URI.
+pub const UPLOAD_OVER: usize = 4 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessageFormat {
-    /// Labels, snippet and the headers From/To/Cc/Subject/Date.
+    /// Labels, snippet and the headers in `METADATA_HEADERS`.
     Metadata,
     /// Full MIME tree with bodies.
     Full,
@@ -40,7 +67,8 @@ impl Default for RetryPolicy {
 
 impl RetryPolicy {
     /// Exponential backoff with jitter (50-100 % of the step); `Retry-After` is a floor.
-    fn delay(&self, retry: u32, retry_after: Option<Duration>) -> Duration {
+    /// `retry` starts at 1.
+    pub fn delay(&self, retry: u32, retry_after: Option<Duration>) -> Duration {
         let step = self
             .base_delay
             .saturating_mul(1 << retry.saturating_sub(1).min(16))
@@ -85,16 +113,18 @@ pub struct GmailClient {
     tokens: Arc<TokenSource>,
     pub(crate) quota: Quota,
     retry: RetryPolicy,
+    upload_over: usize,
 }
 
 impl GmailClient {
     pub fn new(tokens: Arc<TokenSource>) -> Self {
         Self {
-            http: reqwest::Client::new(),
+            http: http_client(),
             base: GOOGLE_API_BASE.to_string(),
             tokens,
             quota: Quota::default(),
             retry: RetryPolicy::default(),
+            upload_over: UPLOAD_OVER,
         }
     }
 
@@ -106,6 +136,12 @@ impl GmailClient {
 
     pub fn with_retry(mut self, retry: RetryPolicy) -> Self {
         self.retry = retry;
+        self
+    }
+
+    /// Size above which raw messages use the upload URI (for tests).
+    pub fn with_upload_over(mut self, bytes: usize) -> Self {
+        self.upload_over = bytes;
         self
     }
 
@@ -209,7 +245,7 @@ impl GmailClient {
 
     pub async fn get_message(&self, id: &str, format: MessageFormat) -> Result<Message, Error> {
         let (_, query) = message_get_query(format);
-        self.get(cost::MESSAGES_GET, &format!("messages/{id}"), &query)
+        self.get(message_get_cost(format), &format!("messages/{id}"), &query)
             .await
     }
 
@@ -271,6 +307,125 @@ impl GmailClient {
         .await
     }
 
+    /// `messages.send` with a raw RFC 822 message. Not retried after a
+    /// server error (it may have been sent); 401 and rate limits are retried
+    /// because Gmail rejected those requests.
+    pub async fn send_message(&self, raw: &[u8], thread_id: Option<&str>) -> Result<Message, Error> {
+        self.write_message(cost::MESSAGES_SEND, reqwest::Method::POST, "messages/send", None, raw, thread_id, &Upload::default())
+            .await
+    }
+
+    pub async fn list_drafts(&self, page_token: Option<&str>) -> Result<DraftList, Error> {
+        let query: Vec<_> = page_token.map(|t| ("pageToken", t.to_string())).into_iter().collect();
+        self.get(cost::DRAFTS_LIST, "drafts", &query).await
+    }
+
+    /// `drafts.create` with a raw RFC 822 message.
+    pub async fn create_draft(
+        &self,
+        raw: &[u8],
+        thread_id: Option<&str>,
+        upload: &Upload,
+    ) -> Result<Draft, Error> {
+        self.write_message(cost::DRAFTS_CREATE, reqwest::Method::POST, "drafts", Some(None), raw, thread_id, upload)
+            .await
+    }
+
+    /// `drafts.update`: replaces the draft's message (Gmail gives it a new id).
+    pub async fn update_draft(
+        &self,
+        id: &str,
+        raw: &[u8],
+        thread_id: Option<&str>,
+    ) -> Result<Draft, Error> {
+        let path = format!("drafts/{id}");
+        self.write_message(cost::DRAFTS_UPDATE, reqwest::Method::PUT, &path, Some(Some(id)), raw, thread_id, &Upload::default())
+            .await
+    }
+
+    /// `drafts.send` with the final content. Like `send_message`, not
+    /// retried after a server error.
+    pub async fn send_draft(
+        &self,
+        id: &str,
+        raw: &[u8],
+        thread_id: Option<&str>,
+        upload: &Upload,
+    ) -> Result<Message, Error> {
+        self.write_message(cost::DRAFTS_SEND, reqwest::Method::POST, "drafts/send", Some(Some(id)), raw, thread_id, upload)
+            .await
+    }
+
+    /// Send a raw message to `path`. `draft`: `None` for a `Message` body,
+    /// `Some(id)` for a `Draft` body (`id` set for update / send). Messages
+    /// over `upload_over` bytes go through the upload URI as
+    /// `multipart/related` (JSON metadata, then the raw `message/rfc822`):
+    /// the JSON `raw` path stops near 5 MB (docs/research/gmail-upload-size-limits.md).
+    #[allow(clippy::too_many_arguments)]
+    async fn write_message<T: DeserializeOwned>(
+        &self,
+        units: u32,
+        method: reqwest::Method,
+        path: &str,
+        draft: Option<Option<&str>>,
+        raw: &[u8],
+        thread_id: Option<&str>,
+        progress: &Upload,
+    ) -> Result<T, Error> {
+        use base64::{engine::general_purpose::URL_SAFE, Engine};
+        let upload = raw.len() > self.upload_over;
+        let mut message = serde_json::json!({});
+        if !upload {
+            message["raw"] = URL_SAFE.encode(raw).into();
+        }
+        if let Some(t) = thread_id {
+            message["threadId"] = t.into();
+        }
+        // Fixed key order (`serde_json/preserve_order` may be on in the workspace).
+        let meta = match draft {
+            None => message,
+            Some(None) => serde_json::json!({ "message": message }),
+            Some(Some(id)) => serde_json::json!({ "id": id, "message": message }),
+        };
+        let resp = if upload {
+            let url = format!("{}/upload/gmail/v1/users/me/{path}", self.base);
+            // `=_` never occurs in JSON here or in our own MIME lines.
+            let boundary = "=_tidemail_upload";
+            let mut body = format!(
+                "--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n\
+                 --{boundary}\r\nContent-Type: message/rfc822\r\n\r\n"
+            )
+            .into_bytes();
+            body.extend_from_slice(raw);
+            body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+            let body = Bytes::from(body);
+            let kind = format!("multipart/related; boundary=\"{boundary}\"");
+            self.send(units, |h| {
+                h.request(method.clone(), &url)
+                    .query(&[("uploadType", "multipart")])
+                    .header(reqwest::header::CONTENT_TYPE, &kind)
+                    .body(progress.body(body.clone()))
+            })
+            .await?
+        } else {
+            let url = format!("{}/gmail/v1/users/me/{path}", self.base);
+            let body = Bytes::from(meta.to_string());
+            self.send(units, |h| {
+                h.request(method.clone(), &url)
+                    .header(reqwest::header::CONTENT_TYPE, "application/json")
+                    .body(progress.body(body.clone()))
+            })
+            .await?
+        };
+        resp.json().await.map_err(|e| Error::Parse(e.to_string()))
+    }
+
+    pub async fn delete_draft(&self, id: &str) -> Result<(), Error> {
+        let url = format!("{}/gmail/v1/users/me/drafts/{id}", self.base);
+        self.send(cost::DRAFTS_DELETE, |h| h.delete(&url)).await?;
+        Ok(())
+    }
+
     pub async fn untrash_thread(&self, thread_id: &str) -> Result<Thread, Error> {
         self.post(
             cost::THREADS_UNTRASH,
@@ -282,6 +437,13 @@ impl GmailClient {
 }
 
 /// `(format name, query pairs)` for `messages.get`; shared with the batch builder.
+pub(crate) fn message_get_cost(format: MessageFormat) -> u32 {
+    match format {
+        MessageFormat::Metadata => cost::MESSAGES_GET,
+        MessageFormat::Full => cost::MESSAGES_GET_FULL,
+    }
+}
+
 pub(crate) fn message_get_query(
     format: MessageFormat,
 ) -> (&'static str, Vec<(&'static str, String)>) {
@@ -296,5 +458,26 @@ pub(crate) fn message_get_query(
             );
             ("metadata", q)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delay_is_jittered_within_the_step() {
+        let p = RetryPolicy {
+            max_retries: 6,
+            base_delay: Duration::from_secs(2),
+            max_delay: Duration::from_secs(60),
+        };
+        for _ in 0..50 {
+            let d1 = p.delay(1, None);
+            assert!(d1 >= Duration::from_secs(1) && d1 <= Duration::from_secs(2), "{d1:?}");
+            let d6 = p.delay(6, None);
+            assert!(d6 >= Duration::from_secs(30) && d6 <= Duration::from_secs(60), "{d6:?}");
+        }
+        assert!(p.delay(1, Some(Duration::from_secs(90))) >= Duration::from_secs(90));
     }
 }

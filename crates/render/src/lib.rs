@@ -4,6 +4,8 @@
 //! `sanitize` runs ammonia at ingest (`SANITIZER_VERSION` 2); see its docs for the rules.
 //! `save_attachment_in` is called by the sync engine after a download.
 
+pub mod outgoing;
+
 use std::path::{Path, PathBuf};
 
 use tidemail_db::rusqlite::{params, Connection, OptionalExtension};
@@ -87,17 +89,27 @@ pub fn html_to_text(html: &str) -> String {
     let mut out = String::with_capacity(html.len() / 3);
     let lower = html.to_ascii_lowercase();
     let bytes = html.as_bytes();
+    let mut no_close = [false; 3]; // no "</script", "</style", "</head" after this point
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'<' {
             let rest = &lower[i..];
-            let skip_to = ["script", "style", "head"].iter().find_map(|t| {
+            let skip_to = ["script", "style", "head"].iter().enumerate().find_map(|(k, t)| {
+                if no_close[k] {
+                    return None;
+                }
                 rest.strip_prefix('<')
                     .filter(|r| {
                         r.starts_with(t)
                             && r[t.len()..].starts_with(|c: char| c == '>' || c.is_whitespace())
                     })
-                    .and_then(|_| rest.find(&format!("</{t}")).map(|p| i + p))
+                    .and_then(|_| match rest.find(&format!("</{t}")) {
+                        Some(p) => Some(i + p),
+                        None => {
+                            no_close[k] = true;
+                            None
+                        }
+                    })
             });
             if let Some(end) = skip_to {
                 i = end;
@@ -163,12 +175,20 @@ pub fn load_cid(
     .optional()
 }
 
-/// `<base>\attachments\<account>\<message>\<safe name>`.
-/// `base` is the Tidemail data folder (`%LOCALAPPDATA%\Tidemail`).
-pub fn attachment_path(base: &Path, account_id: i64, message_id: i64, filename: &str) -> PathBuf {
+/// `<base>\attachments\<account>\<message>\<attachment id>\<safe name>`.
+/// `base` is the Tidemail data folder (`%LOCALAPPDATA%\Tidemail`). The attachment
+/// id folder keeps two attachments with the same name from overwriting each other.
+pub fn attachment_path(
+    base: &Path,
+    account_id: i64,
+    message_id: i64,
+    attachment_id: i64,
+    filename: &str,
+) -> PathBuf {
     base.join("attachments")
         .join(account_id.to_string())
         .join(message_id.to_string())
+        .join(attachment_id.to_string())
         .join(safe_filename(filename))
 }
 
@@ -215,10 +235,11 @@ pub fn save_attachment_in(
     base: &Path,
     account_id: i64,
     message_id: i64,
+    attachment_id: i64,
     filename: &str,
     data: &[u8],
 ) -> std::io::Result<PathBuf> {
-    let path = attachment_path(base, account_id, message_id, filename);
+    let path = attachment_path(base, account_id, message_id, attachment_id, filename);
     save_attachment(&path, data)?;
     Ok(path)
 }
@@ -294,6 +315,17 @@ mod tests {
     }
 
     #[test]
+    fn unclosed_script_tags_are_fast() {
+        let html = format!("<p>a</p>{}<p>b</p>", "<script x>".repeat(50_000));
+        let t = std::time::Instant::now();
+        let s = html_to_text(&html);
+        let ms = t.elapsed().as_millis();
+        eprintln!("html_to_text {} bytes in {ms} ms", html.len());
+        assert!(s.starts_with('a') && s.ends_with('b'), "{s}");
+        assert!(ms < 2_000, "{ms} ms");
+    }
+
+    #[test]
     fn large_newsletter_is_fast() {
         let row = r#"<table width="600"><tr><td style="padding:4px"><a href="https://n.example/x?utm=1">Read more</a><img src="https://t.example/p.gif" width="1" height="1"><p onclick="x()">Lorem ipsum dolor sit amet</p></td></tr></table>"#;
         let html = row.repeat(1_000_000 / row.len() + 1);
@@ -320,8 +352,8 @@ mod tests {
     #[test]
     fn saves_with_mark_of_the_web() {
         let base = std::env::temp_dir().join(format!("tidemail-render-test-{}", std::process::id()));
-        let path = save_attachment_in(&base, 1, 2, "a<b>.txt", b"hello").unwrap();
-        assert_eq!(path, base.join("attachments").join("1").join("2").join("a_b_.txt"));
+        let path = save_attachment_in(&base, 1, 2, 3, "a<b>.txt", b"hello").unwrap();
+        assert_eq!(path, base.join("attachments").join("1").join("2").join("3").join("a_b_.txt"));
         assert_eq!(std::fs::read(&path).unwrap(), b"hello");
         #[cfg(windows)]
         {
@@ -329,6 +361,17 @@ mod tests {
             ads.push(":Zone.Identifier");
             assert_eq!(std::fs::read(ads).unwrap(), b"[ZoneTransfer]\r\nZoneId=3\r\n");
         }
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn same_name_attachments_do_not_overwrite() {
+        let base = std::env::temp_dir().join(format!("tidemail-render-same-{}", std::process::id()));
+        let a = save_attachment_in(&base, 1, 2, 3, "a.txt", b"first").unwrap();
+        let b = save_attachment_in(&base, 1, 2, 4, "a.txt", b"second").unwrap();
+        assert_ne!(a, b);
+        assert_eq!(std::fs::read(&a).unwrap(), b"first");
+        assert_eq!(std::fs::read(&b).unwrap(), b"second");
         std::fs::remove_dir_all(&base).unwrap();
     }
 }

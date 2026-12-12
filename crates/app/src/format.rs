@@ -28,6 +28,14 @@ pub fn long_date(ms: i64) -> String {
         .map_or_else(String::new, |d| d.format("%-d %b %Y").to_string())
 }
 
+/// Date in a reply's quote line: "Tue, 24 Nov 2026 at 09:05" (local time).
+pub fn quote_date(ms: i64) -> String {
+    Local
+        .timestamp_millis_opt(ms)
+        .single()
+        .map_or_else(String::new, |d| d.format("%a, %-d %b %Y at %H:%M").to_string())
+}
+
 pub fn age(ms: i64) -> String {
     let s = (ms.max(0) as f64 / 1000.0).round() as i64;
     match s {
@@ -61,8 +69,14 @@ pub fn user_error(e: &tidemail_sync::Error) -> String {
             tidemail_gmail::config_path().display()
         ),
         E::Api(A::Offline(_)) | E::Gmail(G::Http(_)) => "Offline. Try again when connected".into(),
+        E::Api(A::MaybeSent(_)) => {
+            "Connection lost while sending. Tidemail will retry; check Sent before sending again".into()
+        }
         E::Api(A::Auth(_)) | E::Gmail(G::Auth(_) | G::AuthExpired) => {
             "Google sign-in failed or expired. Sign in again".into()
+        }
+        E::Api(A::NoAccess(_)) | E::Gmail(G::NoAccess(_)) => {
+            "Gmail refused access. Sign in again and allow the Gmail permission".into()
         }
         E::Api(A::RateLimited) | E::Gmail(G::RateLimited) => {
             "Gmail is busy. Try again in a minute".into()
@@ -70,6 +84,8 @@ pub fn user_error(e: &tidemail_sync::Error) -> String {
         E::Gmail(G::Keyring(_)) => "Windows Credential Manager refused the sign-in token".into(),
         E::Io(io) => format!("Cannot save the file: {}", io.kind()),
         E::NotFound(_) => "Not found. It may have been deleted".into(),
+        E::Invalid(text) => text.clone(),
+        E::SignedOut(email) => format!("{email} is signed out. Sign in first (Ctrl+K, Sign in)"),
         _ => "Something went wrong (details in the log)".into(),
     }
 }

@@ -9,16 +9,27 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use gpui_kit::{App, AppContext, Context, EventEmitter, SharedString, Task, Window};
 use tidemail_db::{
     read,
-    types::{Account, ActionKind, ActionRequest, Label, SyncStatus, ThreadRow, UnreadCount, View},
+    types::{
+        Account, AccountSyncState, ActionKind, ActionRequest, Label, OutgoingMail, ReplyKind,
+        SyncStatus, ThreadRow, UnreadCount, View,
+    },
 };
 use tidemail_sync::Engine;
 
 use crate::{
     data::{self, Db},
+    features::status::Peaks,
     format,
     preset::{Preset, PresetSpec},
     settings::{Settings, ThemePref},
 };
+
+/// A section of the Tide sidebar that can be collapsed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Accounts,
+    Labels,
+}
 
 /// A list in the sidebar: a label, unified or for one account.
 #[derive(Debug, Clone, PartialEq)]
@@ -51,10 +62,23 @@ pub enum Overlay {
     },
     /// "Go to label": every label, for tabs and the rail (`g l`).
     GoPicker,
+    /// Installed spell check languages.
+    SpellLanguagePicker,
+    /// "Sign out?": keep the mail on this PC, or delete it (with what that
+    /// deletes); the only path to `sign_out`.
+    SignOutConfirm {
+        account_id: i64,
+        email: String,
+        drafts: i64,
+        unsent: i64,
+        files: i64,
+    },
     /// Theme, accent and fonts (`features::appearance`); `fonts` opens the Fonts tab.
     Appearance { fonts: bool },
     /// How much mail each account keeps; download older mail (`features::accounts`).
     Accounts,
+    /// Last and next check, what is left, the last error (`features::status`).
+    SyncDetails,
     /// Not pushed: toasts sit in the list pane or hint bar, never over the webview (ADR 0002).
     #[allow(dead_code)]
     Toast,
@@ -73,6 +97,9 @@ pub enum StateEvent {
         label_keys: Vec<String>,
     },
     AccountsChanged,
+    /// A sidebar section was collapsed or expanded (saved without
+    /// `SettingsChanged`, which would reload the reader page).
+    SidebarChanged,
     StatusChanged,
     OverlaysChanged,
     SettingsChanged,
@@ -84,10 +111,29 @@ pub enum StateEvent {
     ActionFailed {
         text: SharedString,
     },
+    /// A queued message was sent, or failed for good (toast).
+    SendFinished {
+        sent: bool,
+    },
     /// Information for a toast without undo (sign-in progress).
     Notice {
         text: SharedString,
     },
+    /// Compose opened or closed (`AppState::composing`).
+    ComposeChanged,
+    /// A message went into the send queue; `outbox_id` undoes it.
+    SendQueued {
+        outbox_id: i64,
+    },
+    /// Open compose with this message (reply / forward, undo send, edit a
+    /// failed send).
+    ReopenCompose(Box<OutgoingMail>),
+    /// A draft was discarded; `key` restores it (undo toast). `reopen`: it
+    /// was open in compose, so undo opens it again.
+    DraftDiscarded { key: String, reopen: bool },
+    /// "Spell check language…" picked this language (the open compose
+    /// switches to it).
+    SpellLanguage(String),
 }
 
 pub struct AppState {
@@ -104,8 +150,15 @@ pub struct AppState {
     pub reading: bool,
     /// A search query is active: its results replace the thread list.
     pub searching: bool,
+    /// Compose is open: in the reader's place, or inline under a thread.
+    pub composing: bool,
+    /// Thread whose reply / forward is open inline at the bottom of the reader.
+    pub compose_thread: Option<i64>,
     pub status: SyncStatus,
+    pub status_peaks: Peaks,
     pub settings: Settings,
+    /// Spell check language of the open compose (the picker checks it).
+    pub spell_language: Option<String>,
     settings_path: PathBuf,
     overlays: Vec<Overlay>,
     labels_reload: Option<Task<()>>,
@@ -124,6 +177,8 @@ impl AppState {
         preset_override: Option<Preset>,
     ) -> Self {
         let status = engine.status();
+        let mut status_peaks = Peaks::default();
+        status_peaks.update(&status);
         let mut settings = Settings::load(&settings_path);
         if let Some(p) = preset_override {
             settings.preset = p;
@@ -138,8 +193,12 @@ impl AppState {
             selected: None,
             reading: false,
             searching: false,
+            composing: false,
+            compose_thread: None,
+            status_peaks,
             status,
             settings,
+            spell_language: None,
             settings_path,
             overlays: Vec::new(),
             labels_reload: None,
@@ -148,6 +207,17 @@ impl AppState {
 
     pub fn account(&self, id: i64) -> Option<&Account> {
         self.accounts.iter().find(|a| a.id == id)
+    }
+
+    /// The account needs a new Google sign-in: signed out with its mail kept,
+    /// or Google refused its token (expired or revoked).
+    pub fn needs_sign_in(&self, account: &Account) -> bool {
+        account.signed_out
+            || self
+                .status
+                .accounts
+                .iter()
+                .any(|s| s.account_id == account.id && s.state == AccountSyncState::AuthError)
     }
 
     /// Unread threads in a view (summed over accounts when unified).
@@ -190,7 +260,9 @@ impl AppState {
             self.reading = true;
             cx.emit(StateEvent::ReadingChanged);
         }
-        if thread.unread_count > 0 {
+        // A signed-out account is read-only: its mail stays unread.
+        let signed_out = self.account(thread.account_id).is_some_and(|a| a.signed_out);
+        if thread.unread_count > 0 && !signed_out {
             self.apply(ActionKind::MarkRead, vec![thread.id], None, cx);
         }
     }
@@ -243,6 +315,30 @@ impl AppState {
         .detach();
     }
 
+    /// Mark every unread thread in the current view read, with an undo toast.
+    /// Not while search results hide the view.
+    pub fn mark_all_read(&mut self, cx: &mut Context<Self>) {
+        if self.searching {
+            return;
+        }
+        let view = self.nav.view.clone();
+        let task = self.db.read(cx, move |c| read::unread_thread_ids(c, &view));
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(ids) if ids.is_empty() => {}
+                Ok(ids) => {
+                    let text = format!("Marked {} read", ids.len());
+                    this.apply(ActionKind::MarkRead, ids, Some(text.into()), cx);
+                }
+                Err(e) => cx.emit(StateEvent::ActionFailed {
+                    text: format!("Mark all read failed: {e}").into(),
+                }),
+            });
+        })
+        .detach();
+    }
+
     pub fn undo(&mut self, action_ids: Vec<i64>, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
         let task = cx.background_spawn(async move { engine.undo_action(&action_ids) });
@@ -254,6 +350,219 @@ impl AppState {
                     })
                 });
             }
+        })
+        .detach();
+    }
+
+    /// Compose opened (`Some`; with a thread when it is inline under it) or
+    /// closed (`None`).
+    pub fn set_composing(&mut self, open: Option<Option<i64>>, cx: &mut Context<Self>) {
+        let (on, thread) = (open.is_some(), open.flatten());
+        if self.composing != on || self.compose_thread != thread {
+            self.composing = on;
+            self.compose_thread = thread;
+            cx.emit(StateEvent::ComposeChanged);
+        }
+    }
+
+    /// Select a thread by id and show the reader (inline reply).
+    pub fn show_thread(&mut self, thread_id: i64, cx: &mut Context<Self>) {
+        if self.selected != Some(thread_id) {
+            self.selected = Some(thread_id);
+            cx.emit(StateEvent::SelectionChanged);
+        }
+        if !self.reading {
+            self.reading = true;
+            cx.emit(StateEvent::ReadingChanged);
+        }
+    }
+
+    /// Reply, reply all or forward the last message of a thread: compose
+    /// opens filled in (`ReopenCompose`) once the original is loaded.
+    pub fn reply(&mut self, thread_id: i64, kind: ReplyKind, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        let task = cx.background_spawn(async move { engine.reply_source(thread_id).await });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |_, cx| match result {
+                Ok(src) => {
+                    let date = format::quote_date(src.date_ms);
+                    cx.emit(StateEvent::ReopenCompose(Box::new(tidemail_sync::reply_mail(&src, kind, &date))))
+                }
+                Err(e) => cx.emit(StateEvent::ActionFailed {
+                    text: format!("Cannot reply. {}", format::user_error(&e)).into(),
+                }),
+            });
+        })
+        .detach();
+    }
+
+    /// Account a new message is sent from: the one of the current view, else
+    /// the first; signed-in accounts only.
+    pub fn compose_account(&self) -> Option<i64> {
+        self.nav
+            .view
+            .account_id
+            .filter(|id| self.account(*id).is_some_and(|a| !a.signed_out))
+            .or_else(|| self.accounts.iter().find(|a| !a.signed_out).map(|a| a.id))
+    }
+
+    /// Queue a message (sent after the 10 s undo window). On failure the
+    /// message comes back in compose.
+    pub fn send(&mut self, mail: OutgoingMail, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        let task = cx.background_spawn({
+            let mail = mail.clone();
+            async move { engine.queue_send(mail) }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |_, cx| match result {
+                Ok(ticket) => cx.emit(StateEvent::SendQueued {
+                    outbox_id: ticket.outbox_id,
+                }),
+                Err(e) => {
+                    cx.emit(StateEvent::ActionFailed {
+                        text: format!("Not sent. {}", format::user_error(&e)).into(),
+                    });
+                    cx.emit(StateEvent::ReopenCompose(Box::new(mail)));
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Count what sign-out deletes, then ask (ADR 0004).
+    pub fn confirm_sign_out(&mut self, account_id: i64, email: String, cx: &mut Context<Self>) {
+        let task = self.db.read(cx, move |c| read::sign_out_losses(c, account_id));
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok((drafts, unsent, files)) => this.push_overlay(
+                    Overlay::SignOutConfirm { account_id, email, drafts, unsent, files },
+                    cx,
+                ),
+                Err(e) => cx.emit(StateEvent::ActionFailed {
+                    text: format!("Sign-out failed. {e}").into(),
+                }),
+            });
+        })
+        .detach();
+    }
+
+    /// Take a queued message back (Undo send, or Edit after a failure) and
+    /// open it in compose.
+    pub fn take_back_send(&mut self, outbox_id: i64, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        let task = cx.background_spawn(async move { engine.cancel_send(outbox_id) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |_, cx| match result {
+                Ok(Some(mail)) => cx.emit(StateEvent::ReopenCompose(Box::new(mail))),
+                Ok(None) => cx.emit(StateEvent::Notice {
+                    text: "Too late to undo: the message is on its way".into(),
+                }),
+                Err(e) => cx.emit(StateEvent::ActionFailed {
+                    text: format!("Undo failed. {}", format::user_error(&e)).into(),
+                }),
+            });
+        })
+        .detach();
+    }
+
+    /// Run a draft write on the background executor; errors become a toast.
+    fn draft_write(
+        &self,
+        what: &'static str,
+        cx: &mut Context<Self>,
+        write: impl FnOnce(&Engine) -> tidemail_sync::Result<()> + Send + 'static,
+    ) {
+        let engine = self.engine.clone();
+        let task = cx.background_spawn(async move { write(&engine) });
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = task.await {
+                let _ = this.update(cx, |_, cx| {
+                    cx.emit(StateEvent::ActionFailed {
+                        text: format!("{what} failed. {}", format::user_error(&e)).into(),
+                    })
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Set an account's signature (here at once, in the database after).
+    pub fn set_signature(&mut self, account_id: i64, signature: String, cx: &mut Context<Self>) {
+        match self.accounts.iter_mut().find(|a| a.id == account_id) {
+            Some(a) if a.signature != signature => a.signature = signature.clone(),
+            _ => return,
+        }
+        self.draft_write("Saving the signature", cx, move |e| {
+            e.set_signature(account_id, &signature)
+        });
+    }
+
+    /// Save compose's fields as its draft (`mail.draft_key`, `draft_rev`).
+    pub fn save_draft(&mut self, mail: OutgoingMail, cx: &mut Context<Self>) {
+        self.draft_write("Saving the draft", cx, move |e| e.save_draft(&mail));
+    }
+
+    /// Delete a draft at once (compose emptied and closed).
+    pub fn delete_draft(&mut self, key: String, cx: &mut Context<Self>) {
+        self.draft_write("Deleting the draft", cx, move |e| e.delete_draft(&key));
+    }
+
+    /// Discard a draft with an undo toast; `reopen` puts it back in compose
+    /// on undo (it was discarded from compose).
+    pub fn discard_draft(&mut self, mail: OutgoingMail, reopen: bool, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        let key = mail.draft_key.clone();
+        let task = cx.background_spawn(async move { engine.discard_draft(&mail) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |_, cx| match result {
+                Ok(()) => cx.emit(StateEvent::DraftDiscarded { key, reopen }),
+                Err(e) => cx.emit(StateEvent::ActionFailed {
+                    text: format!("Discard failed. {}", format::user_error(&e)).into(),
+                }),
+            });
+        })
+        .detach();
+    }
+
+    /// Undo a discard.
+    pub fn restore_draft(&mut self, key: String, reopen: bool, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        let task = cx.background_spawn(async move { engine.restore_draft(&key) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |_, cx| match result {
+                Ok(Some(mail)) if reopen => cx.emit(StateEvent::ReopenCompose(Box::new(mail))),
+                Ok(Some(_)) => {}
+                Ok(None) => cx.emit(StateEvent::Notice {
+                    text: "Too late to undo: the draft is deleted".into(),
+                }),
+                Err(e) => cx.emit(StateEvent::ActionFailed {
+                    text: format!("Undo failed. {}", format::user_error(&e)).into(),
+                }),
+            });
+        })
+        .detach();
+    }
+
+    /// Open a draft (Drafts view, "Draft" block) in compose.
+    pub fn open_draft(&mut self, draft_id: i64, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        let task = cx.background_spawn(async move { engine.open_draft(draft_id) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |_, cx| match result {
+                Ok(Some(mail)) => cx.emit(StateEvent::ReopenCompose(Box::new(mail))),
+                Ok(None) => {}
+                Err(e) => cx.emit(StateEvent::ActionFailed {
+                    text: format!("Cannot open the draft. {}", format::user_error(&e)).into(),
+                }),
+            });
         })
         .detach();
     }
@@ -287,6 +596,12 @@ impl AppState {
 
     pub fn top_overlay(&self) -> Option<&Overlay> {
         self.overlays.last()
+    }
+
+    /// Check for mail now (F5, Ctrl+K, Sync details).
+    pub fn sync_now(&self, cx: &App) {
+        let engine = self.engine.clone();
+        cx.background_spawn(async move { engine.sync_now() }).detach();
     }
 
     pub fn push_overlay(&mut self, overlay: Overlay, cx: &mut Context<Self>) {
@@ -338,12 +653,43 @@ impl AppState {
         }
     }
 
+    /// "Spell check language…": the open compose uses it, and it is the
+    /// default from now on.
+    pub fn set_spell_language(&mut self, tag: String, cx: &mut Context<Self>) {
+        self.settings.spell_language = Some(tag.clone());
+        self.spell_language = Some(tag.clone());
+        self.save_settings(cx);
+        cx.emit(StateEvent::SpellLanguage(tag));
+    }
+
+    pub fn set_notifications(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings.notifications = on;
+        self.write_settings(cx);
+    }
+
     pub fn set_prefetch(&mut self, n: u32, cx: &mut Context<Self>) {
         self.settings.prefetch = n;
         self.save_settings(cx);
     }
 
+    /// Collapse or expand a Tide sidebar section. Only the shell redraws.
+    pub fn toggle_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        let collapsed = match section {
+            Section::Accounts => &mut self.settings.accounts_collapsed,
+            Section::Labels => &mut self.settings.labels_collapsed,
+        };
+        *collapsed = !*collapsed;
+        self.write_settings(cx);
+        cx.emit(StateEvent::SidebarChanged);
+    }
+
     fn save_settings(&self, cx: &mut Context<Self>) {
+        self.write_settings(cx);
+        cx.emit(StateEvent::SettingsChanged);
+    }
+
+    /// Write `settings.json` in the background; no event.
+    fn write_settings(&self, cx: &mut Context<Self>) {
         let (settings, path) = (self.settings.clone(), self.settings_path.clone());
         cx.background_spawn(async move {
             if let Err(e) = settings.save(&path) {
@@ -351,7 +697,6 @@ impl AppState {
             }
         })
         .detach();
-        cx.emit(StateEvent::SettingsChanged);
     }
 
     pub fn on_data_changed(
@@ -425,16 +770,21 @@ impl AppState {
         .detach();
     }
 
-    /// Remove the account, its local mail and its stored sign-in token.
-    pub fn sign_out(&mut self, account_id: i64, cx: &mut Context<Self>) {
+    /// Delete the stored sign-in token and stop sync. `keep_mail`: the
+    /// account stays, read-only, with its mail and drafts; else the account,
+    /// its local mail and its downloaded attachments go too.
+    pub fn sign_out(&mut self, account_id: i64, keep_mail: bool, cx: &mut Context<Self>) {
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
-            let result = engine.remove_account(account_id).await;
+            let result = engine.sign_out(account_id, keep_mail).await;
             let _ = this.update(cx, |this, cx| match result {
                 Ok(()) => {
-                    cx.emit(StateEvent::Notice {
-                        text: "Signed out".into(),
-                    });
+                    let text = if keep_mail {
+                        "Signed out. The mail stays on this PC"
+                    } else {
+                        "Signed out. The mail is deleted from this PC"
+                    };
+                    cx.emit(StateEvent::Notice { text: text.into() });
                     this.reload_accounts(cx);
                 }
                 Err(e) => cx.emit(StateEvent::ActionFailed {
@@ -451,7 +801,113 @@ impl AppState {
     }
 
     pub fn on_status(&mut self, status: SyncStatus, cx: &mut Context<Self>) {
+        self.status_peaks.update(&status);
         self.status = status;
         cx.emit(StateEvent::StatusChanged);
+    }
+}
+
+/// An `AppState` on a new, empty database in its own temp folder, with no
+/// Gmail provider. For headless UI tests.
+#[cfg(test)]
+pub fn for_test() -> (AppState, std::path::PathBuf) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "tidemail-test-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let db = dir.join("mail.db");
+    let pre = data::preload(db.clone()).expect("test database");
+    let (tx, _rx) = crate::events::channel();
+    let engine = Engine::start_with(db.clone(), Arc::new(tx), None, Default::default());
+    let state = AppState::new(
+        pre.db,
+        Arc::new(engine),
+        pre.accounts,
+        pre.labels,
+        pre.unread,
+        crate::settings::path_for(&db),
+        None,
+    );
+    (state, dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use gpui_kit::{AppContext, TestAppContext};
+
+    use super::*;
+
+    #[test]
+    fn compose_account_skips_signed_out_accounts() {
+        let (mut state, _dir) = for_test();
+        let account = |id, signed_out| Account {
+            id,
+            email: format!("{id}@example.com"),
+            display_name: None,
+            color: "#888888".into(),
+            signature: String::new(),
+            signed_out,
+        };
+        state.accounts = vec![account(1, true), account(2, false)];
+        assert_eq!(state.compose_account(), Some(2));
+        state.nav.view.account_id = Some(1);
+        assert_eq!(state.compose_account(), Some(2));
+        state.accounts = vec![account(1, true)];
+        assert_eq!(state.compose_account(), None);
+    }
+
+    #[test]
+    fn refused_token_needs_sign_in() {
+        let (mut state, _dir) = for_test();
+        let account = |id, signed_out| Account {
+            id,
+            email: format!("{id}@example.com"),
+            display_name: None,
+            color: "#888888".into(),
+            signature: String::new(),
+            signed_out,
+        };
+        let sync = |account_id, state| tidemail_db::types::AccountSync {
+            account_id,
+            state,
+            ..Default::default()
+        };
+        let (out, refused, fine) = (account(1, true), account(2, false), account(3, false));
+        state.status.accounts = vec![
+            sync(2, AccountSyncState::AuthError),
+            sync(3, AccountSyncState::Idle),
+        ];
+        assert!(state.needs_sign_in(&out));
+        assert!(state.needs_sign_in(&refused));
+        assert!(!state.needs_sign_in(&fine));
+    }
+
+    #[gpui_kit::test]
+    fn collapse_saves_without_settings_changed(cx: &mut TestAppContext) {
+        let (state, dir) = for_test();
+        let path = crate::settings::path_for(&dir.join("mail.db"));
+        let state = cx.new(|_| state);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = seen.clone();
+        let _sub = cx.update(|cx| {
+            cx.subscribe(&state, move |_, e: &StateEvent, _| {
+                log.borrow_mut().push(matches!(e, StateEvent::SettingsChanged))
+            })
+        });
+        state.update(cx, |s, cx| s.toggle_section(Section::Labels, cx));
+        cx.run_until_parked();
+        assert_eq!(*seen.borrow(), [false]);
+        let saved = crate::settings::Settings::load(&path);
+        assert!(saved.labels_collapsed);
+        assert!(!saved.accounts_collapsed);
+        state.update(cx, |s, cx| s.toggle_section(Section::Labels, cx));
+        cx.run_until_parked();
+        assert!(!crate::settings::Settings::load(&path).labels_collapsed);
     }
 }

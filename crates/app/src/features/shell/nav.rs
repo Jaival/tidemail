@@ -31,6 +31,10 @@ pub struct Item {
 
 pub struct AccountItem {
     pub item: Item,
+    /// Kept on this PC, read-only, until the user signs in again.
+    pub signed_out: bool,
+    /// Signed out, or Google refused its token: show "Sign in".
+    pub needs_sign_in: bool,
     /// Starred, Sent, Drafts of this account; filled while it is the current account.
     pub sub: Vec<Item>,
 }
@@ -94,7 +98,8 @@ pub fn items(s: &AppState) -> Items {
         .iter()
         .map(|a| {
             let name = a.display_name.clone().unwrap_or_else(|| a.email.clone());
-            let color = Some(format::parse_color(&a.color));
+            let color = format::parse_color(&a.color);
+            let color = Some(if a.signed_out { color.opacity(0.4) } else { color });
             let sub = if current.account_id == Some(a.id) {
                 MAILBOXES[1..]
                     .iter()
@@ -105,6 +110,8 @@ pub fn items(s: &AppState) -> Items {
             };
             AccountItem {
                 item: item(nav("INBOX", Some(a.id), name), None, color),
+                signed_out: a.signed_out,
+                needs_sign_in: s.needs_sign_in(a),
                 sub,
             }
         })

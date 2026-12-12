@@ -11,22 +11,28 @@
 
 mod actions;
 pub mod api;
+pub use reply::reply_mail;
 #[cfg(test)]
 mod fake;
+mod drafts;
+mod files;
+mod outbox;
+mod queue;
+mod reply;
 mod store;
 mod syncer;
 #[cfg(test)]
 mod tests;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use tidemail_db::rusqlite::{params, Connection, OptionalExtension};
 use tidemail_db::types::{
     Account, AccountSync, AccountSyncState, ActionRequest, ActionTicket, Backfill, FailedAction,
-    SyncStatus,
+    OutgoingAttachment, OutgoingMail, ReplySource, SendTicket, SyncError, SyncStatus,
 };
 use tokio::runtime::{Handle, Runtime};
 use tokio::sync::{mpsc, Notify};
@@ -43,10 +49,16 @@ pub enum Error {
     Api(#[from] ApiError),
     #[error("not found: {0}")]
     NotFound(String),
+    /// Bad input from the user (an address that is not one); shown as is.
+    #[error("{0}")]
+    Invalid(String),
     #[error("{0}")]
     Io(#[from] std::io::Error),
     #[error("{0}")]
     Json(#[from] serde_json::Error),
+    /// The account was signed out with its mail kept (its email).
+    #[error("{0} is signed out")]
+    SignedOut(String),
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -56,6 +68,31 @@ pub trait Notifier: Send + Sync + 'static {
     /// Rows changed; the UI re-queries what is on screen.
     fn data_changed(&self, thread_ids: Vec<i64>, label_keys: Vec<String>);
     fn status_changed(&self, status: SyncStatus);
+    /// A queued message was sent, or its last attempt failed. Retries
+    /// (offline, sign-in, maybe sent) only change the status.
+    fn send_finished(&self, _outcome: SendOutcome) {}
+    /// Unread mail that just arrived in an inbox, found by a regular poll
+    /// (not backfill, not a full id diff, not the first poll after start or
+    /// sign-in).
+    fn new_mail(&self, _mail: Vec<NewMail>) {}
+}
+
+/// A message for a "new mail" notification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewMail {
+    pub account_id: i64,
+    pub thread_id: i64,
+    /// Sender name, else address.
+    pub from: String,
+    pub subject: String,
+}
+
+/// How a send ended, for the UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SendOutcome {
+    Sent,
+    /// No more attempts: the message is back in Drafts as "Not sent".
+    Failed,
 }
 
 /// Tunables. `Default` holds the spec values.
@@ -65,10 +102,12 @@ pub struct Config {
     pub poll_interval: Duration,
     /// Delay before an action's first send (the undo window).
     pub undo_delay: Duration,
+    /// Delay before a queued message is sent ("Undo send", ADR 0004: 10 s).
+    pub send_delay: Duration,
     pub max_attempts: u32,
-    /// Pause after each `messages.get` batch (quota: 250 units/s, a 50-batch
-    /// of metadata gets costs 250).
-    pub batch_gap: Duration,
+    /// An account counts as synced when its mail is listed and the bodies of
+    /// this much recent mail are stored; older bodies follow in the background.
+    pub recent_bodies: Duration,
     /// Above this many messages, bodies older than `body_window` are deferred
     /// (fetched when opened). Default: every account, 6 months (decided
     /// 2026-11-21: all metadata, recent bodies).
@@ -87,8 +126,9 @@ impl Default for Config {
         Self {
             poll_interval: Duration::from_secs(7),
             undo_delay: Duration::from_secs(5),
+            send_delay: Duration::from_secs(10),
             max_attempts: 8,
-            batch_gap: Duration::from_secs(1),
+            recent_bodies: Duration::from_secs(30 * 24 * 3600),
             body_policy_threshold: 0,
             body_window: Duration::from_secs(183 * 24 * 3600),
             sync_window: Some(Duration::from_secs(183 * 24 * 3600)),
@@ -124,15 +164,26 @@ pub(crate) struct Inner {
     /// Foreground connection (Engine methods).
     pub fg: Mutex<Connection>,
     pub states: Mutex<HashMap<i64, AccountSyncState>>,
+    /// Per account: next poll or retry (epoch ms), and the last error.
+    pub checks: Mutex<HashMap<i64, (i64, Option<SyncError>)>>,
+    /// Accounts to poll without waiting for `Config::poll_interval`.
+    pub poll_now: Mutex<HashSet<i64>>,
+    /// 0..=99 while a message uploads.
+    pub send_percent: Mutex<Option<u8>>,
     pub sender_wake: Notify,
+    pub outbox_wake: Notify,
     pub account_wake: Mutex<HashMap<i64, Arc<Notify>>>,
     /// Threads whose Gmail state must be re-fetched (failed / dismissed actions).
     pub restore: Mutex<HashMap<i64, HashSet<i64>>>,
     /// Recently created actions, for undo after the row is gone.
     pub recent: Mutex<BTreeMap<i64, (i64, i64, actions::Payload)>>,
     pub prefetch_tx: mpsc::Sender<i64>,
+    /// The opened message: its own worker, so it does not wait for prefetch.
+    pub open_tx: mpsc::Sender<i64>,
     pub tasks: Mutex<HashMap<i64, tokio::task::JoinHandle<()>>>,
     pub handle: Handle,
+    /// Draft keys with copied files but no draft row yet (`files::sweep`).
+    pub fresh_keys: Mutex<HashSet<String>>,
 }
 
 pub struct Engine {
@@ -186,6 +237,7 @@ impl Engine {
     ) -> Self {
         let fg = tidemail_db::open(&db_path).expect("open database");
         let (prefetch_tx, prefetch_rx) = mpsc::channel(cfg.prefetch_queue.max(1));
+        let (open_tx, open_rx) = mpsc::channel(cfg.prefetch_queue.max(1));
         let inner = Arc::new(Inner {
             db_path,
             notifier,
@@ -194,20 +246,29 @@ impl Engine {
             clock: Clock::new(),
             fg: Mutex::new(fg),
             states: Mutex::default(),
+            checks: Mutex::default(),
+            poll_now: Mutex::default(),
+            send_percent: Mutex::default(),
             sender_wake: Notify::new(),
+            outbox_wake: Notify::new(),
             account_wake: Mutex::default(),
             restore: Mutex::default(),
             recent: Mutex::default(),
             prefetch_tx,
+            open_tx,
             tasks: Mutex::default(),
             handle: handle.clone(),
+            fresh_keys: Mutex::default(),
         });
+        // Files of drafts that went while the app was closed.
+        inner.sweep_files(&inner.fg());
         if inner.provider.is_some() {
             let i = inner.clone();
             handle.spawn(async move {
                 let ids: Vec<i64> = {
                     let conn = i.fg();
-                    let Ok(mut st) = conn.prepare("SELECT id FROM accounts ORDER BY sort_order")
+                    let Ok(mut st) = conn
+                        .prepare("SELECT id FROM accounts WHERE signed_out = 0 ORDER BY sort_order")
                     else {
                         return;
                     };
@@ -219,8 +280,10 @@ impl Engine {
                 for id in ids {
                     i.spawn_account(id);
                 }
-                tokio::spawn(actions::sender_loop(i.clone()));
-                tokio::spawn(syncer::prefetch_loop(i, prefetch_rx));
+                tokio::spawn(queue::run(i.clone(), queue::Queue::Actions));
+                tokio::spawn(queue::run(i.clone(), queue::Queue::Outbox));
+                tokio::spawn(syncer::prefetch_loop(i.clone(), prefetch_rx));
+                tokio::spawn(syncer::prefetch_loop(i, open_rx));
             });
         }
         Self {
@@ -243,6 +306,48 @@ impl Engine {
         self.inner.retry_failed(action_id)
     }
 
+    /// Store the sent copy (with `SENT`) and queue the message; it goes to
+    /// Gmail after `Config::send_delay`, or on a later launch.
+    pub fn queue_send(&self, mail: OutgoingMail) -> Result<SendTicket> {
+        self.inner.queue_send(mail)
+    }
+
+    /// Undo send / edit a failed send: removes it from the queue and
+    /// returns its fields. `None` when it is already on its way.
+    pub fn cancel_send(&self, outbox_id: i64) -> Result<Option<OutgoingMail>> {
+        self.inner.cancel_send(outbox_id)
+    }
+
+    pub fn retry_send(&self, outbox_id: i64) -> Result<()> {
+        self.inner.retry_send(outbox_id)
+    }
+
+    /// Save compose's fields as the draft `mail.draft_key` (an older
+    /// revision than the stored one is ignored).
+    pub fn save_draft(&self, mail: &OutgoingMail) -> Result<()> {
+        self.inner.save_draft(mail)
+    }
+
+    /// Delete a draft at once (compose closed empty).
+    pub fn delete_draft(&self, key: &str) -> Result<()> {
+        self.inner.delete_draft(key)
+    }
+
+    /// Save and hide a draft; it is deleted after the undo window.
+    pub fn discard_draft(&self, mail: &OutgoingMail) -> Result<()> {
+        self.inner.discard_draft(mail)
+    }
+
+    /// Undo a discard; returns the draft, or `None` when it is gone.
+    pub fn restore_draft(&self, key: &str) -> Result<Option<OutgoingMail>> {
+        self.inner.restore_draft(key)
+    }
+
+    /// The draft's fields for compose (a failed send leaves the outbox).
+    pub fn open_draft(&self, draft_id: i64) -> Result<Option<OutgoingMail>> {
+        self.inner.open_draft(draft_id)
+    }
+
     pub fn dismiss_failed(&self, action_id: i64) -> Result<()> {
         self.inner.dismiss_failed(action_id)
     }
@@ -257,8 +362,23 @@ impl Engine {
         }
     }
 
+    /// Fetch the body of the message on screen now.
+    pub fn fetch_body(&self, message_id: i64) {
+        let _ = self.inner.open_tx.try_send(message_id);
+    }
+
     pub fn status(&self) -> SyncStatus {
         self.inner.status()
+    }
+
+    /// Check every syncing account now, also one that waits after an error.
+    pub fn sync_now(&self) {
+        let ids: Vec<i64> = self.inner.tasks.lock().expect("lock").keys().copied().collect();
+        for id in ids {
+            self.inner.poll_now.lock().expect("lock").insert(id);
+            self.inner.set_state(id, AccountSyncState::Syncing);
+            self.inner.account_wake(id).notify_one();
+        }
     }
 
     /// Download older mail: the backfill lists back to `from` (epoch ms;
@@ -277,6 +397,12 @@ impl Engine {
         Ok(())
     }
 
+    /// Set the account's signature (compose adds it when it opens).
+    pub fn set_signature(&self, account_id: i64, signature: &str) -> Result<()> {
+        tidemail_db::write::set_signature(&self.inner.fg(), account_id, signature)?;
+        Ok(())
+    }
+
     /// Browser sign-in, insert the account, start its backfill.
     pub async fn add_account(&self) -> Result<Account> {
         let inner = self.inner.clone();
@@ -288,12 +414,68 @@ impl Engine {
             .map_err(|e| Error::NotFound(e.to_string()))?
     }
 
+    /// Sign out. `keep_mail`: the account stays, read-only, with its mail,
+    /// drafts and files; sync stops and the token goes. Else as
+    /// [`Self::remove_account`].
+    pub async fn sign_out(&self, account_id: i64, keep_mail: bool) -> Result<()> {
+        if !keep_mail {
+            return self.remove_account(account_id).await;
+        }
+        let inner = self.inner.clone();
+        inner
+            .handle
+            .clone()
+            .spawn(async move { inner.sign_out_keeping_mail(account_id) })
+            .await
+            .map_err(|e| Error::NotFound(e.to_string()))?
+    }
+
+    /// Delete the account, its mail, its downloaded attachments and its token.
     pub async fn remove_account(&self, account_id: i64) -> Result<()> {
         let inner = self.inner.clone();
         inner
             .handle
             .clone()
             .spawn(async move { inner.remove_account(account_id) })
+            .await
+            .map_err(|e| Error::NotFound(e.to_string()))?
+    }
+
+    /// The last message of a thread with what a reply or forward needs;
+    /// fetches it from Gmail when its headers or body are not stored.
+    pub async fn reply_source(&self, thread_id: i64) -> Result<ReplySource> {
+        let inner = self.inner.clone();
+        inner
+            .handle
+            .clone()
+            .spawn(async move { inner.reply_source(thread_id).await })
+            .await
+            .map_err(|e| Error::NotFound(e.to_string()))?
+    }
+
+    /// Copy a file into draft `draft_key` (compose's picker and drag-and-drop).
+    pub async fn attach_file(&self, draft_key: String, src: PathBuf) -> Result<OutgoingAttachment> {
+        let inner = self.inner.clone();
+        inner
+            .handle
+            .clone()
+            .spawn_blocking(move || inner.attach_file(&draft_key, &src))
+            .await
+            .map_err(|e| Error::NotFound(e.to_string()))?
+    }
+
+    /// The files of message `message_id` (not inline images), downloaded
+    /// and copied into draft `draft_key`: a forward sends them.
+    pub async fn forward_attachments(
+        &self,
+        message_id: i64,
+        draft_key: String,
+    ) -> Result<Vec<OutgoingAttachment>> {
+        let inner = self.inner.clone();
+        inner
+            .handle
+            .clone()
+            .spawn(async move { inner.forward_attachments(message_id, &draft_key).await })
             .await
             .map_err(|e| Error::NotFound(e.to_string()))?
     }
@@ -315,6 +497,48 @@ pub(crate) const ACCOUNT_COLORS: &[&str] = &[
 ];
 
 impl Inner {
+    /// The Tidemail data folder (next to the database).
+    pub fn data_dir(&self) -> PathBuf {
+        self.db_path.parent().map(PathBuf::from).unwrap_or_default()
+    }
+
+    /// Delete outbox files of drafts that are gone. Logged, never fatal.
+    pub fn sweep_files(&self, conn: &Connection) {
+        let fresh = self.fresh_keys.lock().expect("lock").clone();
+        if let Err(e) = files::sweep(&self.data_dir(), conn, &fresh) {
+            eprintln!("tidemail-sync: outbox sweep: {e}");
+        }
+    }
+
+    /// The draft row of `key` exists now: the sweep can rely on it.
+    pub fn row_written(&self, key: &str) {
+        self.fresh_keys.lock().expect("lock").remove(key);
+    }
+
+    fn attach_file(&self, key: &str, src: &Path) -> Result<OutgoingAttachment> {
+        self.fresh_keys.lock().expect("lock").insert(key.to_owned());
+        files::copy_in(&self.data_dir(), key, src)
+    }
+
+    async fn forward_attachments(&self, message_id: i64, key: &str) -> Result<Vec<OutgoingAttachment>> {
+        let list: Vec<(i64, String, String)> = self
+            .fg()
+            .prepare_cached(
+                "SELECT id, filename, mime_type FROM attachments WHERE message_id = ?1 \
+                 AND is_inline = 0 AND filename != '' ORDER BY id",
+            )?
+            .query_map([message_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        self.fresh_keys.lock().expect("lock").insert(key.to_owned());
+        let mut out = Vec::new();
+        for (id, filename, mime) in list {
+            let cached = self.download_attachment(id).await?;
+            let data = std::fs::read(&cached)?;
+            out.push(files::write_in(&self.data_dir(), key, &filename, &mime, &data)?);
+        }
+        Ok(out)
+    }
+
     pub fn fg(&self) -> MutexGuard<'_, Connection> {
         self.fg.lock().expect("fg connection poisoned")
     }
@@ -342,14 +566,31 @@ impl Inner {
         }
     }
 
+    /// Wider than the default window (30 days of slack: the first sync of a
+    /// big mailbox can run for days).
+    pub fn is_wider_window(&self, from: Option<i64>, now: i64) -> bool {
+        let default_from = self
+            .cfg
+            .sync_window
+            .map(|w| now - w.as_millis() as i64 - 30 * 86_400_000);
+        match (from, default_from) {
+            (_, None) => false,
+            (None, Some(_)) => true,
+            (Some(f), Some(d)) => f < d,
+        }
+    }
+
     pub fn status(&self) -> SyncStatus {
         let states = self.states.lock().expect("lock").clone();
+        let checks = self.checks.lock().expect("lock").clone();
+        let send_percent = *self.send_percent.lock().expect("lock");
         let conn = self.fg();
         let q = || -> Result<SyncStatus> {
             let rows = conn
                 .prepare_cached(
                     "SELECT a.id, s.last_sync_at, s.sync_from, \
-                     s.account_id IS NOT NULL AND s.backfill_cursor IS NOT 'done', \
+                     s.account_id IS NOT NULL AND s.backfill_cursor IS NOT 'done' \
+                     AND NOT a.signed_out, \
                      s.messages_total \
                      FROM accounts a LEFT JOIN sync_state s ON s.account_id = a.id \
                      ORDER BY a.sort_order, a.id",
@@ -393,16 +634,16 @@ impl Inner {
                         }
                     },
                 };
-                // Wider than the default window (30 days of slack: the first
-                // sync of a big mailbox can run for days).
-                let default_from = self
-                    .cfg
-                    .sync_window
-                    .map(|w| now - w.as_millis() as i64 - 30 * 86_400_000);
-                let older = match (from, default_from) {
-                    (_, None) => false,
-                    (None, Some(_)) => true,
-                    (Some(f), Some(d)) => f < d,
+                let older = self.is_wider_window(from, now);
+                let bodies_left = conn
+                    .prepare_cached(
+                        "SELECT count(*) FROM messages WHERE body_state = 0 AND account_id = ?1 \
+                         AND NOT (SELECT signed_out FROM accounts WHERE id = ?1)",
+                    )?
+                    .query_row([id], |r| r.get(0))?;
+                let (next_check_at, last_error) = match checks.get(&id) {
+                    Some((at, error)) => (Some(*at), error.clone()),
+                    None => (None, None),
                 };
                 accounts.push(AccountSync {
                     account_id: id,
@@ -413,6 +654,9 @@ impl Inner {
                         percent: p.clamp(0, 99) as u8,
                         older,
                     }),
+                    bodies_left,
+                    next_check_at,
+                    last_error,
                 });
             }
             let pending: u32 = conn
@@ -443,10 +687,16 @@ impl Inner {
                     })
                 })
                 .collect();
+            let (pending_sends, queued_offline, next_send_at, failed_sends) = outbox::status(&conn)?;
             Ok(SyncStatus {
                 accounts,
                 pending_actions: pending,
                 failed_actions,
+                pending_sends,
+                queued_offline,
+                next_send_at,
+                send_percent,
+                failed_sends,
             })
         };
         q().unwrap_or_default()
@@ -492,7 +742,24 @@ impl Inner {
                 .query_row([&signed.email], |r| r.get::<_, i64>(0))
                 .optional()?;
             let (id, fresh) = match existing {
-                Some(id) => (id, false),
+                Some(id) => {
+                    // Signed in again after a sign-out that kept the mail:
+                    // sync continues from the stored history id. A backfill
+                    // that was not done restarts its listing (page tokens
+                    // expire; stored messages are skipped).
+                    let was_out = conn
+                        .prepare_cached("SELECT signed_out FROM accounts WHERE id = ?1")?
+                        .query_row([id], |r| r.get::<_, bool>(0))?;
+                    if was_out {
+                        tidemail_db::write::set_signed_out(&conn, id, false)?;
+                        conn.execute(
+                            "UPDATE sync_state SET backfill_cursor = NULL \
+                             WHERE account_id = ?1 AND backfill_cursor IS NOT 'done'",
+                            [id],
+                        )?;
+                    }
+                    (id, false)
+                }
                 None => {
                     let n: i64 =
                         conn.query_row("SELECT count(*) FROM accounts", [], |r| r.get(0))?;
@@ -519,8 +786,65 @@ impl Inner {
         if fresh || !self.tasks.lock().expect("lock").contains_key(&account.id) {
             self.spawn_account(account.id);
         }
+        // Held actions and mail of a signed-out account can go now.
+        self.sender_wake.notify_one();
+        self.outbox_wake.notify_one();
+        self.notifier.data_changed(vec![], vec![]);
         self.notifier.status_changed(self.status());
         Ok(account)
+    }
+
+    /// `Err(SignedOut)` when the account was signed out with its mail kept:
+    /// it takes no actions and sends nothing until the user signs in.
+    pub(crate) fn check_signed_in(conn: &Connection, account_id: i64) -> Result<()> {
+        let row: Option<(bool, String)> = conn
+            .prepare_cached("SELECT signed_out, email FROM accounts WHERE id = ?1")?
+            .query_row([account_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        match row {
+            Some((true, email)) => Err(Error::SignedOut(email)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Stop sync, delete the token, mark the account. Unsent mail that can
+    /// still be taken back returns to Drafts; mail that may have reached
+    /// Gmail stays queued (held) and goes after the next sign-in.
+    fn sign_out_keeping_mail(self: &Arc<Self>, account_id: i64) -> Result<()> {
+        let email: String = self
+            .fg()
+            .prepare_cached("SELECT email FROM accounts WHERE id = ?1")?
+            .query_row([account_id], |r| r.get(0))
+            .optional()?
+            .ok_or_else(|| Error::NotFound(format!("account {account_id}")))?;
+        if let Some(t) = self.tasks.lock().expect("lock").remove(&account_id) {
+            t.abort();
+        }
+        if let Some(p) = &self.provider {
+            if let Err(e) = p.sign_out(&email) {
+                // Still signed in: keep syncing.
+                self.spawn_account(account_id);
+                return Err(e.into());
+            }
+        }
+        tidemail_db::write::set_signed_out(&self.fg(), account_id, true)?;
+        self.states.lock().expect("lock").remove(&account_id);
+        let unsent: Vec<i64> = {
+            let conn = self.fg();
+            let mut st = conn.prepare_cached(
+                "SELECT id FROM outbox WHERE account_id = ?1 AND failed = 0 AND attempts = 0",
+            )?;
+            let ids = st.query_map([account_id], |r| r.get(0))?;
+            ids.collect::<std::result::Result<_, _>>()?
+        };
+        for id in unsent {
+            // Its hidden draft shows again once the outbox row is gone.
+            self.cancel_send(id)?;
+        }
+        self.notifier
+            .data_changed(vec![], vec!["SENT".into(), crate::drafts::DRAFT.into()]);
+        self.notifier.status_changed(self.status());
+        Ok(())
     }
 
     fn remove_account(&self, account_id: i64) -> Result<()> {
@@ -533,6 +857,17 @@ impl Inner {
                 .prepare_cached("SELECT email FROM accounts WHERE id = ?1")?
                 .query_row([account_id], |r| r.get(0))
                 .optional()?;
+            // Downloaded attachments of its mail go too.
+            let files: Vec<String> = conn
+                .prepare_cached(
+                    "SELECT a.local_path FROM attachments a JOIN messages m ON m.id = a.message_id \
+                     WHERE m.account_id = ?1 AND a.local_path IS NOT NULL",
+                )?
+                .query_map([account_id], |r| r.get(0))?
+                .collect::<std::result::Result<_, _>>()?;
+            for f in files {
+                let _ = std::fs::remove_file(f);
+            }
             let tx = conn.transaction()?;
             store::delete_account_fts(&tx, account_id)?;
             tx.execute("DELETE FROM accounts WHERE id = ?1", params![account_id])?;
@@ -605,8 +940,14 @@ impl Inner {
             }
         };
         let base = self.db_path.parent().map(PathBuf::from).unwrap_or_default();
-        let path =
-            tidemail_render::save_attachment_in(&base, account_id, message_id, &filename, &data)?;
+        let path = tidemail_render::save_attachment_in(
+            &base,
+            account_id,
+            message_id,
+            attachment_id,
+            &filename,
+            &data,
+        )?;
         self.fg()
             .prepare_cached("UPDATE attachments SET local_path = ?2 WHERE id = ?1")?
             .execute(params![attachment_id, path.to_string_lossy()])?;

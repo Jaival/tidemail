@@ -9,15 +9,19 @@
 mod actions;
 mod assets;
 mod bench;
+mod contacts;
 mod data;
 mod events;
 mod features;
 mod fonts;
 mod format;
 mod gmail_adapter;
+mod log_file;
+mod notify;
 mod preset;
 mod settings;
 mod single_instance;
+mod spell;
 mod state;
 mod theme;
 mod tray;
@@ -31,7 +35,11 @@ use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 use tidemail_sync::{api::GmailProvider, Engine};
 
-use crate::{events::AppEvent, features::shell::Shell, state::AppState};
+use crate::{
+    events::AppEvent,
+    features::shell::Shell,
+    state::{AppState, StateEvent},
+};
 
 struct Args {
     db: PathBuf,
@@ -71,6 +79,7 @@ fn args() -> Args {
 
 fn main() {
     let args = args();
+    log_file::redirect_stderr(args.db.parent().unwrap_or(std::path::Path::new(".")));
     let single_instance::Instance::First { pipe } = single_instance::acquire(&args.db) else {
         return;
     };
@@ -170,7 +179,10 @@ fn main() {
             };
 
             let tray = match tray::install(tx.clone()) {
-                Ok(t) => Some(t),
+                Ok((icon, quit)) => {
+                    quit.set_text(tray::quit_text(state.read(cx).status.pending_sends));
+                    Some((icon, quit))
+                }
                 Err(e) => {
                     eprintln!("tidemail: tray icon unavailable: {e}");
                     None
@@ -178,9 +190,11 @@ fn main() {
             };
             let show_tx = tx.clone();
             single_instance::listen(pipe, move || show_tx.send(AppEvent::ShowWindow));
+            notify::install();
+            let notify_tx = tx.clone();
 
             cx.spawn(async move |cx| {
-                let _tray = tray;
+                let tray = tray;
                 while let Some(event) = rx.next().await {
                     cx.update(|cx| match event {
                         AppEvent::DataChanged {
@@ -190,7 +204,26 @@ fn main() {
                             state.update(cx, |s, cx| s.on_data_changed(thread_ids, label_keys, cx))
                         }
                         AppEvent::StatusChanged(status) => {
+                            if let Some((_, quit)) = &tray {
+                                quit.set_text(tray::quit_text(status.pending_sends));
+                            }
                             state.update(cx, |s, cx| s.on_status(status, cx))
+                        }
+                        AppEvent::SendFinished(sent) => {
+                            state.update(cx, |_, cx| cx.emit(StateEvent::SendFinished { sent }))
+                        }
+                        AppEvent::NewMail(mail) => {
+                            // Not while the user looks at the window.
+                            let active = window
+                                .update(cx, |_, window, _| window.is_window_active())
+                                .unwrap_or(false);
+                            if state.read(cx).settings.notifications && !active {
+                                notify::show(&mail, notify_tx.clone());
+                            }
+                        }
+                        AppEvent::OpenThread(thread_id) => {
+                            let _ = window.update(cx, |_, window, _| win::show(window));
+                            state.update(cx, |s, cx| s.show_thread(thread_id, cx));
                         }
                         AppEvent::ShowWindow => {
                             let _ = window.update(cx, |_, window, _| win::show(window));

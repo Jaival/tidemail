@@ -1,6 +1,7 @@
 //! Every keyboard action and its default key. The Ctrl+K palette lists this table.
 
-use gpui_kit::{actions, App, KeyBinding};
+use gpui_kit::{actions, Action, App, KeyBinding};
+use serde::Deserialize;
 
 actions!(
     tidemail,
@@ -12,6 +13,7 @@ actions!(
         Trash,
         ToggleStar,
         ToggleRead,
+        MarkAllRead,
         PickLabel,
         PickMove,
         FocusSearch,
@@ -21,19 +23,57 @@ actions!(
         CloseReader,
         Undo,
         Dismiss,
+        SyncNow,
+        ComposeNew,
+        Reply,
+        ReplyAll,
+        Forward,
+        SendMail,
+        FocusNextField,
+        FocusPrevField,
+        DiscardDraft,
+        NextMisspelling,
+        AttachFile,
+        SpellMenu,
+        SpellAdd,
+        SpellIgnore,
+        FormatBold,
+        FormatItalic,
+        ReaderCopy,
+        ReaderSelectAll,
+        SuggestNext,
+        SuggestPrev,
+        SuggestAccept,
+        SuggestClose,
     ]
 );
 
+/// Spell menu: replace the misspelled word at the caret with `text`.
+#[derive(Clone, PartialEq, Deserialize, Action)]
+#[action(namespace = tidemail, no_json)]
+pub struct SpellReplace {
+    pub text: String,
+}
+
 /// Key context of the shell root; all bindings apply inside it.
 pub const CONTEXT: &str = "Tidemail";
-/// Shell root context while the search input has focus: no single-key
-/// bindings, so letters reach the input.
+/// Shell root context while a text input (search, compose) has focus: no
+/// single-key bindings, so letters reach the input.
 pub const SEARCH_CONTEXT: &str = "TidemailSearch";
 /// Shell root context while a picker is open: only the keys a picker uses,
 /// so letters reach its filter input.
 pub const PICKER_CONTEXT: &str = "TidemailPicker";
 /// Added to the shell root's context while the reader is open.
 pub const READING: &str = "reading";
+
+/// Key context around the reader's plain-text body (a read-only editor).
+pub const READER_TEXT: &str = "TidemailReaderText";
+const READER_TEXT_INPUT: &str = "TidemailReaderText > Input";
+
+/// An input inside the compose form.
+const COMPOSE_INPUT: &str = "TidemailCompose > Input";
+/// An address field while its suggestions show.
+const SUGGEST_INPUT: &str = "TidemailSuggest > Input";
 
 /// (keys as shown to the user, description) for the palette.
 pub const SHORTCUTS: &[(&str, &str)] = &[
@@ -44,14 +84,25 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("#", "Trash"),
     ("s", "Star / unstar"),
     ("u", "Mark read / unread"),
+    ("Shift+U", "Mark all read in view"),
     ("l", "Label…"),
     ("v", "Move to…"),
     ("/", "Search"),
     ("Ctrl+K", "Command palette"),
     ("g i", "Go to inbox"),
     ("g l", "Go to label…"),
+    ("c", "Compose"),
+    ("r", "Reply"),
+    ("a", "Reply all"),
+    ("f", "Forward"),
+    ("Ctrl+Shift+D", "Discard draft"),
+    ("F7", "Next misspelling"),
+    ("Ctrl+Shift+A", "Attach files"),
+    ("Ctrl+B", "Bold (in the message text)"),
+    ("Ctrl+I", "Italic (in the message text)"),
     ("Esc", "Close reader"),
     ("Ctrl+Z", "Undo"),
+    ("F5", "Sync now"),
 ];
 
 pub fn bind_keys(cx: &mut App) {
@@ -67,6 +118,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-3", Trash, c),
         KeyBinding::new("s", ToggleStar, c),
         KeyBinding::new("u", ToggleRead, c),
+        KeyBinding::new("shift-u", MarkAllRead, c),
         KeyBinding::new("l", PickLabel, c),
         KeyBinding::new("v", PickMove, c),
         KeyBinding::new("/", FocusSearch, c),
@@ -74,6 +126,17 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("g i", GoInbox, c),
         KeyBinding::new("ctrl-z", Undo, c),
         KeyBinding::new("g l", GoLabel, c),
+        KeyBinding::new("f5", SyncNow, c),
+        KeyBinding::new("f5", SyncNow, Some(SEARCH_CONTEXT)),
+        KeyBinding::new("f5", SyncNow, Some(PICKER_CONTEXT)),
+        // The HTML body: focus stays in GPUI, so the shell copies for it.
+        // A focused input or plain-text body keeps its own (deeper) keys.
+        KeyBinding::new("ctrl-c", ReaderCopy, c),
+        KeyBinding::new("ctrl-a", ReaderSelectAll, c),
+        KeyBinding::new("c", ComposeNew, c),
+        KeyBinding::new("r", Reply, c),
+        KeyBinding::new("a", ReplyAll, c),
+        KeyBinding::new("f", Forward, c),
         KeyBinding::new("escape", Dismiss, c),
         // After Dismiss: at equal depth the later binding wins.
         KeyBinding::new("escape", CloseReader, Some("Tidemail && reading")),
@@ -83,5 +146,33 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", OpenThread, Some(PICKER_CONTEXT)),
         KeyBinding::new("escape", Dismiss, Some(PICKER_CONTEXT)),
         KeyBinding::new("ctrl-k", CommandPalette, Some(PICKER_CONTEXT)),
+        // A click in a plain-text body focuses its editor, which would keep
+        // these keys. Same depth, registered later: ours win.
+        KeyBinding::new("down", SelectNext, Some(READER_TEXT_INPUT)),
+        KeyBinding::new("up", SelectPrev, Some(READER_TEXT_INPUT)),
+        // Inside compose these replace the input's own Ctrl+Enter (newline)
+        // and Tab (indent): same depth, registered later, so they win.
+        KeyBinding::new("ctrl-enter", SendMail, Some(COMPOSE_INPUT)),
+        KeyBinding::new("tab", FocusNextField, Some(COMPOSE_INPUT)),
+        KeyBinding::new("shift-tab", FocusPrevField, Some(COMPOSE_INPUT)),
+        // The shell handles it: the open compose, else the selected draft.
+        KeyBinding::new("ctrl-shift-d", DiscardDraft, Some("TidemailCompose")),
+        KeyBinding::new("ctrl-shift-d", DiscardDraft, c),
+        KeyBinding::new("f7", NextMisspelling, Some("TidemailCompose")),
+        KeyBinding::new("ctrl-shift-a", AttachFile, Some("TidemailCompose")),
+        // The input binds it to "select to line start" (Shift+Home does too).
+        KeyBinding::new("ctrl-shift-a", AttachFile, Some(COMPOSE_INPUT)),
+        // Replaces the editor's code actions (same depth, registered later).
+        KeyBinding::new("ctrl-.", SpellMenu, Some(COMPOSE_INPUT)),
+        // Compose handles them in the body only (Markdown, ADR 0004).
+        KeyBinding::new("ctrl-b", FormatBold, Some(COMPOSE_INPUT)),
+        KeyBinding::new("ctrl-i", FormatItalic, Some(COMPOSE_INPUT)),
+        // Autocomplete list open: these replace the field's keys and the
+        // compose Tab (same depth, registered later).
+        KeyBinding::new("down", SuggestNext, Some(SUGGEST_INPUT)),
+        KeyBinding::new("up", SuggestPrev, Some(SUGGEST_INPUT)),
+        KeyBinding::new("enter", SuggestAccept, Some(SUGGEST_INPUT)),
+        KeyBinding::new("tab", SuggestAccept, Some(SUGGEST_INPUT)),
+        KeyBinding::new("escape", SuggestClose, Some(SUGGEST_INPUT)),
     ]);
 }

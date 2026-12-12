@@ -19,6 +19,8 @@ gpui-webview.workspace = true
 # Same crate gpui-webview builds on (lib name `lb_wry`); used for the builder and Windows extras.
 wry = { package = "lb-wry", version = "0.53.3" }
 webview2-com = "0.38"
+# The windows-core of webview2-com 0.38: `Interface::cast` to newer WebView2 interfaces.
+windows-core = "0.61"
 tray-icon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -27,17 +29,34 @@ tokio.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 futures = "0.3"
 raw-window-handle = "0.6"
+windows = { version = "0.62", features = [
+    "Data_Xml_Dom",
+    "Foundation",
+    "UI_Notifications",
+    "Win32_Globalization",
+    "Win32_Storage_EnhancedStorage",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_Security",
     "Win32_Storage_FileSystem",
+    "Win32_System_Console",
     "Win32_System_Pipes",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[dev-dependencies]
+# The GPUI that gpui-kit uses, for headless UI tests. gpui-kit's own
+# `test-support` also pulls in gpui-fast, whose taffy pin conflicts.
+gpui-pre = { version = "=0.3.11", features = ["test-support"] }
 
 [build-dependencies]
 embed-resource = "3.0.12"

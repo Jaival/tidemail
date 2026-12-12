@@ -10,12 +10,19 @@ use async_trait::async_trait;
 use tidemail_gmail as gm;
 use tidemail_sync::api::{
     ApiError, ApiResult, Format, GmailApi, GmailProvider, HistoryPage, IdPage, MessageRef, Profile,
-    RemoteAttachment, RemoteBody, RemoteLabel, RemoteMessage, SignedInAccount,
+    RemoteAttachment, RemoteDraft, RemoteBody, RemoteLabel, RemoteMessage, SignedInAccount,
+    Upload,
 };
 
 /// Rounds of resubmitting per-part rate-limited batch calls before giving up.
-/// Waits 2, 4, … 60 s: two minutes, so a per-minute quota window passes.
 const BATCH_RETRIES: u32 = 6;
+/// Waits between batch rounds: 1-2, 2-4, … 30-60 s (jittered so accounts do not
+/// retry in step); 61-122 s in total, so a per-minute quota window passes.
+const BATCH_BACKOFF: gm::RetryPolicy = gm::RetryPolicy {
+    max_retries: BATCH_RETRIES,
+    base_delay: Duration::from_secs(2),
+    max_delay: Duration::from_secs(60),
+};
 /// Parts per HTTP batch call. Gmail runs the parts of a batch at once and
 /// answers 429 "too many concurrent requests" to most parts of a batch of 50.
 const BATCH_PARTS: usize = 10;
@@ -24,10 +31,37 @@ fn map_err(e: gm::Error) -> ApiError {
     match e {
         gm::Error::Http(e) => ApiError::Offline(e.to_string()),
         gm::Error::AuthExpired | gm::Error::Auth(_) => ApiError::Auth(e.to_string()),
+        gm::Error::NoAccess(e) => ApiError::NoAccess(e),
         gm::Error::HistoryExpired => ApiError::HistoryExpired,
         gm::Error::RateLimited => ApiError::RateLimited,
         gm::Error::Config(e) => ApiError::Setup(e),
         e => ApiError::Other(e.to_string()),
+    }
+}
+
+/// Like `map_err`; 404 is `ApiError::NotFound` (drafts).
+fn map_draft_err(e: gm::Error) -> ApiError {
+    match e {
+        gm::Error::Api { status: 404, .. } => ApiError::NotFound,
+        e => map_err(e),
+    }
+}
+
+/// For sends: a transport error after connecting may mean Gmail has the message.
+fn map_send_err(e: gm::Error) -> ApiError {
+    match e {
+        gm::Error::Http(e) if !e.is_connect() => ApiError::MaybeSent(e.to_string()),
+        e => map_draft_err(e),
+    }
+}
+
+fn to_draft(d: gm::Draft) -> RemoteDraft {
+    RemoteDraft {
+        id: d.id,
+        message: MessageRef {
+            id: d.message.id,
+            thread_id: d.message.thread_id,
+        },
     }
 }
 
@@ -72,7 +106,12 @@ fn to_remote(m: gm::Message, format: Format) -> Result<RemoteMessage, gm::Error>
         from: header("From"),
         to: header("To"),
         cc: header("Cc"),
+        bcc: header("Bcc"),
         subject: header("Subject"),
+        reply_to: header("Reply-To"),
+        message_id: header("Message-ID"),
+        references: header("References"),
+        in_reply_to: header("In-Reply-To"),
         has_attachment: body
             .as_ref()
             .is_some_and(|b| b.attachments.iter().any(|a| !a.is_inline)),
@@ -236,15 +275,23 @@ impl GmailApi for Api {
                 );
                 return Err(ApiError::RateLimited);
             }
-            tokio::time::sleep(Duration::from_secs((2u64 << round).min(60))).await;
+            tokio::time::sleep(BATCH_BACKOFF.delay(round + 1, None)).await;
         }
         let mut out = Vec::with_capacity(ids.len());
-        for r in results.into_iter().flatten() {
+        for (r, id) in results.into_iter().zip(ids) {
+            let Some(r) = r else { continue };
             if r.status == 404 {
                 continue;
             }
-            let m: gm::Message = r.into_result().map_err(map_err)?;
-            out.push(to_remote(m, format).map_err(map_err)?);
+            // One bad part fails the call: callers read a missing id as deleted.
+            let m = r
+                .into_result::<gm::Message>()
+                .and_then(|m| to_remote(m, format))
+                .map_err(|e| {
+                    eprintln!("tidemail: batch part for message {id} failed: {e}");
+                    map_err(e)
+                })?;
+            out.push(m);
         }
         Ok(out)
     }
@@ -305,6 +352,68 @@ impl GmailApi for Api {
             .await
             .map(drop)
             .map_err(map_err)
+    }
+
+    async fn drafts_list(&self) -> ApiResult<Vec<RemoteDraft>> {
+        let mut out = Vec::new();
+        let mut token: Option<String> = None;
+        loop {
+            let page = self.0.list_drafts(token.as_deref()).await.map_err(map_err)?;
+            out.extend(page.drafts.into_iter().map(to_draft));
+            token = page.next_page_token;
+            if token.is_none() {
+                return Ok(out);
+            }
+        }
+    }
+
+    async fn drafts_create(
+        &self,
+        raw: &[u8],
+        thread_id: Option<&str>,
+        upload: &Upload,
+    ) -> ApiResult<RemoteDraft> {
+        let d = self.0.create_draft(raw, thread_id, upload).await.map_err(map_err)?;
+        Ok(to_draft(d))
+    }
+
+    async fn drafts_update(
+        &self,
+        id: &str,
+        raw: &[u8],
+        thread_id: Option<&str>,
+    ) -> ApiResult<RemoteDraft> {
+        let d = self
+            .0
+            .update_draft(id, raw, thread_id)
+            .await
+            .map_err(map_draft_err)?;
+        Ok(to_draft(d))
+    }
+
+    async fn drafts_send(
+        &self,
+        id: &str,
+        raw: &[u8],
+        thread_id: Option<&str>,
+        upload: &Upload,
+    ) -> ApiResult<MessageRef> {
+        let m = self
+            .0
+            .send_draft(id, raw, thread_id, upload)
+            .await
+            .map_err(map_send_err)?;
+        Ok(MessageRef {
+            id: m.id,
+            thread_id: m.thread_id,
+        })
+    }
+
+    async fn drafts_delete(&self, id: &str) -> ApiResult<()> {
+        match self.0.delete_draft(id).await.map_err(map_draft_err) {
+            Err(ApiError::NotFound) => Ok(()),
+            other => other,
+        }
     }
 }
 

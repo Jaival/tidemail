@@ -64,6 +64,19 @@ pub fn swap_script(html: &str, nonce: u64) -> String {
     format!("document.title='{nonce}';document.body.innerHTML={html};scrollTo(0,0);document.title")
 }
 
+/// Host script: the page's selected text, as a JSON string.
+pub const SELECTION_SCRIPT: &str = "getSelection().toString()";
+/// Host script: select the whole body.
+pub const SELECT_ALL_SCRIPT: &str = "getSelection().selectAllChildren(document.body)";
+
+/// The text of a [`SELECTION_SCRIPT`] result; `None` when nothing is
+/// selected (the clipboard is then left alone).
+pub fn parse_selection(json: &str) -> Option<String> {
+    serde_json::from_str::<String>(json)
+        .ok()
+        .filter(|s| !s.is_empty())
+}
+
 /// True when the HTML refers to remote images (`src="http..."`, `url(http...)`).
 /// Drives the "Load images" button; the CSP is what blocks them.
 pub fn has_remote_images(html: &str) -> bool {
@@ -122,6 +135,14 @@ mod tests {
             s,
             "document.title='7';document.body.innerHTML=\"<p class=\\\"a\\\">it's</p>\\n\";scrollTo(0,0);document.title"
         );
+    }
+
+    #[test]
+    fn selection_results_parse() {
+        assert_eq!(parse_selection("\"a\\tb\\nc 中\""), Some("a\tb\nc 中".into()));
+        assert_eq!(parse_selection("\"\""), None);
+        assert_eq!(parse_selection("null"), None);
+        assert_eq!(parse_selection("not json"), None);
     }
 
     #[test]

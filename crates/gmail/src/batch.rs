@@ -3,8 +3,8 @@
 use serde::de::DeserializeOwned;
 
 use crate::{
-    client::{api_error, is_rate_limit, message_get_query},
-    cost, Error, GmailClient, MessageFormat,
+    client::{api_error, is_rate_limit, message_get_cost, message_get_query},
+    Error, GmailClient, MessageFormat,
 };
 
 pub const MAX_BATCH: usize = 50;
@@ -31,7 +31,7 @@ impl BatchRequest {
             method: "GET",
             path: format!("/gmail/v1/users/me/messages/{id}?{query}"),
             body: None,
-            cost: cost::MESSAGES_GET,
+            cost: message_get_cost(format),
         }
     }
 }

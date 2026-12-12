@@ -127,6 +127,48 @@ async fn sign_in_runs_pkce_flow_and_stores_refresh_token() {
     );
 }
 
+/// The Gmail permission box was left empty on Google's page: a token comes,
+/// but Gmail refuses. The browser must not say "Signed in".
+#[tokio::test]
+async fn sign_in_without_the_gmail_permission_fails_in_the_browser_too() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "at-1", "refresh_token": "rt-new",
+            "expires_in": 3600, "token_type": "Bearer"
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/gmail/v1/users/me/profile"))
+        .respond_with(ResponseTemplate::new(403).set_body_string("insufficient scopes"))
+        .mount(&server)
+        .await;
+    let endpoints = Endpoints {
+        auth_url: format!("{}/auth", server.uri()),
+        token_url: format!("{}/token", server.uri()),
+        api_base: server.uri(),
+    };
+    let store = MemStore::default();
+    let (page_tx, page_rx) = tokio::sync::oneshot::channel();
+    let err = sign_in_with(&config(), &endpoints, &store, |url| {
+        let url = url::Url::parse(url).unwrap();
+        let q: HashMap<_, _> = url.query_pairs().into_owned().collect();
+        let redirect = format!("{}?code=x&state={}", q["redirect_uri"], q["state"]);
+        tokio::spawn(async move {
+            let page = reqwest::get(redirect).await.unwrap().text().await.unwrap();
+            page_tx.send(page).unwrap();
+        });
+        Ok(())
+    })
+    .await
+    .unwrap_err();
+    assert!(matches!(&err, Error::NoAccess(m) if m.contains("scopes")), "{err}");
+    assert!(page_rx.await.unwrap().starts_with("Sign-in failed"));
+    assert!(store.get("me@example.com").unwrap().is_none());
+}
+
 #[tokio::test]
 async fn sign_in_rejects_state_mismatch() {
     let server = MockServer::start().await;
@@ -313,6 +355,102 @@ async fn typed_calls_parse_fixtures() {
     }
     c.trash_thread("t1").await.unwrap();
     c.untrash_thread("t1").await.unwrap();
+}
+
+#[tokio::test]
+async fn drafts_endpoints_send_raw_and_thread() {
+    let server = MockServer::start().await;
+    let c = client(&server).await;
+    let api = "/gmail/v1/users/me";
+    // "hi" in base64url.
+    let message = json!({"raw": "aGk=", "threadId": "t1"});
+    let draft = json!({"id": "r1", "message": {"id": "m1", "threadId": "t1"}});
+    Mock::given(method("GET"))
+        .and(path(format!("{api}/drafts")))
+        .and(query_param("pageToken", "p2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"drafts": [draft]})))
+        .mount(&server)
+        .await;
+    let list = c.list_drafts(Some("p2")).await.unwrap();
+    assert_eq!((list.drafts[0].id.as_str(), list.drafts[0].message.id.as_str()), ("r1", "m1"));
+    assert!(list.next_page_token.is_none());
+
+    Mock::given(method("POST"))
+        .and(path(format!("{api}/drafts")))
+        .and(wiremock::matchers::body_json(json!({"message": message})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(draft.clone()))
+        .mount(&server)
+        .await;
+    assert_eq!(c.create_draft(b"hi", Some("t1"), &Upload::default()).await.unwrap().id, "r1");
+
+    Mock::given(method("PUT"))
+        .and(path(format!("{api}/drafts/r1")))
+        .and(wiremock::matchers::body_json(json!({"id": "r1", "message": message})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(draft))
+        .mount(&server)
+        .await;
+    assert_eq!(c.update_draft("r1", b"hi", Some("t1")).await.unwrap().message.id, "m1");
+
+    Mock::given(method("POST"))
+        .and(path(format!("{api}/drafts/send")))
+        .and(wiremock::matchers::body_json(json!({"id": "r1", "message": {"raw": "aGk="}})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "m1", "threadId": "t1"})))
+        .mount(&server)
+        .await;
+    assert_eq!(c.send_draft("r1", b"hi", None, &Upload::default()).await.unwrap().id, "m1");
+
+    Mock::given(method("DELETE"))
+        .and(path(format!("{api}/drafts/r1")))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&server)
+        .await;
+    c.delete_draft("r1").await.unwrap();
+    Mock::given(method("DELETE"))
+        .and(path(format!("{api}/drafts/gone")))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({"error": {"code": 404}})))
+        .mount(&server)
+        .await;
+    assert!(matches!(
+        c.delete_draft("gone").await,
+        Err(Error::Api { status: 404, .. })
+    ));
+}
+
+#[tokio::test]
+async fn large_messages_use_the_upload_uri() {
+    let server = MockServer::start().await;
+    let c = client(&server).await.with_upload_over(4);
+    let raw = b"Subject: big\r\n\r\nbody";
+    let up = "/upload/gmail/v1/users/me";
+    for (verb, p, m) in [
+        ("POST", "messages/send", r#"{"threadId":"t1"}"#),
+        ("POST", "drafts", r#"{"message":{"threadId":"t1"}}"#),
+        ("PUT", "drafts/r1", r#"{"id":"r1","message":{"threadId":"t1"}}"#),
+        ("POST", "drafts/send", r#"{"id":"r1","message":{"threadId":"t1"}}"#),
+    ] {
+        // The whole body: Gmail refuses a boundary that is not at the line start.
+        let body = format!(
+            "--=_tidemail_upload\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{m}\r\n\
+             --=_tidemail_upload\r\nContent-Type: message/rfc822\r\n\r\nSubject: big\r\n\r\nbody\r\n\
+             --=_tidemail_upload--\r\n"
+        );
+        Mock::given(method(verb))
+            .and(path(format!("{up}/{p}")))
+            .and(query_param("uploadType", "multipart"))
+            .and(header("content-type", "multipart/related; boundary=\"=_tidemail_upload\""))
+            .and(header("content-length", body.len().to_string().as_str()))
+            .and(wiremock::matchers::body_string(body))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({"id": "r1", "threadId": "t1", "message": {"id": "m1", "threadId": "t1"}}),
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    c.send_message(raw, Some("t1")).await.unwrap();
+    c.create_draft(raw, Some("t1"), &Upload::default()).await.unwrap();
+    c.update_draft("r1", raw, Some("t1")).await.unwrap();
+    c.send_draft("r1", raw, Some("t1"), &Upload::default()).await.unwrap();
 }
 
 #[tokio::test]
@@ -513,8 +651,9 @@ async fn quota_throttles_client_calls() {
         .mount(&server)
         .await;
     let start = Instant::now();
-    // 15 modifies x 10 units = 150 units at 100/s with 100 banked: >= 0.5 s.
-    for _ in 0..15 {
+    // Small calls may overdraw by 10 s of budget: 100 banked + 1000, then
+    // 50 more at 100/s: >= 0.5 s.
+    for _ in 0..115 {
         c.modify_thread("t", &[], &["INBOX"]).await.unwrap();
     }
     assert!(start.elapsed() >= Duration::from_millis(450));

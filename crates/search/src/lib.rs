@@ -7,7 +7,7 @@ pub mod fts;
 mod query;
 
 use std::collections::{HashMap, HashSet};
-use tidemail_db::read::thread_row;
+use tidemail_db::read::{thread_row, THREAD_COLS};
 
 use tidemail_db::rusqlite::types::Value;
 use tidemail_db::rusqlite::{params_from_iter, Connection};
@@ -28,9 +28,6 @@ const CLOSE: char = '\u{2}';
 
 /// FTS matches above this count switch to the "dense" strategy.
 const DENSE: usize = 2000;
-
-const THREAD_COLS: &str = "id, account_id, last_date, subject, snippet, participants, \
-     message_count, unread_count, has_attachment, is_starred";
 
 /// Thread results for a query, newest first. Free text needs >= 2
 /// characters; operator-only queries run at once. Each hit carries the
@@ -63,7 +60,7 @@ pub fn search(conn: &Connection, query: &str, limit: u32) -> Result<Vec<SearchHi
     };
 
     let mut thread_stmt =
-        conn.prepare_cached(&format!("SELECT {THREAD_COLS} FROM threads WHERE id = ?1"))?;
+        conn.prepare_cached(&format!("SELECT {THREAD_COLS} FROM threads t WHERE t.id = ?1"))?;
     let (messages_sql, filter_binds) = thread_messages_sql(&parsed);
     let mut messages_stmt = conn.prepare_cached(&messages_sql)?;
     let mut picked: Vec<(ThreadRow, i64, String)> = Vec::with_capacity(thread_ids.len());

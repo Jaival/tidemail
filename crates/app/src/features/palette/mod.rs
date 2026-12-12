@@ -290,14 +290,25 @@ fn shortcut_action(keys: &str) -> Option<Box<dyn Action>> {
         "#" => Box::new(Trash),
         "s" => Box::new(ToggleStar),
         "u" => Box::new(ToggleRead),
+        "Shift+U" => Box::new(MarkAllRead),
         "l" => Box::new(PickLabel),
         "v" => Box::new(PickMove),
         "/" => Box::new(FocusSearch),
         "Ctrl+K" => Box::new(CommandPalette),
         "g i" => Box::new(GoInbox),
         "g l" => Box::new(GoLabel),
+        "c" => Box::new(ComposeNew),
+        "r" => Box::new(Reply),
+        "a" => Box::new(ReplyAll),
+        "f" => Box::new(Forward),
+        "Ctrl+Shift+D" => Box::new(DiscardDraft),
+        "F7" => Box::new(NextMisspelling),
+        "Ctrl+Shift+A" => Box::new(AttachFile),
+        "Ctrl+B" => Box::new(FormatBold),
+        "Ctrl+I" => Box::new(FormatItalic),
         "Esc" => Box::new(CloseReader),
         "Ctrl+Z" => Box::new(Undo),
+        "F5" => Box::new(SyncNow),
         _ => return None,
     })
 }
@@ -345,17 +356,54 @@ fn palette_items(state: &Entity<AppState>, cx: &App) -> Vec<Item> {
         items.push(Item::new("Accounts and sync…", move |_, cx| {
             accounts.update(cx, |s, cx| s.push_overlay(Overlay::Accounts, cx))
         }));
+        let details = state.clone();
+        items.push(Item::new("Sync details…", move |_, cx| {
+            details.update(cx, |s, cx| s.push_overlay(Overlay::SyncDetails, cx))
+        }));
+        let signatures = state.clone();
+        items.push(Item::new("Signatures…", move |_, cx| {
+            signatures.update(cx, |s, cx| s.push_overlay(Overlay::Accounts, cx))
+        }));
+        let spell = state.clone();
+        items.push(Item::new("Spell check language…", move |_, cx| {
+            spell.update(cx, |s, cx| s.push_overlay(Overlay::SpellLanguagePicker, cx))
+        }));
         items.push(Item::new("Add account…", move |_, cx| {
             state.update(cx, |s, cx| s.add_account(cx))
         }));
     }
-    for a in &state.read(cx).accounts {
-        let (id, state) = (a.id, state.clone());
+    let st = state.read(cx);
+    for a in &st.accounts {
+        let (id, email) = (a.id, a.email.clone());
+        let dot = Some(format::parse_color(&a.color));
+        // A refused token offers both: sign in again, or sign out.
+        if st.needs_sign_in(a) {
+            let state = state.clone();
+            items.push(
+                Item::new(format!("Sign in: {}", a.email), move |_, cx| {
+                    state.update(cx, |s, cx| s.add_account(cx))
+                })
+                .dot(dot),
+            );
+        }
+        if !a.signed_out {
+            let state = state.clone();
+            items.push(
+                Item::new(format!("Sign out: {}", a.email), move |_, cx| {
+                    let email = email.clone();
+                    state.update(cx, |s, cx| s.confirm_sign_out(id, email, cx))
+                })
+                .dot(dot),
+            );
+        }
+    }
+    {
+        let (state, on) = (state.clone(), settings.notifications);
         items.push(
-            Item::new(format!("Sign out: {}", a.email), move |_, cx| {
-                state.update(cx, |s, cx| s.sign_out(id, cx))
+            Item::new("New mail notifications", move |_, cx| {
+                state.update(cx, |s, cx| s.set_notifications(!on, cx))
             })
-            .dot(Some(format::parse_color(&a.color))),
+            .checked(on),
         );
     }
     for n in PREFETCH_CHOICES {
@@ -381,6 +429,71 @@ fn palette_items(state: &Entity<AppState>, cx: &App) -> Vec<Item> {
         );
     }
     items
+}
+
+/// Cancel first (the picker selects item 0, so a double Enter keeps the
+/// account), then keep the mail, then delete it with what that deletes.
+fn sign_out_items(
+    state: &Entity<AppState>,
+    account_id: i64,
+    drafts: i64,
+    unsent: i64,
+    files: i64,
+) -> Vec<Item> {
+    let (keep, delete) = (state.clone(), state.clone());
+    vec![
+        Item::new("Cancel", |_, _| {}),
+        Item::new("Sign out, keep the mail on this PC", move |_, cx| {
+            keep.update(cx, |s, cx| s.sign_out(account_id, true, cx))
+        }),
+        Item::new(delete_label(drafts, unsent, files), move |_, cx| {
+            delete.update(cx, |s, cx| s.sign_out(account_id, false, cx))
+        }),
+    ]
+}
+
+/// "Sign out and delete the mail on this PC", with the drafts, unsent
+/// messages and downloaded attachments that go with it.
+fn delete_label(drafts: i64, unsent: i64, files: i64) -> String {
+    let plural = |n: i64, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let losses: Vec<String> = [
+        (drafts, "draft", "drafts"),
+        (unsent, "unsent message", "unsent messages"),
+        (files, "downloaded attachment", "downloaded attachments"),
+    ]
+    .into_iter()
+    .filter(|(n, ..)| *n > 0)
+    .map(|(n, one, many)| plural(n, one, many))
+    .collect();
+    match losses.as_slice() {
+        [] => "Sign out and delete the mail on this PC".to_string(),
+        [one] => format!("Sign out and delete the mail on this PC, with {one}"),
+        [rest @ .., last] => format!(
+            "Sign out and delete the mail on this PC, with {} and {last}",
+            rest.join(", ")
+        ),
+    }
+}
+
+/// Installed spell check languages; the open compose's one is checked.
+fn spell_items(state: &Entity<AppState>, cx: &App) -> Vec<Item> {
+    let current = state.read(cx).spell_language.clone();
+    let installed = crate::spell::installed();
+    if installed.is_empty() {
+        return vec![Item::new("No spell check languages installed in Windows", |_, _| {})];
+    }
+    installed
+        .iter()
+        .map(|tag| {
+            let (state, t) = (state.clone(), tag.clone());
+            Item::new(crate::spell::display_name(tag), move |_, cx| {
+                let t = t.clone();
+                state.update(cx, |s, cx| s.set_spell_language(t, cx))
+            })
+            .detail(tag.clone())
+            .checked(current.as_deref() == Some(tag.as_str()))
+        })
+        .collect()
 }
 
 /// User labels of the thread's account; those in `on` are on the thread now.
@@ -514,7 +627,15 @@ pub fn open(
             account_id,
         } => ("Move to…", move_items(state, *thread_id, *account_id, cx)),
         Overlay::GoPicker => ("Go to label…", go_items(state, cx)),
-        Overlay::Toast | Overlay::Appearance { .. } | Overlay::Accounts => return None,
+        Overlay::SpellLanguagePicker => ("Spell check language…", spell_items(state, cx)),
+        Overlay::SignOutConfirm { account_id, drafts, unsent, files, .. } => (
+            "Sign out?",
+            sign_out_items(state, *account_id, *drafts, *unsent, *files),
+        ),
+        Overlay::Toast
+        | Overlay::Appearance { .. }
+        | Overlay::Accounts
+        | Overlay::SyncDetails => return None,
     };
     let picker = cx.new(|cx| {
         Picker::new(
@@ -559,8 +680,21 @@ pub fn open(
 
 #[cfg(test)]
 mod tests {
-    use super::shortcut_action;
+    use super::{delete_label, shortcut_action};
     use crate::actions::SHORTCUTS;
+
+    #[test]
+    fn delete_label_names_only_what_is_lost() {
+        assert_eq!(delete_label(0, 0, 0), "Sign out and delete the mail on this PC");
+        assert_eq!(
+            delete_label(1, 0, 0),
+            "Sign out and delete the mail on this PC, with 1 draft"
+        );
+        assert_eq!(
+            delete_label(2, 1, 3),
+            "Sign out and delete the mail on this PC, with 2 drafts, 1 unsent message and 3 downloaded attachments"
+        );
+    }
 
     #[test]
     fn every_shortcut_has_an_action() {

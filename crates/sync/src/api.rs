@@ -7,7 +7,10 @@
 //! - Retry 429 / 403 `rateLimitExceeded` inside the adapter (quota is 250
 //!   units/user/s) and only return `ApiError::RateLimited` when giving up.
 //! - Return `ApiError::Offline` for transport errors, `ApiError::Auth` for
-//!   401 / revoked tokens, `ApiError::HistoryExpired` for 404 on `history.list`.
+//!   401 / revoked tokens, `ApiError::HistoryExpired` for 404 on `history.list`,
+//!   `ApiError::NotFound` for 404 on `drafts.update` / `drafts.send`.
+//! - `drafts_send` returns `ApiError::MaybeSent` for a transport error after
+//!   the connection was made.
 //! - `get_messages` takes at most 50 ids (one batch request). Ids that Gmail
 //!   reports as 404 are left out of the result; any other per-id failure fails
 //!   the whole call.
@@ -15,17 +18,28 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+pub use tidemail_gmail::Upload;
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum ApiError {
     #[error("offline: {0}")]
     Offline(String),
+    /// Transport error after the request reached the network (timeout, reset):
+    /// a send may have been accepted. Only `drafts_send` returns it.
+    #[error("connection lost while sending: {0}")]
+    MaybeSent(String),
     #[error("authorization failed: {0}")]
     Auth(String),
+    /// Sign-in finished without the Gmail permission.
+    #[error("no Gmail permission: {0}")]
+    NoAccess(String),
     #[error("history expired")]
     HistoryExpired,
     #[error("rate limited")]
     RateLimited,
+    /// 404 on a draft (deleted or sent elsewhere).
+    #[error("not found")]
+    NotFound,
     /// Gmail is not set up (`config.toml` missing or invalid).
     #[error("setup: {0}")]
     Setup(String),
@@ -100,7 +114,15 @@ pub struct RemoteMessage {
     pub from: String,
     pub to: String,
     pub cc: String,
+    /// Only drafts carry it (`Format::Full`).
+    pub bcc: String,
     pub subject: String,
+    /// Raw `Reply-To`, `Message-ID`, `References`, `In-Reply-To` (empty when
+    /// absent). Replies use them.
+    pub reply_to: String,
+    pub message_id: String,
+    pub references: String,
+    pub in_reply_to: String,
     /// Best effort in `Metadata` format (the engine corrects it from `Full`).
     pub has_attachment: bool,
     /// `Some` only for `Format::Full`.
@@ -118,6 +140,13 @@ pub struct HistoryPage {
     pub next_page_token: Option<String>,
     /// Mailbox history id as of this response.
     pub history_id: String,
+}
+
+/// A Gmail draft: its id and its current message.
+#[derive(Debug, Clone)]
+pub struct RemoteDraft {
+    pub id: String,
+    pub message: MessageRef,
 }
 
 #[derive(Debug, Clone)]
@@ -155,6 +184,33 @@ pub trait GmailApi: Send + Sync {
     ) -> ApiResult<()>;
     async fn threads_trash(&self, thread_id: &str) -> ApiResult<()>;
     async fn threads_untrash(&self, thread_id: &str) -> ApiResult<()>;
+    /// `drafts.list`, every page.
+    async fn drafts_list(&self) -> ApiResult<Vec<RemoteDraft>>;
+    async fn drafts_create(
+        &self,
+        raw: &[u8],
+        thread_id: Option<&str>,
+        upload: &Upload,
+    ) -> ApiResult<RemoteDraft>;
+    /// `ApiError::NotFound` when the draft is gone.
+    async fn drafts_update(
+        &self,
+        id: &str,
+        raw: &[u8],
+        thread_id: Option<&str>,
+    ) -> ApiResult<RemoteDraft>;
+    /// Sends the draft with this content and returns the sent message's ids
+    /// (not the draft message's). Gmail removes the draft;
+    /// `ApiError::NotFound` when it is gone.
+    async fn drafts_send(
+        &self,
+        id: &str,
+        raw: &[u8],
+        thread_id: Option<&str>,
+        upload: &Upload,
+    ) -> ApiResult<MessageRef>;
+    /// A draft that is already gone counts as deleted.
+    async fn drafts_delete(&self, id: &str) -> ApiResult<()>;
 }
 
 #[derive(Debug, Clone)]

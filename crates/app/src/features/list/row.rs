@@ -81,6 +81,18 @@ fn count(row: &Row, c: &Colors) -> Option<Div> {
     })
 }
 
+/// "Draft": a local draft answers the thread (or the row is one).
+fn draft(row: &Row, c: &Colors) -> Option<Div> {
+    row.thread.has_draft.then(|| {
+        div()
+            .flex_none()
+            .text_size(px(ui::TEXT_XS))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(c.danger)
+            .child("Draft")
+    })
+}
+
 /// The snippet after `prefix`; marked runs (search results) in the accent colour.
 fn snippet_text(row: &Row, prefix: &str, c: &Colors) -> StyledText {
     let Some(s) = row.snippet else {
@@ -110,6 +122,7 @@ fn two_line(row: &Row, height: f32, c: &Colors) -> Div {
                 .font_weight(row.weight())
                 .child(row.sender()),
         )
+        .children(draft(row, c))
         .children(count(row, c))
         .children(star(row, c))
         .child(date(row, c));
@@ -181,6 +194,7 @@ fn one_line(row: &Row, height: f32, c: &Colors) -> Div {
                             .child(snippet_text(row, "  ", c)),
                     ),
             )
+            .children(draft(row, c))
             .children(count(row, c))
             .children(star(row, c))
             .child(date(row, c))
@@ -217,6 +231,7 @@ fn three_line(row: &Row, height: f32, c: &Colors) -> Div {
                                     .child(sender),
                             )
                             .when(row.unread(), |d| d.child(unread_dot(row, c)))
+                            .children(draft(row, c))
                             .children(star(row, c))
                             .child(date(row, c)),
                     )

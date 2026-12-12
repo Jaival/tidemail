@@ -8,18 +8,24 @@ mod tabs;
 
 use gpui_kit::component::{ActiveTheme, TitleBar};
 use gpui_kit::{prelude::FluentBuilder, *};
-use tidemail_db::types::{ActionKind, ThreadPage};
+use tidemail_db::types::{ActionKind, OutgoingMail, ReplyKind, ThreadPage};
 
 use crate::{
     actions::*,
     features::{
         accounts::AccountsPanel,
         appearance::Appearance,
+        compose::{Compose, ComposeEvent},
+        drafts::DraftList,
         list::ThreadList,
-        palette::{self, toast::Toast, Picker},
+        palette::{
+            self,
+            toast::{Tone, Toast, Undo},
+            Picker,
+        },
         reader::Reader,
         search::{Results, Search, SearchEvent},
-        status,
+        status::{self, SyncDetails},
     },
     preset::{NavStyle, ReaderPlacement},
     state::{AppState, Nav, Overlay, StateEvent},
@@ -30,6 +36,8 @@ use crate::{
 pub struct Shell {
     pub state: Entity<AppState>,
     pub list: Entity<ThreadList>,
+    /// The Drafts view's list (replaces `list` while the view is Drafts).
+    pub drafts: Entity<DraftList>,
     pub reader: Entity<Reader>,
     pub search: Entity<Search>,
     focus: FocusHandle,
@@ -39,8 +47,16 @@ pub struct Shell {
     appearance: Option<Entity<Appearance>>,
     /// The Accounts and sync overlay, while it is the top overlay.
     accounts: Option<Entity<AccountsPanel>>,
+    /// The Sync details overlay, while it is the top overlay.
+    sync_details: Option<Entity<SyncDetails>>,
     toast: Option<Toast>,
     toast_timer: Option<Task<()>>,
+    /// Compose form: a new message in the reader's place, a reply / forward
+    /// inline at the bottom of the reader.
+    compose: Option<(Entity<Compose>, Subscription)>,
+    /// The compose field that had focus when an overlay opened over it;
+    /// focus goes back there when the last overlay closes.
+    compose_focus: Option<FocusHandle>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -52,45 +68,89 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Self {
         let list = cx.new(|cx| ThreadList::new(state.clone(), first, cx));
+        let drafts = cx.new(|cx| DraftList::new(state.clone(), cx));
         let reader = cx.new(|cx| Reader::new(state.clone(), window, cx));
         let search = cx.new(|cx| Search::new(state.clone(), window, cx));
         let sub = cx.subscribe_in(&state, window, |this, _, event, window, cx| match event {
             StateEvent::NavChanged
             | StateEvent::AccountsChanged
+            | StateEvent::SidebarChanged
             | StateEvent::StatusChanged
             | StateEvent::ReadingChanged
+            | StateEvent::ComposeChanged
             | StateEvent::SettingsChanged => cx.notify(),
             StateEvent::OverlaysChanged => this.sync_picker(window, cx),
             StateEvent::ActionDone { text, action_ids } => this.show_toast(
                 Toast {
                     text: text.clone(),
-                    undo: Some(action_ids.clone()),
-                    error: false,
+                    undo: Some(Undo::Actions(action_ids.clone())),
+                    tone: Tone::Info,
                 },
-                cx,
+                window, cx,
+            ),
+            StateEvent::SendQueued { outbox_id } => this.show_toast(
+                Toast {
+                    text: "Sending…".into(),
+                    undo: Some(Undo::Send(*outbox_id)),
+                    tone: Tone::Info,
+                },
+                window, cx,
+            ),
+            StateEvent::ReopenCompose(mail) => this.open_compose((**mail).clone(), window, cx),
+            StateEvent::DraftDiscarded { key, reopen } => this.show_toast(
+                Toast {
+                    text: "Draft discarded".into(),
+                    undo: Some(Undo::Draft {
+                        key: key.clone(),
+                        reopen: *reopen,
+                    }),
+                    tone: Tone::Info,
+                },
+                window, cx,
             ),
             StateEvent::ActionFailed { text } => this.show_toast(
                 Toast {
                     text: text.clone(),
                     undo: None,
-                    error: true,
+                    tone: Tone::Error,
                 },
+                window, cx,
+            ),
+            StateEvent::SendFinished { sent } => this.show_toast(
+                Toast {
+                    text: if *sent {
+                        "Message sent".into()
+                    } else {
+                        "Message not sent. It is in Drafts: open it to try again.".into()
+                    },
+                    undo: None,
+                    tone: if *sent { Tone::Success } else { Tone::Error },
+                },
+                window,
                 cx,
             ),
             StateEvent::Notice { text } => this.show_toast(
                 Toast {
                     text: text.clone(),
                     undo: None,
-                    error: false,
+                    tone: Tone::Info,
                 },
-                cx,
+                window, cx,
             ),
             _ => {}
         });
         // The "Synced N s ago" text ages: repaint now and then.
+        let mut age = std::time::Duration::ZERO;
         cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(status::TICK).await;
-            if this.update(cx, |_, cx| cx.notify()).is_err() {
+            cx.background_executor().timer(status::SEND_TICK).await;
+            let tick = this.update(cx, |this, cx| {
+                age += status::SEND_TICK;
+                if age >= status::TICK || this.state.read(cx).status.pending_sends > 0 {
+                    age = std::time::Duration::ZERO;
+                    cx.notify();
+                }
+            });
+            if tick.is_err() {
                 break;
             }
         })
@@ -101,20 +161,27 @@ impl Shell {
         let leave = cx.subscribe_in(&search, window, |this, _, _: &SearchEvent, window, cx| {
             this.focus.focus(window, cx)
         });
+        // The focused element went away (a plain-text body replaced by an
+        // HTML one): without focus no shortcut would work.
+        let lost = cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx));
         // Show or hide the results list when the query changes.
         let observe = cx.observe(&search, |_, _, cx| cx.notify());
         Self {
             state,
             list,
+            drafts,
             reader,
             search,
             focus,
             picker: None,
             appearance: None,
             accounts: None,
+            sync_details: None,
             toast: None,
             toast_timer: None,
-            _subscriptions: vec![sub, leave, observe],
+            compose: None,
+            compose_focus: None,
+            _subscriptions: vec![sub, leave, lost, observe],
         }
     }
 
@@ -126,10 +193,14 @@ impl Shell {
             (Some((o, _)), ..) => Some(o.clone()),
             (None, Some(a), _) => Some(a.read(cx).overlay()),
             (None, None, Some(_)) => Some(Overlay::Accounts),
-            (None, None, None) => None,
+            (None, None, None) => self.sync_details.as_ref().map(|_| Overlay::SyncDetails),
         };
         if shown == top {
             return;
+        }
+        if shown.is_none() {
+            let focused = self.compose().is_some_and(|c| c.read(cx).focused(window, cx));
+            self.compose_focus = window.focused(cx).filter(|_| focused);
         }
         self.appearance = match top {
             Some(Overlay::Appearance { fonts }) => Some(self.appearance.take().unwrap_or_else(|| {
@@ -141,45 +212,204 @@ impl Shell {
             Some(Overlay::Accounts) => Some(self.accounts.take().unwrap_or_else(|| {
                 cx.new(|cx| AccountsPanel::new(self.state.clone(), window, cx))
             })),
-            _ => None,
+            _ => {
+                if let Some(panel) = self.accounts.take() {
+                    panel.update(cx, |p, cx| p.flush(cx));
+                }
+                None
+            }
         };
+        self.sync_details = matches!(top, Some(Overlay::SyncDetails))
+            .then(|| cx.new(|cx| SyncDetails::new(self.state.clone(), window, cx)));
         self.picker =
             top.and_then(|o| palette::open(&o, &self.state, window, cx).map(|picker| (o, picker)));
-        if self.picker.is_none() && self.appearance.is_none() && self.accounts.is_none() {
-            self.focus.focus(window, cx);
+        if !self.overlay_shown() {
+            match self.compose_focus.take().filter(|_| self.compose.is_some()) {
+                Some(field) => field.focus(window, cx),
+                None => self.focus.focus(window, cx),
+            }
         }
         cx.notify();
     }
 
-    /// Show a toast for 5 s (replaces the current one).
-    fn show_toast(&mut self, toast: Toast, cx: &mut Context<Self>) {
-        let lifetime = match toast.undo {
-            Some(_) => palette::toast::LIFETIME,
-            None => palette::toast::NOTICE_LIFETIME,
+    /// An overlay has the focus: the single-key shortcuts are off.
+    fn overlay_shown(&self) -> bool {
+        self.picker.is_some()
+            || self.appearance.is_some()
+            || self.accounts.is_some()
+            || self.sync_details.is_some()
+    }
+
+    /// Show a toast for its lifetime (replaces the current one).
+    fn show_toast(&mut self, toast: Toast, window: &mut Window, cx: &mut Context<Self>) {
+        let timing = Toast {
+            text: SharedString::default(),
+            undo: toast.undo.clone(),
+            tone: toast.tone,
         };
         self.toast = Some(toast);
-        self.toast_timer = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(lifetime)
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.toast = None;
-                cx.notify();
-            });
+        self.toast_timer = Some(cx.spawn_in(window, async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let active = || {
+                this.update_in(cx, |_, window, _| window.is_window_active())
+                    .unwrap_or(true)
+            };
+            palette::toast::expire(&timing, executor, active).await;
+            let _ = this.update(cx, |this, cx| this.close_toast(cx));
         }));
+        cx.notify();
+    }
+
+    fn close_toast(&mut self, cx: &mut Context<Self>) {
+        self.toast = None;
+        self.toast_timer = None;
         cx.notify();
     }
 
     /// Undo the action of the current toast (Ctrl+Z or the button).
     fn undo(&mut self, cx: &mut Context<Self>) {
         if let Some(Toast {
-            undo: Some(ids), ..
+            undo: Some(undo), ..
         }) = self.toast.take()
         {
             self.toast_timer = None;
-            self.state.update(cx, |s, cx| s.undo(ids, cx));
+            self.state.update(cx, |s, cx| match undo {
+                Undo::Actions(ids) => s.undo(ids, cx),
+                Undo::Send(id) => s.take_back_send(id, cx),
+                Undo::Draft { key, reopen } => s.restore_draft(key, reopen, cx),
+            });
             cx.notify();
         }
+    }
+
+    /// The open compose form.
+    pub fn compose(&self) -> Option<&Entity<Compose>> {
+        self.compose.as_ref().map(|(c, _)| c)
+    }
+
+    /// Open compose with `mail` (empty for `c`; filled for reply / forward,
+    /// undo and drafts). An open form is saved as a draft and replaced; the
+    /// same draft again just gets focus.
+    pub fn open_compose(&mut self, mail: OutgoingMail, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(compose) = self.compose.as_ref().map(|(c, _)| c.clone()) {
+            if !mail.draft_key.is_empty() && compose.read(cx).draft_key() == mail.draft_key {
+                if let Some(t) = compose.read(cx).thread() {
+                    self.state.update(cx, |s, cx| s.show_thread(t, cx));
+                }
+                compose.update(cx, |c, cx| c.focus(window, cx));
+                return;
+            }
+            self.save_and_close_compose(window, cx);
+        }
+        let account = match mail.account_id {
+            0 => self.state.read(cx).compose_account(),
+            id => Some(id),
+        };
+        let Some(account_id) = account else {
+            self.show_toast(
+                Toast {
+                    text: "Add a Gmail account first (Ctrl+K, Add account…)".into(),
+                    undo: None,
+                    tone: Tone::Info,
+                },
+                window, cx,
+            );
+            return;
+        };
+        let mail = OutgoingMail { account_id, ..mail };
+        let inline = mail.reply.as_ref().map(|r| r.thread_id);
+        let state = self.state.clone();
+        let compose = cx.new(|cx| Compose::new(state, mail, window, cx));
+        let sub = cx.subscribe_in(&compose, window, |this, _, event, window, cx| match event {
+            ComposeEvent::Send(mail) => {
+                let mail = (**mail).clone();
+                this.state.update(cx, |s, cx| s.send(mail, cx));
+                this.close_compose(window, cx);
+            }
+            ComposeEvent::Close => this.save_and_close_compose(window, cx),
+        });
+        self.reader
+            .update(cx, |r, cx| r.set_compose(inline.map(|t| (compose.clone(), t)), cx));
+        self.compose = Some((compose, sub));
+        self.state.update(cx, |s, cx| {
+            if let Some(t) = inline {
+                s.show_thread(t, cx);
+            }
+            s.set_composing(Some(inline), cx)
+        });
+    }
+
+    /// Esc, or another message opens: keep the form as a draft and close it.
+    fn save_and_close_compose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(compose) = self.compose().cloned() else {
+            return;
+        };
+        let kept = compose.update(cx, |c, cx| c.save(cx));
+        self.close_compose(window, cx);
+        if kept {
+            self.show_toast(
+                Toast {
+                    text: "Draft saved".into(),
+                    undo: None,
+                    tone: Tone::Info,
+                },
+                window, cx,
+            );
+        }
+    }
+
+    /// Ctrl+Shift+D: discard the open form, else the selected draft of the
+    /// Drafts view; both with undo.
+    fn discard_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(compose) = self.compose().cloned() {
+            let mail = compose.update(cx, |c, cx| c.for_discard(cx));
+            self.close_compose(window, cx);
+            if let Some(mail) = mail {
+                self.state.update(cx, |s, cx| s.discard_draft(mail, true, cx));
+            }
+            return;
+        }
+        if !self.in_drafts(cx) {
+            return;
+        }
+        let Some(id) = self.drafts.read(cx).current() else {
+            return;
+        };
+        // Read the row, then discard it with a newer revision.
+        let engine = self.state.read(cx).engine.clone();
+        let state = self.state.clone();
+        let task = cx.background_spawn(async move { engine.open_draft(id) });
+        cx.spawn(async move |_, cx| {
+            if let Ok(Some(mail)) = task.await {
+                let mail = OutgoingMail {
+                    draft_rev: mail.draft_rev + 1,
+                    ..mail
+                };
+                state.update(cx, |s, cx| s.discard_draft(mail, false, cx));
+            }
+        })
+        .detach();
+    }
+
+    pub fn close_compose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.compose.take().is_some() {
+            self.reader.update(cx, |r, cx| r.set_compose(None, cx));
+            self.state.update(cx, |s, cx| s.set_composing(None, cx));
+            self.focus.focus(window, cx);
+        }
+    }
+
+    /// `r` / `a` / `f` on the current thread.
+    fn reply(&mut self, kind: ReplyKind, cx: &mut Context<Self>) {
+        if let Some(row) = self.current_row(cx) {
+            self.state.update(cx, |s, cx| s.reply(row.id, kind, cx));
+        }
+    }
+
+    /// A new message (not a reply) is open in the reader's place.
+    fn compose_in_pane(&self, cx: &App) -> Option<Entity<Compose>> {
+        let (compose, _) = self.compose.as_ref()?;
+        compose.read(cx).thread().is_none().then(|| compose.clone())
     }
 
     /// Esc: close the top overlay (Appearance puts back its settings).
@@ -209,6 +439,19 @@ impl Shell {
     ) {
         if let Some(row) = self.current_row(cx) {
             self.push_overlay(overlay(row.id, row.account_id), cx);
+        }
+    }
+
+    /// The Drafts view is the current view.
+    fn in_drafts(&self, cx: &App) -> bool {
+        DraftList::active(self.state.read(cx))
+    }
+
+    /// The thread list, or the Drafts list in the Drafts view.
+    fn list_view(&self, cx: &App) -> AnyView {
+        match self.in_drafts(cx) {
+            true => self.drafts.clone().into(),
+            false => self.list.clone().into(),
         }
     }
 
@@ -243,15 +486,19 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let composing = self
+            .compose
+            .as_ref()
+            .is_some_and(|(c, _)| c.read(cx).focused(window, cx));
         let theme = cx.theme();
         let spec = self.state.read(cx).spec();
         let mut context = KeyContext::default();
         // While a picker or the search input has focus the single-key
         // bindings must not match: the shell context is replaced.
-        context.add(if self.picker.is_some() || self.appearance.is_some() || self.accounts.is_some() {
+        context.add(if self.overlay_shown() {
             PICKER_CONTEXT
-        } else if self.search.read(cx).focused {
+        } else if self.search.read(cx).focused || composing {
             SEARCH_CONTEXT
         } else {
             CONTEXT
@@ -271,22 +518,28 @@ impl Render for Shell {
             .font_family(theme.font_family.clone())
             .text_size(theme.font_size)
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| {
-                match this.results(cx) {
-                    Some(r) => r.update(cx, |r, cx| r.select_next(cx)),
-                    None => this.list.update(cx, |l, cx| l.select_next(cx)),
+                match (this.results(cx), this.in_drafts(cx)) {
+                    (Some(r), _) => r.update(cx, |r, cx| r.select_next(cx)),
+                    (None, true) => this.drafts.update(cx, |l, cx| l.select_next(cx)),
+                    (None, false) => this.list.update(cx, |l, cx| l.select_next(cx)),
                 }
             }))
             .on_action(cx.listener(|this, _: &SelectPrev, _, cx| {
-                match this.results(cx) {
-                    Some(r) => r.update(cx, |r, cx| r.select_prev(cx)),
-                    None => this.list.update(cx, |l, cx| l.select_prev(cx)),
+                match (this.results(cx), this.in_drafts(cx)) {
+                    (Some(r), _) => r.update(cx, |r, cx| r.select_prev(cx)),
+                    (None, true) => this.drafts.update(cx, |l, cx| l.select_prev(cx)),
+                    (None, false) => this.list.update(cx, |l, cx| l.select_prev(cx)),
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenThread, _, cx| {
-                match this.results(cx) {
-                    Some(r) => r.update(cx, |r, cx| r.open_current(cx)),
-                    None => this.list.update(cx, |l, cx| l.open_current(cx)),
+                match (this.results(cx), this.in_drafts(cx)) {
+                    (Some(r), _) => r.update(cx, |r, cx| r.open_current(cx)),
+                    (None, true) => this.drafts.update(cx, |l, cx| l.open_current(cx)),
+                    (None, false) => this.list.update(cx, |l, cx| l.open_current(cx)),
                 }
+            }))
+            .on_action(cx.listener(|this, _: &DiscardDraft, window, cx| {
+                this.discard_draft(window, cx)
             }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 // Command: results take the reader's place, so leave the reader.
@@ -343,7 +596,28 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &GoLabel, _, cx| this.push_overlay(Overlay::GoPicker, cx)),
             )
-            .on_action(cx.listener(|this, _: &Undo, _, cx| this.undo(cx)))
+            .on_action(cx.listener(|this, _: &crate::actions::Undo, _, cx| this.undo(cx)))
+            .on_action(cx.listener(|this, _: &crate::actions::ReaderCopy, _, cx| {
+                if !this.reader.update(cx, |r, cx| r.copy_selection(cx)) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &crate::actions::ReaderSelectAll, _, cx| {
+                if !this.reader.update(cx, |r, cx| r.select_all(cx)) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &crate::actions::SyncNow, _, cx| {
+                this.state.update(cx, |s, cx| s.sync_now(cx))
+            }))
+            .on_action(cx.listener(|this, _: &ComposeNew, window, cx| {
+                this.open_compose(OutgoingMail::default(), window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &Reply, _, cx| this.reply(ReplyKind::Reply, cx)))
+            .on_action(
+                cx.listener(|this, _: &ReplyAll, _, cx| this.reply(ReplyKind::ReplyAll, cx)),
+            )
+            .on_action(cx.listener(|this, _: &Forward, _, cx| this.reply(ReplyKind::Forward, cx)))
             .on_action(cx.listener(|this, _: &GoInbox, _, cx| {
                 this.state.update(cx, |s, cx| s.navigate(Nav::inbox(), cx))
             }))
@@ -371,6 +645,9 @@ impl Render for Shell {
                     cx,
                 )
             }))
+            .on_action(cx.listener(|this, _: &MarkAllRead, _, cx| {
+                this.state.update(cx, |s, cx| s.mark_all_read(cx))
+            }))
             .relative()
             .child(self.title_bar(cx))
             .child(self.body(cx))
@@ -378,6 +655,7 @@ impl Render for Shell {
             .when_some(self.picker.as_ref(), |d, (_, p)| d.child(p.clone()))
             .when_some(self.appearance.clone(), |d, a| d.child(a))
             .when_some(self.accounts.clone(), |d, a| d.child(a))
+            .when_some(self.sync_details.clone(), |d, s| d.child(s))
     }
 }
 
@@ -387,6 +665,7 @@ impl Shell {
         Some(palette::toast::content(
             toast,
             cx.listener(|this, _, _, cx| this.undo(cx)),
+            cx.listener(|this, _, _, cx| this.close_toast(cx)),
             cx,
         ))
     }
@@ -409,7 +688,17 @@ impl Shell {
                 .when(tabs, |d| d.child(tabs::render(&self.state, cx)))
                 .child(div().flex_1())
                 .when(search_here, |d| {
-                    d.child(div().w(px(360.)).child(self.search.clone()))
+                    // The title bar drags the window on mouse down + move and
+                    // marks itself a drag area; that ate clicks on the
+                    // input's clear button. The slot keeps its clicks.
+                    d.child(
+                        div()
+                            .id("search-slot")
+                            .w(px(360.))
+                            .occlude()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(self.search.clone()),
+                    )
                 })
                 .when(!tabs, |d| d.child(div().flex_1()))
                 .when(tabs, |d| d.child(div().w(px(12.))))
@@ -421,7 +710,8 @@ impl Shell {
     fn list_header(&self, cx: &App) -> impl IntoElement {
         let s = self.state.read(cx);
         let c = colors(cx);
-        let unread = s.unread(&s.nav.view);
+        // Drafts lists the drafts table: the DRAFT label count does not apply.
+        let unread = if DraftList::active(s) { 0 } else { s.unread(&s.nav.view) };
         div()
             .h(px(44.))
             .flex_none()
@@ -443,6 +733,22 @@ impl Shell {
                         .text_color(c.muted_fg)
                         .child(format!("{unread} unread")),
                 )
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .id("mark-all-read")
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_size(px(ui::TEXT_SM))
+                        .text_color(c.muted_fg)
+                        .hover(|d| d.bg(c.border).text_color(c.fg))
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(MarkAllRead), cx)
+                        })
+                        .child("Mark all read"),
+                )
             })
     }
 
@@ -454,10 +760,12 @@ impl Shell {
         let row = div().flex_1().min_h_0().flex();
         if spec.reader == ReaderPlacement::Replace {
             // Command: one pane; the reader replaces the list while reading.
-            return row.child(div().size_full().map(|d| match (s.reading, searching) {
-                (true, _) => d.child(self.reader.clone()),
-                (false, true) => d.child(self.search.read(cx).results.clone()),
-                (false, false) => d.child(self.list.clone()),
+            let compose = self.compose_in_pane(cx);
+            return row.child(div().size_full().map(|d| match (compose, s.reading, searching) {
+                (Some(compose), ..) => d.child(compose),
+                (None, true, _) => d.child(self.reader.clone()),
+                (None, false, true) => d.child(self.search.read(cx).results.clone()),
+                (None, false, false) => d.child(self.list_view(cx)),
             }));
         }
         let paper = spec.nav == NavStyle::Rail;
@@ -480,20 +788,28 @@ impl Shell {
                     d.child(div().px_3().pt_3().child(self.search.clone()))
                 })
                 .when(!searching, |d| d.child(self.list_header(cx)))
-                .child(div().flex_1().min_h_0().child(match searching {
-                    true => self.search.read(cx).results.clone().into_any_element(),
-                    false => self.list.clone().into_any_element(),
-                }))
-                .when_some(self.toast_content(cx), |d, t| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .bottom_3()
-                            .left_3()
-                            .right_3()
-                            .child(palette::toast::card(t, cx)),
-                    )
-                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        // The toast sits over the list, above Paper's status line.
+                        .relative()
+                        .child(match searching {
+                            true => self.search.read(cx).results.clone().into_any_element(),
+                            false => self.list_view(cx).into_any_element(),
+                        })
+                        .when_some(self.toast_content(cx), |d, t| {
+                            let tone = self.toast.as_ref().map_or(Tone::Info, |t| t.tone);
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .bottom_3()
+                                    .left_3()
+                                    .right_3()
+                                    .child(palette::toast::card(t, tone, cx)),
+                            )
+                        }),
+                )
                 .when(paper, |d| {
                     d.child(
                         div()
@@ -501,7 +817,7 @@ impl Shell {
                             .py_2()
                             .border_t_1()
                             .border_color(c.border)
-                            .child(crate::features::status::line(s, cx)),
+                            .child(crate::features::status::line(&self.state, cx)),
                     )
                 }),
         )
@@ -511,7 +827,10 @@ impl Shell {
                 .min_w_0()
                 .h_full()
                 .bg(c.bg)
-                .child(self.reader.clone()),
+                .map(|d| match self.compose_in_pane(cx) {
+                    Some(compose) => d.child(compose),
+                    None => d.child(self.reader.clone()),
+                }),
         )
     }
 
@@ -519,7 +838,14 @@ impl Shell {
     fn hint_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let s = self.state.read(cx);
         let c = colors(cx);
-        let hints: &[(&[&str], &str)] = if s.reading {
+        let hints: &[(&[&str], &str)] = if self.compose.is_some() {
+            &[
+                (&["Ctrl", "Enter"], "Send"),
+                (&["Tab"], "Next field"),
+                (&["Esc"], "Save draft"),
+                (&["Ctrl", "Shift", "D"], "Discard"),
+            ]
+        } else if s.reading {
             &[
                 (&["Esc"], "Back"),
                 (&["j", "k"], "Next / previous"),
@@ -559,6 +885,6 @@ impl Shell {
                 ),
             })
             .child(div().flex_1())
-            .child(crate::features::status::line(s, cx))
+            .child(crate::features::status::line(&self.state, cx))
     }
 }

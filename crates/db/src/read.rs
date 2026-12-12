@@ -8,20 +8,85 @@ use crate::types::*;
 /// Hard cap on rows per IPC call.
 pub const MAX_PAGE: u32 = 100;
 
-const THREAD_COLS: &str = "t.id, t.account_id, t.last_date, t.subject, t.snippet, t.participants, \
-     t.message_count, t.unread_count, t.has_attachment, t.is_starred";
+/// A local draft (alias `d`) is shown: not discarded, and not on its way out
+/// (in the outbox and not failed).
+macro_rules! draft_visible {
+    () => {
+        "d.discarded_at IS NULL AND (d.outbox_id IS NULL OR EXISTS \
+         (SELECT 1 FROM outbox o WHERE o.id = d.outbox_id AND o.failed = 1))"
+    };
+}
 
-pub const SQL_LIST_UNIFIED: &str = "SELECT t.id, t.account_id, t.last_date, t.subject, t.snippet, \
-     t.participants, t.message_count, t.unread_count, t.has_attachment, t.is_starred \
-     FROM thread_labels tl JOIN threads t ON t.id = tl.thread_id \
+/// Columns `thread_row` reads, from `threads` aliased `t`.
+macro_rules! thread_cols {
+    () => {
+        concat!(
+            "t.id, t.account_id, t.last_date, t.subject, t.snippet, t.participants, \
+             t.message_count, t.unread_count, t.has_attachment, t.is_starred, \
+             EXISTS (SELECT 1 FROM drafts d WHERE d.thread_id = t.id AND ",
+            draft_visible!(),
+            ")"
+        )
+    };
+}
+
+/// Columns `thread_row` reads, from `threads` aliased `t`.
+pub const THREAD_COLS: &str = thread_cols!();
+
+pub const SQL_LIST_UNIFIED: &str = concat!(
+    "SELECT ",
+    thread_cols!(),
+    " FROM thread_labels tl JOIN threads t ON t.id = tl.thread_id \
      WHERE tl.label_key = ?1 AND (tl.last_date, tl.thread_id) < (?2, ?3) \
-     ORDER BY tl.last_date DESC, tl.thread_id DESC LIMIT ?4";
+     ORDER BY tl.last_date DESC, tl.thread_id DESC LIMIT ?4"
+);
 
-pub const SQL_LIST_ACCOUNT: &str = "SELECT t.id, t.account_id, t.last_date, t.subject, t.snippet, \
-     t.participants, t.message_count, t.unread_count, t.has_attachment, t.is_starred \
-     FROM thread_labels tl JOIN threads t ON t.id = tl.thread_id \
+pub const SQL_LIST_ACCOUNT: &str = concat!(
+    "SELECT ",
+    thread_cols!(),
+    " FROM thread_labels tl JOIN threads t ON t.id = tl.thread_id \
      WHERE tl.account_id = ?5 AND tl.label_key = ?1 AND (tl.last_date, tl.thread_id) < (?2, ?3) \
-     ORDER BY tl.last_date DESC, tl.thread_id DESC LIMIT ?4";
+     ORDER BY tl.last_date DESC, tl.thread_id DESC LIMIT ?4"
+);
+
+/// Most drafts the Drafts view lists.
+pub const MAX_DRAFTS: u32 = 500;
+
+pub const SQL_LIST_DRAFTS: &str = concat!(
+    "SELECT d.id, d.account_id, d.thread_id, d.to_addr, d.subject, d.snippet, d.updated_at, \
+     EXISTS (SELECT 1 FROM outbox o WHERE o.id = d.outbox_id AND o.failed = 1) \
+     FROM drafts d WHERE (?1 IS NULL OR d.account_id = ?1) AND ",
+    draft_visible!(),
+    " ORDER BY d.updated_at DESC LIMIT ?2"
+);
+
+const SQL_THREAD_DRAFTS: &str = concat!(
+    "SELECT d.id, d.account_id, d.thread_id, d.to_addr, d.subject, d.snippet, d.updated_at, \
+     EXISTS (SELECT 1 FROM outbox o WHERE o.id = d.outbox_id AND o.failed = 1) \
+     FROM drafts d WHERE d.thread_id = ?1 AND ",
+    draft_visible!(),
+    " ORDER BY d.updated_at, d.id"
+);
+
+fn draft_row(r: &Row) -> Result<DraftRow> {
+    Ok(DraftRow {
+        id: r.get(0)?,
+        account_id: r.get(1)?,
+        thread_id: r.get(2)?,
+        to: r.get(3)?,
+        subject: r.get(4)?,
+        snippet: r.get(5)?,
+        updated_at: r.get(6)?,
+        failed: r.get(7)?,
+    })
+}
+
+/// Drafts of one account, or of all, newest first (the Drafts view).
+pub fn list_drafts(conn: &Connection, account_id: Option<i64>) -> Result<Vec<DraftRow>> {
+    conn.prepare_cached(SQL_LIST_DRAFTS)?
+        .query_map(params![account_id, MAX_DRAFTS], draft_row)?
+        .collect()
+}
 
 pub fn thread_row(r: &Row) -> Result<ThreadRow> {
     Ok(ThreadRow {
@@ -35,12 +100,13 @@ pub fn thread_row(r: &Row) -> Result<ThreadRow> {
         unread_count: r.get(7)?,
         has_attachment: r.get(8)?,
         is_starred: r.get(9)?,
+        has_draft: r.get(10)?,
     })
 }
 
 pub fn list_accounts(conn: &Connection) -> Result<Vec<Account>> {
     let mut st = conn.prepare_cached(
-        "SELECT id, email, display_name, color FROM accounts ORDER BY sort_order, id",
+        "SELECT id, email, display_name, color, signature, signed_out FROM accounts          ORDER BY sort_order, id",
     )?;
     let rows = st.query_map([], |r| {
         Ok(Account {
@@ -48,6 +114,8 @@ pub fn list_accounts(conn: &Connection) -> Result<Vec<Account>> {
             email: r.get(1)?,
             display_name: r.get(2)?,
             color: r.get(3)?,
+            signature: r.get(4)?,
+            signed_out: r.get(5)?,
         })
     })?;
     rows.collect()
@@ -108,6 +176,30 @@ pub fn list_threads(
     Ok(ThreadPage { items, next })
 }
 
+pub const SQL_UNREAD_UNIFIED: &str = "SELECT t.id FROM thread_labels tl \
+     JOIN threads t ON t.id = tl.thread_id WHERE tl.label_key = ?1 AND t.unread_count > 0 \
+     AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id = t.account_id AND a.signed_out = 1)";
+
+pub const SQL_UNREAD_ACCOUNT: &str = "SELECT t.id FROM thread_labels tl \
+     JOIN threads t ON t.id = tl.thread_id \
+     WHERE tl.account_id = ?2 AND tl.label_key = ?1 AND t.unread_count > 0 \
+     AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id = t.account_id AND a.signed_out = 1)";
+
+/// Ids of every unread thread in a view (for "mark all read"). Not those of
+/// signed-out accounts: they are read-only.
+pub fn unread_thread_ids(conn: &Connection, view: &View) -> Result<Vec<i64>> {
+    match view.account_id {
+        None => conn
+            .prepare_cached(SQL_UNREAD_UNIFIED)?
+            .query_map(params![view.label_key], |r| r.get(0))?
+            .collect(),
+        Some(acct) => conn
+            .prepare_cached(SQL_UNREAD_ACCOUNT)?
+            .query_map(params![view.label_key, acct], |r| r.get(0))?
+            .collect(),
+    }
+}
+
 pub fn get_thread(conn: &Connection, thread_id: i64) -> Result<Option<ThreadDetail>> {
     let thread = conn
         .prepare_cached(&format!(
@@ -121,9 +213,10 @@ pub fn get_thread(conn: &Connection, thread_id: i64) -> Result<Option<ThreadDeta
 
     let mut messages: Vec<MessageMeta> = conn
         .prepare_cached(
-            "SELECT id, from_name, from_email, to_text, subject, snippet, internal_date, \
-             is_unread, is_starred, has_attachment, body_state \
-             FROM messages WHERE thread_id = ?1 ORDER BY internal_date, id",
+            "SELECT m.id, m.from_name, m.from_email, m.to_text, m.subject, m.snippet, \
+             m.internal_date, m.is_unread, m.is_starred, m.has_attachment, m.body_state, \
+             o.failed, o.offline FROM messages m LEFT JOIN outbox o ON o.message_id = m.id \
+             WHERE m.thread_id = ?1 ORDER BY m.internal_date, m.id",
         )?
         .query_map([thread_id], |r| {
             Ok(MessageMeta {
@@ -139,6 +232,12 @@ pub fn get_thread(conn: &Connection, thread_id: i64) -> Result<Option<ThreadDeta
                 has_attachment: r.get(9)?,
                 body_state: BodyState::from_db(r.get(10)?),
                 attachments: Vec::new(),
+                send_state: match (r.get::<_, Option<bool>>(11)?, r.get::<_, Option<bool>>(12)?) {
+                    (None, _) => None,
+                    (Some(true), _) => Some(SendState::Failed),
+                    (Some(false), Some(true)) => Some(SendState::Queued),
+                    (Some(false), _) => Some(SendState::Sending),
+                },
             })
         })?
         .collect::<Result<_>>()?;
@@ -175,10 +274,16 @@ pub fn get_thread(conn: &Connection, thread_id: i64) -> Result<Option<ThreadDeta
         .query_map([thread_id], |r| r.get(0))?
         .collect::<Result<_>>()?;
 
+    let drafts = conn
+        .prepare_cached(SQL_THREAD_DRAFTS)?
+        .query_map([thread_id], draft_row)?
+        .collect::<Result<_>>()?;
+
     Ok(Some(ThreadDetail {
         thread,
         messages,
         label_keys,
+        drafts,
     }))
 }
 
@@ -220,9 +325,107 @@ pub fn get_body(conn: &Connection, message_id: i64) -> Result<Option<Body>> {
     .optional()
 }
 
+/// Drafts and unsent messages that signing out of the account deletes.
+/// Drafts, unsent messages and downloaded attachment files of an account:
+/// what "Sign out and delete data" removes.
+pub fn sign_out_losses(conn: &Connection, account_id: i64) -> Result<(i64, i64, i64)> {
+    let drafts = conn.query_row(
+        "SELECT count(*) FROM drafts WHERE account_id = ?1 AND outbox_id IS NULL \
+         AND discarded_at IS NULL",
+        [account_id],
+        |r| r.get(0),
+    )?;
+    let unsent = conn.query_row(
+        "SELECT count(*) FROM outbox WHERE account_id = ?1",
+        [account_id],
+        |r| r.get(0),
+    )?;
+    let files = conn.query_row(
+        "SELECT count(*) FROM attachments a JOIN messages m ON m.id = a.message_id \
+         WHERE m.account_id = ?1 AND a.local_path IS NOT NULL",
+        [account_id],
+        |r| r.get(0),
+    )?;
+    Ok((drafts, unsent, files))
+}
+
+/// Every stored message's sender, recipients (`to_text`: To and Cc) and
+/// date, for recipient autocomplete (ADR 0004). A full scan: run it off the
+/// UI thread.
+pub fn for_each_address_row(
+    conn: &Connection,
+    mut f: impl FnMut(&str, &str, &str, i64),
+) -> Result<()> {
+    let mut st = conn.prepare_cached(
+        "SELECT from_name, from_email, to_text, internal_date FROM messages",
+    )?;
+    let mut rows = st.query([])?;
+    while let Some(r) = rows.next()? {
+        f(
+            r.get_ref(0)?.as_str().unwrap_or_default(),
+            r.get_ref(1)?.as_str().unwrap_or_default(),
+            r.get_ref(2)?.as_str().unwrap_or_default(),
+            r.get(3)?,
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sign_out_losses_counts_nothing_for_empty_account() {
+        let conn = crate::open_in_memory().unwrap();
+        assert_eq!(sign_out_losses(&conn, 1).unwrap(), (0, 0, 0));
+    }
+
+    #[test]
+    fn address_rows_give_sender_recipients_and_date() {
+        let conn = crate::open_in_memory().unwrap();
+        conn.execute_batch(
+            "INSERT INTO accounts (id, email, color, sort_order) VALUES (1, 'me@x.io', '#123456', 0);
+             INSERT INTO threads (id, account_id, gmail_id, last_date, subject, snippet, participants,
+                                  message_count, unread_count, has_attachment, is_starred)
+               VALUES (1, 1, 't1', 0, 's', '', '', 1, 0, 0, 0);
+             INSERT INTO messages (id, account_id, gmail_id, thread_id, from_name, from_email, to_text,
+                                   subject, snippet, internal_date, is_unread, is_starred,
+                                   has_attachment, body_state)
+               VALUES (1, 1, 'm1', 1, 'Ann', 'ann@y.io', 'me@x.io, Bo <bo@z.io>', 's', '', 42, 0, 0, 0, 0);",
+        )
+        .unwrap();
+        let mut seen = Vec::new();
+        for_each_address_row(&conn, |n, e, to, d| seen.push((n.to_owned(), e.to_owned(), to.to_owned(), d)))
+            .unwrap();
+        assert_eq!(
+            seen,
+            [("Ann".into(), "ann@y.io".into(), "me@x.io, Bo <bo@z.io>".into(), 42)]
+        );
+    }
+
+    #[test]
+    fn unread_thread_ids_skip_read_threads_and_signed_out_accounts() {
+        let conn = crate::open_in_memory().unwrap();
+        conn.execute_batch(
+            "INSERT INTO accounts (id, email, color, sort_order, signed_out)
+               VALUES (1, 'a@x.io', '#1', 0, 0), (2, 'b@x.io', '#2', 1, 1), (3, 'c@x.io', '#3', 2, 0);
+             INSERT INTO threads (id, account_id, gmail_id, last_date, subject, snippet, participants,
+                                  message_count, unread_count, has_attachment, is_starred)
+               VALUES (1, 1, 't1', 0, '', '', '', 1, 1, 0, 0), (2, 1, 't2', 0, '', '', '', 1, 0, 0, 0),
+                      (3, 2, 't3', 0, '', '', '', 1, 1, 0, 0), (4, 3, 't4', 0, '', '', '', 1, 1, 0, 0);
+             INSERT INTO thread_labels (thread_id, account_id, label_key, last_date)
+               VALUES (1, 1, 'INBOX', 0), (2, 1, 'INBOX', 0), (3, 2, 'INBOX', 0), (4, 3, 'INBOX', 0);",
+        )
+        .unwrap();
+        let ids = |account_id| {
+            let view = View { label_key: "INBOX".into(), account_id };
+            unread_thread_ids(&conn, &view).unwrap()
+        };
+        assert_eq!(ids(None), [4, 1]);
+        assert_eq!(ids(Some(1)), [1]);
+        assert!(ids(Some(2)).is_empty());
+    }
 
     fn plan(conn: &Connection, sql: &str) -> String {
         let mut st = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
@@ -249,6 +452,8 @@ mod tests {
         let conn = crate::open_in_memory().unwrap();
         assert_no_scan(&conn, SQL_LIST_UNIFIED);
         assert_no_scan(&conn, SQL_LIST_ACCOUNT);
+        assert_no_scan(&conn, SQL_UNREAD_UNIFIED);
+        assert_no_scan(&conn, SQL_UNREAD_ACCOUNT);
     }
 
     /// Reads only unread threads (partial index), then their labels by index.

@@ -45,11 +45,14 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
         let state = state.clone();
         let id = a.id;
         let on = account_filter == Some(id);
-        let name: SharedString = a
-            .display_name
-            .clone()
-            .unwrap_or_else(|| a.email.clone())
-            .into();
+        let name = a.display_name.clone().unwrap_or_else(|| a.email.clone());
+        let name: SharedString = if a.signed_out {
+            format!("{name} (signed out)").into()
+        } else {
+            name.into()
+        };
+        let color = format::parse_color(&a.color);
+        let color = if a.signed_out { color.opacity(0.4) } else { color };
         div()
             .id(("acct", id as u64))
             .size(px(20.))
@@ -60,7 +63,7 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
             .cursor_pointer()
             .when(on, |d| d.border_1().border_color(c.fg))
             .hover(|d| d.bg(c.hover))
-            .child(ui::dot(Some(format::parse_color(&a.color)), 10.))
+            .child(ui::dot(Some(color), 10.))
             .tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(name.clone()).build(window, cx)
             })

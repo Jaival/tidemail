@@ -12,6 +12,12 @@ pub struct Account {
     pub email: String,
     pub display_name: Option<String>,
     pub color: String,
+    /// Added under new messages, replies and forwards (Markdown subset).
+    #[serde(default)]
+    pub signature: String,
+    /// Signed out with "keep mail on this PC": readable, no token, no sync.
+    #[serde(default)]
+    pub signed_out: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -65,6 +71,9 @@ pub struct ThreadRow {
     pub unread_count: u32,
     pub has_attachment: bool,
     pub is_starred: bool,
+    /// A local draft answers this thread (list "Draft" marker).
+    #[serde(default)]
+    pub has_draft: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -128,6 +137,155 @@ pub struct MessageMeta {
     pub has_attachment: bool,
     pub body_state: BodyState,
     pub attachments: Vec<Attachment>,
+    /// Set while the message waits in the send queue (`outbox`).
+    #[serde(default)]
+    pub send_state: Option<SendState>,
+}
+
+/// A message of ours that Gmail has not confirmed yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SendState {
+    /// In the undo window or being sent.
+    Sending,
+    /// The last attempt found no connection (or no sign-in); retried later.
+    Queued,
+    /// Gave up; Retry in the status area.
+    Failed,
+}
+
+/// What compose hands to the send queue. Addresses are as typed
+/// (`a@b.c, "Name" <d@e.f>`), checked by `tidemail_gmail::compose`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutgoingMail {
+    pub account_id: i64,
+    pub to: String,
+    pub cc: String,
+    pub bcc: String,
+    pub subject: String,
+    /// Plain text: what you wrote (the quote of a reply is in `reply`).
+    pub body: String,
+    /// Set for reply, reply all and forward.
+    #[serde(default)]
+    pub reply: Option<ReplyRef>,
+    /// The local draft this message is saved as (`drafts.key`); compose
+    /// makes one when it opens. Empty: none yet.
+    #[serde(default)]
+    pub draft_key: String,
+    /// Revision of this copy (compose's clock, ms): a draft row is only
+    /// overwritten by a newer one. 0 outside save / send / discard.
+    #[serde(default)]
+    pub draft_rev: i64,
+    /// The draft came from Gmail (edited outside Tidemail); its formatting
+    /// was simplified to plain text. Compose shows a note.
+    #[serde(default)]
+    pub simplified: bool,
+    /// Files sent with it, copied to the outbox folder (slice 7).
+    #[serde(default)]
+    pub attachments: Vec<OutgoingAttachment>,
+}
+
+/// A file attached in compose. `path` is Tidemail's own copy
+/// (`<data>\outbox\<draft key>\<n>\<name>`), so the original can move.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutgoingAttachment {
+    pub filename: String,
+    pub mime_type: String,
+    pub size: i64,
+    pub path: String,
+}
+
+/// A local draft, for the Drafts view and the "Draft" block of a thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftRow {
+    pub id: i64,
+    pub account_id: i64,
+    /// Thread a reply / forward answers.
+    pub thread_id: Option<i64>,
+    pub to: String,
+    pub subject: String,
+    pub snippet: String,
+    pub updated_at: i64,
+    /// Its send failed (it came back from the outbox).
+    pub failed: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReplyKind {
+    #[default]
+    Reply,
+    ReplyAll,
+    Forward,
+}
+
+/// Links a reply or forward to the message it answers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplyRef {
+    pub kind: ReplyKind,
+    /// Local thread of the original: the sent copy goes into it, and its
+    /// Gmail thread id goes to `messages.send`.
+    pub thread_id: i64,
+    /// Threading headers (empty when the original's Message-ID is unknown).
+    pub in_reply_to: String,
+    pub references: String,
+    /// Quoted original, sent under the body. Compose shows it collapsed
+    /// behind "…"; expanding moves it into the body (then this is empty).
+    pub quote: String,
+    /// A forward: the message forwarded (compose copies its files in when
+    /// the form opens).
+    #[serde(default)]
+    pub source_message: Option<i64>,
+}
+
+/// Raw headers of a stored message that `messages` does not keep
+/// (`message_headers`, migration 0009). Empty strings when absent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MessageHeaders {
+    pub to: String,
+    pub cc: String,
+    pub reply_to: String,
+    pub message_id: String,
+    pub references: String,
+    pub in_reply_to: String,
+}
+
+/// The message a reply or forward starts from: the last message of a thread.
+#[derive(Debug, Clone, Default)]
+pub struct ReplySource {
+    pub account_id: i64,
+    /// The account's own address (left out of reply all).
+    pub account_email: String,
+    pub thread_id: i64,
+    /// The message answered (its attachments go with a forward).
+    pub message_id: i64,
+    pub from_name: String,
+    pub from_email: String,
+    pub date_ms: i64,
+    pub subject: String,
+    /// Plain text of the body ('' when it could not be fetched).
+    pub body: String,
+    pub headers: MessageHeaders,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendTicket {
+    /// `outbox` row; undo / retry use it.
+    pub outbox_id: i64,
+    /// Local thread of the sent copy.
+    pub thread_id: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FailedSend {
+    pub id: i64,
+    pub subject: String,
+    pub error: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -137,6 +295,9 @@ pub struct ThreadDetail {
     /// Oldest first.
     pub messages: Vec<MessageMeta>,
     pub label_keys: Vec<String>,
+    /// Local drafts answering this thread, oldest first.
+    #[serde(default)]
+    pub drafts: Vec<DraftRow>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -201,16 +362,17 @@ pub struct SearchHit {
     pub snippet_html: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AccountSyncState {
+    #[default]
     Idle,
     Syncing,
     Offline,
     AuthError,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountSync {
     pub account_id: i64,
@@ -220,6 +382,20 @@ pub struct AccountSync {
     pub sync_from: Option<i64>,
     /// While a backfill runs.
     pub backfill: Option<Backfill>,
+    /// Messages whose body still has to download (not the deferred old ones).
+    pub bodies_left: u32,
+    /// Next poll, or the next try after an error (epoch ms).
+    pub next_check_at: Option<i64>,
+    /// Last sync error since the start of the app.
+    pub last_error: Option<SyncError>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncError {
+    pub text: String,
+    /// Epoch ms.
+    pub at: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -247,4 +423,18 @@ pub struct SyncStatus {
     pub accounts: Vec<AccountSync>,
     pub pending_actions: u32,
     pub failed_actions: Vec<FailedAction>,
+    /// Messages in the send queue (not failed), including the undo window.
+    #[serde(default)]
+    pub pending_sends: u32,
+    /// Of `pending_sends`: waiting for a connection or sign-in.
+    #[serde(default)]
+    pub queued_offline: u32,
+    /// Next send (epoch ms): the end of the undo window, or a retry.
+    #[serde(default)]
+    pub next_send_at: Option<i64>,
+    /// 0..=99 while a message uploads.
+    #[serde(default)]
+    pub send_percent: Option<u8>,
+    #[serde(default)]
+    pub failed_sends: Vec<FailedSend>,
 }

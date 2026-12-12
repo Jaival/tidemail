@@ -3,11 +3,12 @@
 //! Also the body prefetch worker.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tidemail_db::rusqlite::{params, Connection, OptionalExtension};
-use tidemail_db::types::AccountSyncState;
+use tidemail_db::types::{AccountSyncState, SyncError};
 use tidemail_db::write;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -15,13 +16,16 @@ use tokio::time::Instant;
 use crate::actions::reapply_pending;
 use crate::api::{ApiError, Format, GmailApi, RemoteMessage};
 use crate::store::{self, INLINE_MAX};
-use crate::{Error, Inner, Result};
+use crate::{drafts, Error, Inner, Result};
 
 type Db = Arc<Mutex<Connection>>;
 
 /// Labels compared by the full id diff to find messages whose labels changed.
 const DIFF_LABELS: &[&str] = &["INBOX", "UNREAD", "STARRED", "TRASH", "SPAM"];
 const BATCH: usize = 50;
+/// Bodies per step: they cost three times the metadata, and a poll waits for
+/// the step to end.
+const BODY_BATCH: usize = 20;
 
 fn lock(db: &Db) -> std::sync::MutexGuard<'_, Connection> {
     db.lock().expect("db connection poisoned")
@@ -29,6 +33,8 @@ fn lock(db: &Db) -> std::sync::MutexGuard<'_, Connection> {
 
 enum Step {
     More,
+    /// More to do, but only old bodies: the account counts as synced.
+    Background,
     Idle,
 }
 
@@ -65,6 +71,11 @@ struct AccountLoop {
     wake: Arc<tokio::sync::Notify>,
     initialized: bool,
     last_poll: Option<Instant>,
+    /// Gmail drafts may have changed: run `drafts::import` (set at start,
+    /// and when the sync sees a draft message change).
+    drafts_stale: AtomicBool,
+    /// Next draft push / delete (engine clock, ms).
+    next_draft: Option<i64>,
 }
 
 pub async fn run_account(inner: Arc<Inner>, account_id: i64) {
@@ -82,6 +93,8 @@ pub async fn run_account(inner: Arc<Inner>, account_id: i64) {
         db,
         initialized: false,
         last_poll: None,
+        drafts_stale: AtomicBool::new(true),
+        next_draft: None,
     };
     let mut backoff = Duration::from_secs(5);
     loop {
@@ -91,12 +104,21 @@ pub async fn run_account(inner: Arc<Inner>, account_id: i64) {
                 backoff = Duration::from_secs(5);
                 tokio::task::yield_now().await;
             }
+            Ok(Step::Background) => {
+                inner.set_state(account_id, AccountSyncState::Idle);
+                backoff = Duration::from_secs(5);
+                tokio::task::yield_now().await;
+            }
             Ok(Step::Idle) => {
                 inner.set_state(account_id, AccountSyncState::Idle);
                 backoff = Duration::from_secs(5);
-                let next = a.last_poll.map_or(Duration::ZERO, |t| {
+                let mut next = a.last_poll.map_or(Duration::ZERO, |t| {
                     inner.cfg.poll_interval.saturating_sub(t.elapsed())
                 });
+                if let Some(due) = a.next_draft {
+                    let wait = (due - inner.clock.now_ms()).max(0) as u64;
+                    next = next.min(Duration::from_millis(wait));
+                }
                 tokio::select! {
                     _ = tokio::time::sleep(next) => {}
                     _ = a.wake.notified() => {}
@@ -112,7 +134,15 @@ pub async fn run_account(inner: Arc<Inner>, account_id: i64) {
                     _ => (AccountSyncState::Idle, backoff),
                 };
                 eprintln!("tidemail-sync: account {account_id}: {e}");
+                let at = inner.clock.now_ms();
+                let error = SyncError { text: error_text(&e), at };
+                inner
+                    .checks
+                    .lock()
+                    .expect("lock")
+                    .insert(account_id, (at + wait.as_millis() as i64, Some(error)));
                 inner.set_state(account_id, state);
+                inner.notifier.status_changed(inner.status());
                 tokio::select! {
                     _ = tokio::time::sleep(wait) => {}
                     _ = a.wake.notified() => {}
@@ -123,13 +153,19 @@ pub async fn run_account(inner: Arc<Inner>, account_id: i64) {
     }
 }
 
+/// A sync error for the Sync details panel.
+fn error_text(e: &Error) -> String {
+    match e {
+        Error::Api(ApiError::Offline(_)) => "No connection to Gmail".into(),
+        Error::Api(ApiError::Auth(_)) => "Google refused the sign-in".into(),
+        Error::Api(ApiError::RateLimited) => "Gmail's rate limit is reached".into(),
+        e => e.to_string().chars().take(200).collect(),
+    }
+}
+
 impl AccountLoop {
     fn cfg(&self) -> &crate::Config {
         &self.inner.cfg
-    }
-
-    async fn pace(&self) {
-        tokio::time::sleep(self.cfg().batch_gap).await;
     }
 
     async fn step(&mut self) -> Result<Step> {
@@ -142,19 +178,28 @@ impl AccountLoop {
             self.initialized = true;
         }
         self.restore(&*api).await?;
-        if self
+        let now = self.inner.poll_now.lock().expect("lock").remove(&self.id);
+        if now || self
             .last_poll
             .is_none_or(|t| t.elapsed() >= self.cfg().poll_interval)
         {
             self.poll(&*api).await?;
             self.last_poll = Some(Instant::now());
         }
-        // Bodies of recent mail arrive alongside the metadata backfill, not
-        // after it (a big mailbox takes hours of metadata).
-        let listed = self.backfill_page(&*api).await?;
-        let bodies = self.body_batch(&*api).await?;
-        if listed || bodies || self.resanitize_batch(&*api).await? {
+        self.drafts(&*api).await?;
+        // The first sync lists all mail, then fetches the recent bodies. With
+        // a wider window the list can take hours: bodies of new mail go first.
+        let now = self.inner.clock.now_ms();
+        let recent = now - self.cfg().recent_bodies.as_millis() as i64;
+        let wider = self.inner.is_wider_window(self.sync_from()?, now);
+        if (wider && self.body_batch(&*api, recent).await?)
+            || self.backfill_page(&*api).await?
+            || self.body_batch(&*api, recent).await?
+        {
             return Ok(Step::More);
+        }
+        if self.body_batch(&*api, i64::MIN).await? || self.resanitize_batch(&*api).await? {
+            return Ok(Step::Background);
         }
         Ok(Step::Idle)
     }
@@ -213,11 +258,30 @@ impl AccountLoop {
     }
 
     fn mark_synced(&self) -> Result<()> {
+        let now = self.inner.clock.now_ms();
         lock(&self.db).execute(
             "UPDATE sync_state SET last_sync_at = ?2 WHERE account_id = ?1",
-            params![self.id, self.inner.clock.now_ms()],
+            params![self.id, now],
         )?;
+        let next = now + self.cfg().poll_interval.as_millis() as i64;
+        self.inner.checks.lock().expect("lock").entry(self.id).or_default().0 = next;
         self.inner.notifier.status_changed(self.inner.status());
+        Ok(())
+    }
+
+    // ---- drafts (slice 4) ----
+
+    async fn drafts(&mut self, api: &dyn GmailApi) -> Result<()> {
+        let inner = &self.inner;
+        if self.drafts_stale.swap(false, Ordering::Relaxed) {
+            if let Err(e) = drafts::import(inner, &self.db, self.id, api).await {
+                self.drafts_stale.store(true, Ordering::Relaxed);
+                return Err(e);
+            }
+        }
+        drafts::delete_due(inner, &self.db, self.id, api).await?;
+        drafts::push_due(inner, &self.db, self.id, api).await?;
+        self.next_draft = drafts::next_due(&lock(&self.db), self.id)?;
         Ok(())
     }
 
@@ -285,15 +349,16 @@ impl AccountLoop {
         Ok(())
     }
 
-    /// Fetch one batch of missing bodies, newest first. True if work was done.
-    async fn body_batch(&self, api: &dyn GmailApi) -> Result<bool> {
+    /// Fetch one batch of missing bodies of mail since `from` (epoch ms),
+    /// newest first. True if work was done.
+    async fn body_batch(&self, api: &dyn GmailApi, from: i64) -> Result<bool> {
         let rows: Vec<(i64, String)> = {
             let conn = lock(&self.db);
             let mut st = conn.prepare_cached(
                 "SELECT id, gmail_id FROM messages WHERE account_id = ?1 AND body_state = 0 \
-                 ORDER BY internal_date DESC LIMIT ?2",
+                 AND internal_date >= ?3 ORDER BY internal_date DESC LIMIT ?2",
             )?;
-            let rows = st.query_map(params![self.id, BATCH as i64], |r| {
+            let rows = st.query_map(params![self.id, BODY_BATCH as i64, from], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })?;
             rows.collect::<std::result::Result<_, _>>()?
@@ -303,7 +368,7 @@ impl AccountLoop {
         }
         let threads = store_bodies(&self.db, self.id, api, &rows).await?;
         self.inner.notifier.data_changed(threads, vec![]);
-        self.pace().await;
+        self.inner.notifier.status_changed(self.inner.status());
         Ok(true)
     }
 
@@ -317,7 +382,7 @@ impl AccountLoop {
                 "SELECT m.id, m.gmail_id FROM bodies b JOIN messages m ON m.id = b.message_id                  WHERE b.sanitizer_version < ?1 AND m.account_id = ?2                  ORDER BY m.internal_date DESC LIMIT ?3",
             )?;
             let rows = st.query_map(
-                params![tidemail_render::SANITIZER_VERSION, self.id, BATCH as i64],
+                params![tidemail_render::SANITIZER_VERSION, self.id, BODY_BATCH as i64],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
             rows.collect::<std::result::Result<_, _>>()?
@@ -327,7 +392,6 @@ impl AccountLoop {
         }
         let threads = store_bodies(&self.db, self.id, api, &rows).await?;
         self.inner.notifier.data_changed(threads, vec![]);
-        self.pace().await;
         Ok(true)
     }
 
@@ -359,8 +423,22 @@ impl AccountLoop {
                 .collect();
             {
                 let mut conn = lock(&self.db);
-                let tx = conn.transaction()?;
+                // Draft messages are drafts (`drafts::import`), not mail. A
+                // draft's message that changed or went: sent or edited
+                // elsewhere.
+                let mut stale = false;
                 for m in &fetched {
+                    stale |= m.label_ids.iter().any(|l| l == "DRAFT")
+                        || drafts::is_draft_message(&conn, self.id, &m.id)?;
+                }
+                for g in &gone {
+                    stale |= drafts::is_draft_message(&conn, self.id, g)?;
+                }
+                if stale {
+                    self.drafts_stale.store(true, Ordering::Relaxed);
+                }
+                let tx = conn.transaction()?;
+                for m in fetched.iter().filter(|m| !m.label_ids.iter().any(|l| l == "DRAFT")) {
                     if let Some(t) = thread_by_gmail(&tx, self.id, &m.thread_id)? {
                         affected.touch(&tx, t)?;
                     }
@@ -373,10 +451,14 @@ impl AccountLoop {
                 affected.reconcile(&tx)?;
                 tx.commit()?;
             }
-            self.pace().await;
         }
         if !deleted.is_empty() {
             let mut conn = lock(&self.db);
+            for g in deleted {
+                if drafts::is_draft_message(&conn, self.id, g)? {
+                    self.drafts_stale.store(true, Ordering::Relaxed);
+                }
+            }
             let tx = conn.transaction()?;
             for g in deleted {
                 self.delete_local(&tx, g, &mut affected)?;
@@ -453,6 +535,7 @@ impl AccountLoop {
         )?;
         let Some(start) = start else { return Ok(()) };
         let mut changed = BTreeSet::new();
+        let mut added = BTreeSet::new();
         let mut deleted = BTreeSet::new();
         let newest;
         let mut token: Option<String> = None;
@@ -461,6 +544,7 @@ impl AccountLoop {
                 Err(ApiError::HistoryExpired) => return self.full_diff(api).await,
                 Err(e) => return Err(e.into()),
                 Ok(p) => {
+                    added.extend(p.added.iter().cloned());
                     changed.extend(p.added);
                     changed.extend(p.label_changed);
                     deleted.extend(p.deleted);
@@ -472,11 +556,69 @@ impl AccountLoop {
                 }
             }
         }
+        // Mail for a notification: added and not stored before. The first
+        // poll after start or sign-in only catches up.
+        let unseen = if self.last_poll.is_some() {
+            self.unknown(added.difference(&deleted))?
+        } else {
+            Vec::new()
+        };
         let fetch: Vec<String> = changed.difference(&deleted).cloned().collect();
         let deleted: Vec<String> = deleted.into_iter().collect();
         self.apply_remote(api, &fetch, &deleted).await?;
         self.set_history(&newest)?;
+        if !unseen.is_empty() {
+            let mail = self.new_inbox_mail(&unseen)?;
+            if !mail.is_empty() {
+                self.inner.notifier.new_mail(mail);
+            }
+        }
         self.mark_synced()
+    }
+
+    /// Gmail ids not in the local store.
+    fn unknown<'a>(&self, ids: impl Iterator<Item = &'a String>) -> Result<Vec<String>> {
+        let conn = lock(&self.db);
+        let mut st = conn
+            .prepare_cached("SELECT 1 FROM messages WHERE account_id = ?1 AND gmail_id = ?2")?;
+        let mut out = Vec::new();
+        for id in ids {
+            if !st.exists(params![self.id, id])? {
+                out.push(id.clone());
+            }
+        }
+        Ok(out)
+    }
+
+    /// Of these stored messages, the unread ones in the inbox, oldest first.
+    fn new_inbox_mail(&self, ids: &[String]) -> Result<Vec<crate::NewMail>> {
+        let conn = lock(&self.db);
+        let mut st = conn.prepare_cached(
+            "SELECT m.thread_id, m.from_name, m.from_email, m.subject, m.internal_date \
+             FROM messages m WHERE m.account_id = ?1 AND m.gmail_id = ?2 AND m.is_unread = 1 \
+             AND EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id \
+                         WHERE ml.message_id = m.id AND l.gmail_id = 'INBOX')",
+        )?;
+        let mut out = Vec::new();
+        for id in ids {
+            let row = st
+                .query_row(params![self.id, id], |r| {
+                    let (name, email): (String, String) = (r.get(1)?, r.get(2)?);
+                    Ok((
+                        r.get::<_, i64>(4)?,
+                        crate::NewMail {
+                            account_id: self.id,
+                            thread_id: r.get(0)?,
+                            from: if name.is_empty() { email } else { name },
+                            subject: r.get(3)?,
+                        },
+                    ))
+                })
+                .optional()?;
+            out.extend(row);
+        }
+        out.sort_by_key(|(date, _)| *date);
+        Ok(out.into_iter().map(|(_, m)| m).collect())
     }
 
     /// History expired: list all ids, fetch new, delete removed, refetch
@@ -493,7 +635,8 @@ impl AccountLoop {
         let (local, in_window): (HashSet<String>, HashSet<String>) = {
             let conn = lock(&self.db);
             let mut st = conn.prepare_cached(
-                "SELECT gmail_id, internal_date FROM messages WHERE account_id = ?1",
+                // Local sent copies (`outbox`) are not in Gmail yet.
+                "SELECT gmail_id, internal_date FROM messages WHERE account_id = ?1                  AND gmail_id NOT LIKE 'local-%'",
             )?;
             let rows = st.query_map([self.id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
             let (mut all, mut window) = (HashSet::new(), HashSet::new());
@@ -614,7 +757,7 @@ async fn store_bodies(
     Ok(threads.into_iter().collect())
 }
 
-async fn inline_blobs(api: &dyn GmailApi, m: &RemoteMessage) -> HashMap<String, Vec<u8>> {
+pub(crate) async fn inline_blobs(api: &dyn GmailApi, m: &RemoteMessage) -> HashMap<String, Vec<u8>> {
     let mut out = HashMap::new();
     let Some(body) = &m.body else { return out };
     for a in body
@@ -663,7 +806,8 @@ async fn prefetch(inner: &Inner, db: &Db, ids: &[i64]) -> Result<()> {
     {
         let conn = lock(db);
         let mut st = conn.prepare_cached(
-            "SELECT account_id, gmail_id FROM messages WHERE id = ?1 AND body_state != 1",
+            "SELECT account_id, gmail_id FROM messages WHERE id = ?1 AND body_state != 1 \
+             AND account_id NOT IN (SELECT id FROM accounts WHERE signed_out = 1)",
         )?;
         for id in ids {
             if let Some((a, g)) = st

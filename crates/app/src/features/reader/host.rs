@@ -30,6 +30,8 @@ pub struct Host {
     pub images: Option<bool>,
     /// Bounds last given to WebView2 (set only when they change).
     pub applied: std::rc::Rc<Cell<gpui_kit::Bounds<gpui_kit::Pixels>>>,
+    /// Results of the selection script: nonce of the document asked, JSON.
+    pub copied: futures::channel::mpsc::UnboundedSender<(u64, String)>,
 }
 
 /// The main window, as the webview's parent.
@@ -48,13 +50,23 @@ impl HasWindowHandle for Parent {
 pub type Loaded = UnboundedReceiver<u64>;
 /// Sends a nonce into [`Loaded`] (body swaps report through it too).
 pub type LoadedTx = futures::channel::mpsc::UnboundedSender<u64>;
+/// Right-clicks on selected text in the page: the selected text. The reader
+/// opens its own menu (Copy, Select all); the browser's never shows.
+pub type MenuRequests = UnboundedReceiver<String>;
+
+pub struct Built {
+    pub webview: wry::WebView,
+    pub loaded_tx: LoadedTx,
+    pub loaded: Loaded,
+    pub menus: MenuRequests,
+}
 
 pub fn build(
     parent: HWND,
     db: Arc<Db>,
     background: [u8; 3],
     executor: BackgroundExecutor,
-) -> wry::Result<(wry::WebView, LoadedTx, Loaded)> {
+) -> wry::Result<Built> {
     let (tx, loaded) = unbounded();
     let swapped = tx.clone();
     // Title events come before the page-load event of the same document.
@@ -158,7 +170,91 @@ pub fn build(
         }));
         webview.controller().add_GotFocus(&handler, &mut token)?;
     }
-    Ok((webview, swapped, loaded))
+    let (menu_tx, menus) = unbounded();
+    if let Err(e) = handle_context_menu(&webview, menu_tx) {
+        // Default menus stay off: no menu at all, but no browser menu either.
+        eprintln!("tidemail: reader context menu unavailable: {e}");
+    }
+    Ok(Built {
+        webview,
+        loaded_tx: swapped,
+        loaded,
+        menus,
+    })
+}
+
+/// WebView2 raises `ContextMenuRequested` only with its default menus on
+/// (and only over selected text here: a page with nothing to offer gets no
+/// event). Register the handler first, then turn the menus on: the handler
+/// marks every request handled, so the browser's menu never shows. No GPUI
+/// work inside the handler (it runs inside WebView2's callback).
+fn handle_context_menu(
+    webview: &wry::WebView,
+    tx: futures::channel::mpsc::UnboundedSender<String>,
+) -> windows_core::Result<()> {
+    use webview2_com::{
+        take_pwstr, ContextMenuRequestedEventHandler,
+        Microsoft::Web::WebView2::Win32::ICoreWebView2_11,
+    };
+    use windows_core::Interface;
+    unsafe {
+        let core = webview.webview();
+        let core11: ICoreWebView2_11 = core.cast()?;
+        let handler = ContextMenuRequestedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            args.SetHandled(true)?;
+            let mut text = windows_core::PWSTR::null();
+            args.ContextMenuTarget()?.SelectionText(&mut text)?;
+            let _ = tx.unbounded_send(take_pwstr(text));
+            Ok(())
+        }));
+        let mut token = 0i64;
+        core11.add_ContextMenuRequested(&handler, &mut token)?;
+        core.Settings()?.SetAreDefaultContextMenusEnabled(true)?;
+    }
+    Ok(())
+}
+
+pub enum MenuItem {
+    Copy,
+    SelectAll,
+}
+
+/// The reader's right-click menu at the mouse (screen position, so no
+/// scaling maths). Blocks in a nested message loop until it closes; call it
+/// outside any GPUI update.
+pub fn context_menu(owner: HWND) -> Option<MenuItem> {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, TrackPopupMenuEx, MF_STRING,
+        TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    };
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (copy, all) = (wide("Copy\tCtrl+C"), wide("Select all\tCtrl+A"));
+    unsafe {
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            return None;
+        }
+        AppendMenuW(menu, MF_STRING, 1, copy.as_ptr());
+        AppendMenuW(menu, MF_STRING, 2, all.as_ptr());
+        let mut at = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut at);
+        let picked = TrackPopupMenuEx(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            at.x,
+            at.y,
+            owner,
+            std::ptr::null(),
+        );
+        DestroyMenu(menu);
+        match picked {
+            1 => Some(MenuItem::Copy),
+            2 => Some(MenuItem::SelectAll),
+            _ => None,
+        }
+    }
 }
 
 thread_local! {

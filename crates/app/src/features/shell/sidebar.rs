@@ -4,9 +4,13 @@
 use gpui_kit::{prelude::FluentBuilder, *};
 
 use super::nav::{self, Item};
-use crate::{state::AppState, theme::colors, ui};
+use crate::{
+    state::{AppState, Section},
+    theme::colors,
+    ui,
+};
 
-fn row(item: Item, sub: bool, state: &Entity<AppState>, cx: &App) -> impl IntoElement {
+fn row(item: Item, sub: bool, state: &Entity<AppState>, cx: &App) -> Stateful<Div> {
     let c = colors(cx);
     let state = state.clone();
     let view = &item.nav.view;
@@ -47,9 +51,59 @@ fn row(item: Item, sub: bool, state: &Entity<AppState>, cx: &App) -> impl IntoEl
         })
 }
 
+/// Small "Sign in" button on a signed-out account's row.
+fn sign_in(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
+    let c = colors(cx);
+    let state = state.clone();
+    div()
+        .id("sidebar-sign-in")
+        .px_1p5()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(c.border)
+        .text_size(px(ui::TEXT_SM))
+        .text_color(c.fg)
+        .hover(|d| d.bg(c.hover))
+        .child("Sign in")
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            state.update(cx, |s, cx| s.add_account(cx));
+        })
+}
+
+/// Section heading with a chevron; a click collapses or expands the section.
+fn heading(
+    text: &'static str,
+    section: Section,
+    collapsed: bool,
+    state: &Entity<AppState>,
+    cx: &App,
+) -> impl IntoElement {
+    let c = colors(cx);
+    let state = state.clone();
+    let chevron = if collapsed {
+        "icons/chevron-right.svg"
+    } else {
+        "icons/chevron-down.svg"
+    };
+    div()
+        .id(text)
+        .flex()
+        .items_center()
+        .justify_between()
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(|d| d.bg(c.hover))
+        .child(ui::heading(text, cx))
+        .child(div().pr_2().pt_2().child(ui::icon(chevron, 14., c.muted_fg)))
+        .on_click(move |_, _, cx| state.update(cx, |s, cx| s.toggle_section(section, cx)))
+}
+
 pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
     let c = colors(cx);
     let s = state.read(cx);
+    let (accounts_collapsed, labels_collapsed) =
+        (s.settings.accounts_collapsed, s.settings.labels_collapsed);
     let items = nav::items(s);
 
     let mut list = div().flex().flex_col().gap_px().px_2().pt_2();
@@ -57,19 +111,32 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
         list = list.child(row(item, false, state, cx));
     }
     if !items.accounts.is_empty() {
-        list = list.child(ui::heading("ACCOUNTS", cx));
+        list = list.child(heading("ACCOUNTS", Section::Accounts, accounts_collapsed, state, cx));
     }
     for a in items.accounts {
-        list = list.child(row(a.item, false, state, cx));
+        // Collapsed: only the account that holds the current view, and the
+        // active row under it.
+        let holds_active = a.item.active || a.sub.iter().any(|i| i.active);
+        if accounts_collapsed && !holds_active {
+            continue;
+        }
+        let account = row(a.item, false, state, cx)
+            .when(a.signed_out, |d| d.text_color(c.muted_fg))
+            .when(a.needs_sign_in, |d| d.child(sign_in(state, cx)));
+        list = list.child(account);
         for item in a.sub {
-            list = list.child(row(item, true, state, cx));
+            if !accounts_collapsed || item.active {
+                list = list.child(row(item, true, state, cx));
+            }
         }
     }
     if !items.labels.is_empty() {
-        list = list.child(ui::heading("LABELS", cx));
+        list = list.child(heading("LABELS", Section::Labels, labels_collapsed, state, cx));
     }
     for item in items.labels {
-        list = list.child(row(item, false, state, cx));
+        if !labels_collapsed || item.active {
+            list = list.child(row(item, false, state, cx));
+        }
     }
 
     div()
@@ -91,6 +158,6 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
             div()
                 .px_4()
                 .py_3()
-                .child(crate::features::status::line(s, cx)),
+                .child(crate::features::status::line(state, cx)),
         )
 }

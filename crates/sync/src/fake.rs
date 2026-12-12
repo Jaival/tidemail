@@ -15,6 +15,9 @@ pub struct FakeMsg {
     pub labels: BTreeSet<String>,
     pub date: i64,
     pub from: String,
+    pub to: String,
+    pub cc: String,
+    pub reply_to: String,
     pub subject: String,
     pub html: Option<String>,
     pub text: Option<String>,
@@ -40,7 +43,32 @@ pub struct FakeState {
     pub modify_calls: Vec<(Instant, String, Vec<String>, Vec<String>)>,
     pub other_calls: Vec<String>,
     pub max_batch: usize,
+    /// `get_messages` calls: full format, number of ids.
+    pub gets: Vec<(bool, usize)>,
     pub attachment_fetches: usize,
+    /// Raw messages accepted by `drafts_send`.
+    pub sent: Vec<Vec<u8>>,
+    /// `thread_id` argument of each `drafts_send`.
+    pub sent_threads: Vec<Option<String>>,
+    /// Gmail starts a new thread for the next send (e.g. changed subject).
+    pub send_new_thread: bool,
+    pub fail_send: Option<ApiError>,
+    /// Uploads take time and report progress.
+    pub slow_upload: bool,
+    /// The next `drafts_send` sends, but answers with this error (e.g. a
+    /// timeout after Gmail took the message).
+    pub send_then_fail: Option<ApiError>,
+    /// Gmail drafts: `(draft id, message id)`; the message is in `msgs`
+    /// with `DRAFT`.
+    pub drafts: Vec<(String, String)>,
+    /// Raw message of each draft as last saved through the API.
+    pub draft_raws: std::collections::HashMap<String, Vec<u8>>,
+    /// `"create d1"`, `"update d1"`, `"send d1"`, `"delete d1"`.
+    pub draft_calls: Vec<String>,
+    pub next_draft: u32,
+    /// `sign_out` fails (Credential Manager refused).
+    pub fail_sign_out: bool,
+    pub sign_outs: usize,
 }
 
 pub struct FakeGmail(pub Mutex<FakeState>);
@@ -63,7 +91,20 @@ impl FakeGmail {
             modify_calls: vec![],
             other_calls: vec![],
             max_batch: 0,
+            gets: Vec::new(),
             attachment_fetches: 0,
+            sent: vec![],
+            sent_threads: vec![],
+            send_new_thread: false,
+            slow_upload: false,
+            fail_send: None,
+            send_then_fail: None,
+            drafts: vec![],
+            draft_raws: Default::default(),
+            draft_calls: vec![],
+            next_draft: 0,
+            fail_sign_out: false,
+            sign_outs: 0,
         })))
     }
 
@@ -107,6 +148,53 @@ impl FakeGmail {
         s.history.push((hid, Event::Deleted(id.to_owned())));
     }
 
+    /// A draft made or edited in another client: `m` (with `DRAFT`)
+    /// becomes the draft's message, the old one is deleted.
+    pub fn put_draft(&self, draft_id: &str, mut m: FakeMsg) {
+        m.labels.insert("DRAFT".into());
+        let old = {
+            let mut s = self.st();
+            match s.drafts.iter_mut().find(|(d, _)| d == draft_id) {
+                Some((_, msg)) => Some(std::mem::replace(msg, m.id.clone())),
+                None => {
+                    s.drafts.push((draft_id.to_owned(), m.id.clone()));
+                    None
+                }
+            }
+        };
+        if let Some(old) = old {
+            self.delete(&old);
+        }
+        self.add(m);
+    }
+
+    /// A draft deleted (or sent) in another client.
+    pub fn drop_draft(&self, draft_id: &str) {
+        let msg = {
+            let mut s = self.st();
+            let i = s.drafts.iter().position(|(d, _)| d == draft_id).expect("draft");
+            s.drafts.remove(i).1
+        };
+        self.delete(&msg);
+    }
+
+    fn draft_msg(id: &str, thread_id: &str) -> FakeMsg {
+        FakeMsg {
+            id: id.to_owned(),
+            thread_id: thread_id.to_owned(),
+            labels: label_set(&["DRAFT"]),
+            date: tidemail_db::now_ms(),
+            from: "me@example.com".into(),
+            to: String::new(),
+            cc: String::new(),
+            reply_to: String::new(),
+            subject: "draft".into(),
+            html: None,
+            text: Some("draft".into()),
+            attachments: vec![],
+        }
+    }
+
     pub fn expire_history(&self) {
         let mut s = self.st();
         s.floor = s.hid + 1;
@@ -144,9 +232,14 @@ fn remote(m: &FakeMsg, format: Format) -> RemoteMessage {
             .collect(),
         internal_date_ms: m.date,
         from: m.from.clone(),
-        to: "me@example.com".into(),
-        cc: String::new(),
+        to: m.to.clone(),
+        cc: m.cc.clone(),
+        bcc: String::new(),
         subject: m.subject.clone(),
+        reply_to: m.reply_to.clone(),
+        message_id: format!("<{}@fake>", m.id),
+        references: String::new(),
+        in_reply_to: String::new(),
         has_attachment: false,
         body: (format == Format::Full).then(|| RemoteBody {
             html: m.html.clone(),
@@ -207,6 +300,7 @@ impl GmailApi for FakeGmail {
         Self::check_online(&s)?;
         assert!(ids.len() <= 50, "batch too large: {}", ids.len());
         s.max_batch = s.max_batch.max(ids.len());
+        s.gets.push((matches!(format, Format::Full), ids.len()));
         if let Some(n) = s.offline_after_gets {
             if n == 0 {
                 s.offline = true;
@@ -314,6 +408,145 @@ impl GmailApi for FakeGmail {
         self.modify_thread(thread_id, &[], &["TRASH"]);
         Ok(())
     }
+
+    async fn drafts_list(&self) -> ApiResult<Vec<RemoteDraft>> {
+        let s = self.st();
+        Self::check_online(&s)?;
+        Ok(s.drafts
+            .iter()
+            .map(|(d, m)| RemoteDraft {
+                id: d.clone(),
+                message: MessageRef {
+                    id: m.clone(),
+                    thread_id: s.msgs.iter().find(|x| &x.id == m).map(|x| x.thread_id.clone()).unwrap_or_default(),
+                },
+            })
+            .collect())
+    }
+
+    async fn drafts_create(
+        &self,
+        raw: &[u8],
+        thread_id: Option<&str>,
+        upload: &Upload,
+    ) -> ApiResult<RemoteDraft> {
+        self.upload(upload).await;
+        let n = {
+            let mut s = self.st();
+            Self::check_online(&s)?;
+            s.next_draft += 1;
+            s.next_draft
+        };
+        let id = format!("d{n}");
+        self.draft_call(format!("create {id}"))?;
+        let msg = format!("dm{n}-1");
+        let thread = thread_id.map_or_else(|| format!("dt{n}"), str::to_owned);
+        self.st().draft_raws.insert(id.clone(), raw.to_vec());
+        self.put_draft(&id, Self::draft_msg(&msg, &thread));
+        Ok(RemoteDraft {
+            id,
+            message: MessageRef { id: msg, thread_id: thread },
+        })
+    }
+
+    async fn drafts_update(&self, id: &str, raw: &[u8], thread_id: Option<&str>) -> ApiResult<RemoteDraft> {
+        self.draft_call(format!("update {id}"))?;
+        let (msg, old_thread) = {
+            let mut s = self.st();
+            let Some(old) = s.drafts.iter().find(|(d, _)| d == id).map(|(_, m)| m.clone()) else {
+                return Err(ApiError::NotFound);
+            };
+            s.draft_raws.insert(id.to_owned(), raw.to_vec());
+            let thread = s.msgs.iter().find(|m| m.id == old).map(|m| m.thread_id.clone()).unwrap_or_default();
+            (format!("{old}u"), thread)
+        };
+        let thread = thread_id.map_or(old_thread, str::to_owned);
+        self.put_draft(id, Self::draft_msg(&msg, &thread));
+        Ok(RemoteDraft {
+            id: id.to_owned(),
+            message: MessageRef { id: msg, thread_id: thread },
+        })
+    }
+
+    /// As Gmail does (checked 2026-12-11): the draft and its message go, the
+    /// sent message has a new id.
+    async fn drafts_send(
+        &self,
+        id: &str,
+        raw: &[u8],
+        thread_id: Option<&str>,
+        upload: &Upload,
+    ) -> ApiResult<MessageRef> {
+        self.upload(upload).await;
+        self.draft_call(format!("send {id}"))?;
+        let (n, new_thread) = {
+            let mut s = self.st();
+            if let Some(e) = s.fail_send.clone() {
+                return Err(e);
+            }
+            if !s.drafts.iter().any(|(d, _)| d == id) {
+                return Err(ApiError::NotFound);
+            }
+            s.sent.push(raw.to_vec());
+            s.sent_threads.push(thread_id.map(str::to_owned));
+            (s.sent.len(), std::mem::take(&mut s.send_new_thread))
+        };
+        self.drop_draft(id);
+        let r = MessageRef {
+            id: format!("sent{n}"),
+            thread_id: match thread_id {
+                Some(t) if !new_thread => t.to_owned(),
+                _ => format!("st{n}"),
+            },
+        };
+        self.add(FakeMsg {
+            id: r.id.clone(),
+            thread_id: r.thread_id.clone(),
+            labels: label_set(&["SENT"]),
+            date: tidemail_db::now_ms(),
+            from: "me@example.com".into(),
+            to: String::new(),
+            cc: String::new(),
+            reply_to: String::new(),
+            subject: "sent".into(),
+            html: None,
+            text: Some("sent".into()),
+            attachments: vec![],
+        });
+        match self.st().send_then_fail.take() {
+            Some(e) => Err(e),
+            None => Ok(r),
+        }
+    }
+
+    async fn drafts_delete(&self, id: &str) -> ApiResult<()> {
+        self.draft_call(format!("delete {id}"))?;
+        let exists = self.st().drafts.iter().any(|(d, _)| d == id);
+        if exists {
+            self.drop_draft(id);
+        }
+        Ok(())
+    }
+}
+
+impl FakeGmail {
+    /// With `slow_upload`: a second at half of the upload, a second at its end.
+    async fn upload(&self, upload: &Upload) {
+        if !self.st().slow_upload {
+            return;
+        }
+        for percent in [(upload.from + upload.to) / 2, upload.to] {
+            upload.percent.store(percent, std::sync::atomic::Ordering::Relaxed);
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    }
+
+    fn draft_call(&self, call: String) -> ApiResult<()> {
+        let mut s = self.st();
+        Self::check_online(&s)?;
+        s.draft_calls.push(call);
+        Ok(())
+    }
 }
 
 pub struct FakeProvider {
@@ -333,6 +566,11 @@ impl GmailProvider for FakeProvider {
         Ok(self.api.clone())
     }
     fn sign_out(&self, _email: &str) -> ApiResult<()> {
+        let mut st = self.api.st();
+        if st.fail_sign_out {
+            return Err(ApiError::Other("credential store refused".into()));
+        }
+        st.sign_outs += 1;
         Ok(())
     }
 }

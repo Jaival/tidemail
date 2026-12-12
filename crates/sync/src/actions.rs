@@ -10,6 +10,7 @@ use tidemail_db::rusqlite::{params, Connection, OptionalExtension};
 use tidemail_db::types::{ActionKind, ActionRequest, ActionTicket};
 
 use crate::api::ApiError;
+use crate::queue::backoff;
 use crate::store::{self, MsgState, Op, Remote};
 use crate::{Error, Inner, Result};
 
@@ -137,10 +138,6 @@ pub fn reapply_pending(conn: &Connection, thread_id: i64) -> Result<()> {
     Ok(())
 }
 
-fn backoff(attempts: u32) -> Duration {
-    Duration::from_secs((5u64 << attempts.saturating_sub(1).min(6)).min(300))
-}
-
 impl Inner {
     pub fn apply_action(&self, req: ActionRequest) -> Result<ActionTicket> {
         let now = self.clock.now_ms();
@@ -156,6 +153,7 @@ impl Inner {
                     .query_row([tid], |r| Ok((r.get(0)?, r.get(1)?)))
                     .optional()?
                     .ok_or_else(|| Error::NotFound(format!("thread {tid}")))?;
+                Inner::check_signed_in(&tx, account_id)?;
                 keys.extend(store::thread_label_keys(&tx, tid)?);
                 let p = Payload {
                     op: make_op(&tx, account_id, &req.kind)?,
@@ -297,11 +295,12 @@ impl Inner {
 
     /// Next unblocked row: (id, next_attempt_at). A row waits for earlier
     /// non-failed rows of the same thread.
-    fn next_row(&self, db: &Mutex<Connection>) -> Result<Option<(i64, i64)>> {
+    pub(crate) fn next_row(&self, db: &Mutex<Connection>) -> Result<Option<(i64, i64)>> {
         let conn = db.lock().expect("lock");
         let row = conn
             .prepare_cached(
                 "SELECT q.id, q.next_attempt_at FROM action_queue q WHERE q.failed = 0 \
+                 AND q.account_id NOT IN (SELECT id FROM accounts WHERE signed_out = 1) \
                  AND NOT EXISTS (SELECT 1 FROM action_queue e WHERE e.thread_id = q.thread_id \
                  AND e.failed = 0 AND e.id < q.id) ORDER BY q.next_attempt_at, q.id LIMIT 1",
             )?
@@ -310,7 +309,7 @@ impl Inner {
         Ok(row)
     }
 
-    async fn send_one(&self, db: &Mutex<Connection>, id: i64) -> Result<()> {
+    pub(crate) async fn send_one(&self, db: &Mutex<Connection>, id: i64) -> Result<()> {
         let (account_id, thread_id, json, attempts, api) = {
             let conn = db.lock().expect("lock");
             let (account_id, thread_id, json, attempts): (i64, i64, String, u32) = conn
@@ -376,39 +375,5 @@ impl Inner {
         drop(conn);
         self.notifier.status_changed(self.status());
         Ok(())
-    }
-}
-
-/// Background sender: one task for all accounts.
-pub async fn sender_loop(inner: std::sync::Arc<Inner>) {
-    let conn = match tidemail_db::open(&inner.db_path) {
-        Ok(c) => Mutex::new(c),
-        Err(e) => {
-            eprintln!("tidemail-sync: sender cannot open db: {e}");
-            return;
-        }
-    };
-    loop {
-        match inner.next_row(&conn) {
-            Ok(Some((id, due))) => {
-                let now = inner.clock.now_ms();
-                if due <= now {
-                    if let Err(e) = inner.send_one(&conn, id).await {
-                        eprintln!("tidemail-sync: sender: {e}");
-                        tokio::time::sleep(Duration::from_secs(5)).await;
-                    }
-                } else {
-                    tokio::select! {
-                        _ = tokio::time::sleep(Duration::from_millis((due - now) as u64)) => {}
-                        _ = inner.sender_wake.notified() => {}
-                    }
-                }
-            }
-            Ok(None) => inner.sender_wake.notified().await,
-            Err(e) => {
-                eprintln!("tidemail-sync: sender: {e}");
-                tokio::time::sleep(Duration::from_secs(5)).await;
-            }
-        }
     }
 }

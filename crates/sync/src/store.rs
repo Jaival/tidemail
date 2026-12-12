@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use tidemail_db::rusqlite::{params, Connection, OptionalExtension};
-use tidemail_db::types::BodyState;
+use tidemail_db::types::{BodyState, MessageHeaders};
 use tidemail_db::write::{self, NewAttachment, NewMessage};
 use tidemail_render::{html_to_text, sanitize};
 use tidemail_search::fts::{self, FtsRow};
@@ -58,7 +58,7 @@ pub fn sync_labels(conn: &Connection, account_id: i64, labels: &[RemoteLabel]) -
 }
 
 /// Row id of a label; creates known system labels that are missing.
-fn label_row(conn: &Connection, account_id: i64, gmail_id: &str) -> Result<i64> {
+pub(crate) fn label_row(conn: &Connection, account_id: i64, gmail_id: &str) -> Result<i64> {
     let found = conn
         .prepare_cached("SELECT id FROM labels WHERE account_id = ?1 AND gmail_id = ?2")?
         .query_row(params![account_id, gmail_id], |r| r.get(0))
@@ -157,7 +157,20 @@ pub fn ingest_meta(
         id
     };
     write::set_message_labels(conn, message_id, &ids)?;
+    write::upsert_headers(conn, message_id, &headers_of(m))?;
     Ok(thread_id)
+}
+
+/// Reply / threading headers of a fetched message.
+fn headers_of(m: &RemoteMessage) -> MessageHeaders {
+    MessageHeaders {
+        to: m.to.clone(),
+        cc: m.cc.clone(),
+        reply_to: m.reply_to.clone(),
+        message_id: m.message_id.clone(),
+        references: m.references.clone(),
+        in_reply_to: m.in_reply_to.clone(),
+    }
 }
 
 /// Store the body of a message fetched with `Format::Full`.
@@ -231,6 +244,7 @@ pub fn ingest_full(
             write::insert_inline_blob(conn, id, data)?;
         }
     }
+    write::upsert_headers(conn, message_id, &headers_of(m))?;
     let has_att = body.attachments.iter().any(|a| !a.is_inline);
     conn.prepare_cached("UPDATE messages SET has_attachment = ?2 WHERE id = ?1")?
         .execute(params![message_id, has_att])?;

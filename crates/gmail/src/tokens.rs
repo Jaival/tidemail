@@ -79,7 +79,7 @@ impl TokenSource {
         store: Arc<dyn RefreshStore>,
     ) -> Self {
         Self {
-            http: reqwest::Client::new(),
+            http: crate::client::http_client(),
             config,
             token_url,
             email,

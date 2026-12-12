@@ -9,6 +9,7 @@ use std::path::Path;
 
 pub use rusqlite;
 pub use rusqlite::{Connection, Error, Result};
+use rusqlite::TransactionBehavior;
 
 const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_init.sql"),
@@ -18,6 +19,16 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0005_sync_state_total.sql"),
     include_str!("../migrations/0006_unescape_snippets.sql"),
     include_str!("../migrations/0007_sync_window.sql"),
+    include_str!("../migrations/0008_outbox.sql"),
+    include_str!("../migrations/0009_message_headers.sql"),
+    include_str!("../migrations/0010_drafts.sql"),
+    include_str!("../migrations/0011_drafts_sync.sql"),
+    include_str!("../migrations/0012_account_signature.sql"),
+    include_str!("../migrations/0013_draft_attachments.sql"),
+    include_str!("../migrations/0014_attachments_own_folder.sql"),
+    include_str!("../migrations/0015_account_signed_out.sql"),
+    include_str!("../migrations/0016_outbox_maybe_sent.sql"),
+    include_str!("../migrations/0017_body_todo_per_account.sql"),
 ];
 
 /// Schema version this build expects.
@@ -28,6 +39,10 @@ pub fn open(path: &Path) -> Result<Connection> {
     let mut conn = Connection::open(path)?;
     configure(&conn)?;
     migrate(&mut conn)?;
+    // Every transaction here writes. A deferred one that reads first fails
+    // with "database is locked" (no busy_timeout) when another connection
+    // wrote in between.
+    conn.set_transaction_behavior(TransactionBehavior::Immediate);
     Ok(conn)
 }
 
@@ -77,6 +92,15 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// A new `drafts.key`: unique per compose session, made before anything is
+/// stored (time plus a random 64-bit value).
+pub fn new_draft_key() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_i64(now_ms());
+    format!("{:x}-{:016x}", now_ms(), h.finish())
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -84,5 +108,109 @@ mod tests {
         let mut conn = rusqlite::Connection::open_in_memory().unwrap();
         conn.pragma_update(None, "user_version", 99).unwrap();
         assert!(super::migrate(&mut conn).is_err());
+    }
+
+    /// A transaction that reads before it writes survives a write by another
+    /// connection in between ("database is locked" otherwise, at once).
+    #[test]
+    fn transaction_takes_the_write_lock_first() {
+        let path = std::env::temp_dir().join(format!("tidemail-db-lock-{}.db", std::process::id()));
+        let insert = "INSERT INTO accounts (email, color, sort_order) VALUES (?1, '#1', 0)";
+        let mut a = super::open(&path).unwrap();
+        let b = super::open(&path).unwrap();
+        let tx = a.transaction().unwrap();
+        tx.query_row("SELECT count(*) FROM accounts", [], |r| r.get::<_, i64>(0)).unwrap();
+        let other = std::thread::spawn(move || b.execute(insert, ["b@x.io"]).map(|_| ()));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let wrote = tx.execute(insert, ["a@x.io"]).and_then(|_| tx.commit());
+        let other = other.join().unwrap();
+        drop(a);
+        let _ = std::fs::remove_file(&path);
+        wrote.unwrap();
+        other.unwrap();
+    }
+
+    /// Run migrations 1..=n only, like an old build would have.
+    fn migrate_to(conn: &mut rusqlite::Connection, n: usize) {
+        for (i, sql) in super::MIGRATIONS.iter().enumerate().take(n) {
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch(sql).unwrap();
+            tx.pragma_update(None, "user_version", i as i64 + 1).unwrap();
+            tx.commit().unwrap();
+        }
+    }
+
+    #[test]
+    fn upgrades_v5_database_with_rows() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        super::configure(&conn).unwrap();
+        migrate_to(&mut conn, 5);
+        conn.execute_batch(
+            "INSERT INTO accounts VALUES (1, 'a@x.io', NULL, '#123456', 0), (2, 'b@x.io', NULL, '#654321', 1);
+             INSERT INTO threads (id, account_id, gmail_id, last_date, subject, snippet, participants,
+                                  message_count, unread_count, has_attachment, is_starred)
+               VALUES (1, 1, 't1', 0, 's', 'Don&#39;t &amp; &lt;b&gt;', '', 1, 0, 0, 0);
+             INSERT INTO messages (id, account_id, gmail_id, thread_id, from_name, from_email, to_text,
+                                   subject, snippet, internal_date, is_unread, is_starred,
+                                   has_attachment, body_state)
+               VALUES (1, 1, 'm1', 1, 'A', 'a@x.io', '', 's', 'Don&#39;t &amp; &lt;b&gt;', 0, 0, 0, 0, 0);
+             INSERT INTO sync_state (account_id, history_id, backfill_cursor, last_sync_at, messages_total)
+               VALUES (1, NULL, 'cursor-abc', NULL, NULL), (2, NULL, 'done', NULL, NULL);",
+        )
+        .unwrap();
+
+        super::migrate(&mut conn).unwrap();
+
+        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(version, super::SCHEMA_VERSION as i64);
+        for table in ["messages", "threads"] {
+            let snippet: String = conn
+                .query_row(&format!("SELECT snippet FROM {table} WHERE id = 1"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(snippet, "Don't & <b>", "{table}");
+        }
+        let sync = |id: i64| -> (Option<String>, Option<i64>) {
+            conn.query_row(
+                "SELECT backfill_cursor, sync_from FROM sync_state WHERE account_id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        };
+        let (cursor, from) = sync(1);
+        assert_eq!(cursor, None);
+        assert!(from.is_some_and(|v| v > 0));
+        assert_eq!(sync(2), (Some("done".into()), None));
+        let violations: i64 = conn
+            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(violations, 0);
+    }
+
+    #[test]
+    fn upgrade_clears_old_attachment_paths() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        super::configure(&conn).unwrap();
+        migrate_to(&mut conn, 13);
+        conn.execute_batch(
+            "INSERT INTO accounts (id, email, color, sort_order) VALUES (1, 'a@x.io', '#123456', 0);
+             INSERT INTO threads (id, account_id, gmail_id, last_date, subject, snippet, participants,
+                                  message_count, unread_count, has_attachment, is_starred)
+               VALUES (1, 1, 't1', 0, 's', '', '', 1, 0, 1, 0);
+             INSERT INTO messages (id, account_id, gmail_id, thread_id, from_name, from_email, to_text,
+                                   subject, snippet, internal_date, is_unread, is_starred,
+                                   has_attachment, body_state)
+               VALUES (1, 1, 'm1', 1, 'A', 'a@x.io', '', 's', '', 0, 0, 0, 1, 0);
+             INSERT INTO attachments (id, message_id, part_id, filename, mime_type, size, is_inline, local_path)
+               VALUES (1, 1, '1', 'old.txt', 'text/plain', 3, 0, 'C:\\old.txt');",
+        )
+        .unwrap();
+
+        super::migrate(&mut conn).unwrap();
+
+        let path: Option<String> = conn
+            .query_row("SELECT local_path FROM attachments WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(path, None);
     }
 }
