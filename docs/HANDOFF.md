@@ -1,6 +1,6 @@
 # Tidemail handoff
 
-Branch `phase3`, pushed 2026-12-11 (no PR yet). History of every phase (benches, slice notes, per-slice open decisions): `docs/handoff/archive/2026-12-10.md`.
+Phase 3 goes to `main` with PR #4 (2026-12-12). History of every phase (benches, slice notes, per-slice open decisions): `docs/handoff/archive/2026-12-10.md`.
 
 ## Done
 
@@ -19,7 +19,7 @@ Branch `phase3`, pushed 2026-12-11 (no PR yet). History of every phase (benches,
 - Mail over 4 MB never left the PC ("Metadata part is too large", since slice 7): the multipart upload had spaces before its boundary. Fixed 2026-12-12; real Gmail accepts the format (a 5 MB `drafts.send` to a draft id that does not exist answers 404 `notFound`, the old format 400), and a mail with a 15 MB attachment went out from the user's account.
 - Mark all read in view (Shift+U, button in the list header), from branch `mark-all-read`.
 
-- End-of-phase gate (2026-12-12): release build done; build, clippy and tests pass. Bench: all app budgets pass except the first launch of a new exe (1.5 s, as after every build). "Search per keystroke" fails at p95 44 ms (budget 30): the PC, not the code. The 2026-11-24 code, which passed then, also gives 44 ms today on the same `bench.db`. Run the bench again before the PR.
+- End-of-phase gate (2026-12-12): release build done; build, clippy and tests pass. Bench: all app budgets pass except the first launch of a new exe (1.5 s, as after every build). "Search per keystroke" fails at p95 44 ms (budget 30): the PC, not the code. The 2026-11-24 code, which passed then, also gives 44 ms today on the same `bench.db`. The user accepted this for the merge (2026-12-12).
 
 ## Plan 012 Phase A results (real account, 2026-12-11)
 
@@ -43,6 +43,7 @@ Order decided 2026-12-11.
 
 ## Open decisions
 
+- Attachment downloads show "Downloading …" without a percentage.
 - Missing in sync: the user named the progress bar for sending and other states (done). Downloading all mail was offered and declined (the window stays 6 months).
 - Sign-out does not revoke the Google grant.
 - By eye, at the next fresh sign-in (the user): first-sync tray icon, long sign-in notice.
