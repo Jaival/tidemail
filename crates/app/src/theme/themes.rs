@@ -1,7 +1,8 @@
 //! The built-in themes. Values: the "Theme options" board
 //! (`docs/design/themes-canvas-values.md`), copied as CSS HSL. The board has
 //! no danger colour; each mode gets one here. The two Paper themes are the
-//! colours of the removed Paper layout (ADR 0002).
+//! colours of the removed Paper layout (ADR 0002). Daylight and Linen have
+//! muted text 1 % darker than the board, so it reads on the search field.
 
 use serde::{Deserialize, Serialize};
 
@@ -173,7 +174,7 @@ const DAYLIGHT: Palette = theme(
     hsl(228., 95., 95.),
     hsl(225., 14., 90.),
     hsl(225., 25., 12.),
-    hsl(222., 10., 42.),
+    hsl(222., 10., 41.),
     hsl(228., 78., 56.),
     WHITE,
     hsl(38., 95., 38.),
@@ -186,7 +187,7 @@ const LINEN: Palette = theme(
     hsl(178., 40., 90.),
     hsl(40., 14., 86.),
     hsl(30., 15., 14.),
-    hsl(30., 8., 38.),
+    hsl(30., 8., 37.),
     hsl(178., 65., 30.),
     WHITE,
     hsl(36., 95., 38.),

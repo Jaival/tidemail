@@ -77,6 +77,9 @@ fn alpha(c: Hsla, a: f32) -> Hsla {
     Hsla { a, ..c }
 }
 
+/// Alpha of a chip's fill, a tint of its text colour.
+pub const CHIP_ALPHA: f32 = 0.16;
+
 /// Alpha of the accent tint used as the selection when a palette has none.
 fn selection_alpha(dark: bool) -> f32 {
     if dark {
@@ -102,7 +105,7 @@ impl Colors {
                 .selected
                 .map_or_else(|| alpha(accent, selection_alpha(dark)), hsla),
             hover: alpha(fg, if dark { 0.05 } else { 0.04 }),
-            field: hsla(if contrast(p.muted_fg, p.border) >= 3. {
+            field: hsla(if contrast(p.muted_fg, p.border) >= 4.5 {
                 p.border
             } else {
                 p.bg
@@ -164,7 +167,6 @@ fn channels(c: u32) -> [f32; 3] {
     [(c >> 16) & 0xff, (c >> 8) & 0xff, c & 0xff].map(|v| v as f32 / 255.)
 }
 
-#[cfg(test)]
 fn blend(top: u32, under: u32, a: f32) -> u32 {
     let (t, u) = (channels(top), channels(under));
     let v: [u32; 3] = std::array::from_fn(|i| ((t[i] * a + u[i] * (1. - a)) * 255.).round() as u32);

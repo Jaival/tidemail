@@ -98,21 +98,22 @@ pub fn chip(text: impl Into<SharedString>, color: Hsla) -> Div {
         .flex()
         .items_center()
         .rounded(px(9.))
-        .bg(Hsla { a: 0.16, ..color })
+        .bg(Hsla { a: crate::theme::CHIP_ALPHA, ..color })
         .text_color(color)
         .text_size(px(TEXT_XS))
         .font_weight(FontWeight::MEDIUM)
         .child(text.into())
 }
 
-/// Count after a nav item or in a list header. Accent when `strong`.
+/// Count after a nav item. `strong` on the active item: the accent does not
+/// read on the selection.
 pub fn count(n: i64, strong: bool, cx: &App) -> Div {
     let c = colors(cx);
     div()
         .flex_none()
         .text_size(px(TEXT_XS))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(if strong { c.accent } else { c.muted_fg })
+        .text_color(if strong { c.fg } else { c.muted_fg })
         .child(n.to_string())
 }
 

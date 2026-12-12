@@ -45,6 +45,11 @@ fn check(name: &str, p: &Palette, dark: bool, r: &Rules) -> Vec<String> {
         need(&format!("accent/{pane}"), p.accent, bg, pick(r.accent, NORMAL.accent));
     }
     need("accent_fg/accent", p.accent_fg, p.accent, r.on_accent);
+    // The search placeholder. High contrast's border is too bright to be a
+    // field: `Colors::new` uses its `bg`.
+    let field = if r.muted > NORMAL.muted { p.bg } else { p.border };
+    need("muted/field", p.muted_fg, field, NORMAL.muted);
+    need("muted/chip", p.muted_fg, blend(p.muted_fg, p.bg, CHIP_ALPHA), NORMAL.muted);
     for (pane, bg) in [("bg", p.bg), ("chrome", p.chrome)] {
         need(&format!("warning/{pane}"), p.warning, bg, 3.);
         need(&format!("danger/{pane}"), p.danger, bg, 4.5);
