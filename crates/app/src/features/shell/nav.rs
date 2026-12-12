@@ -8,12 +8,15 @@ use crate::{
     state::{AppState, Nav},
 };
 
+/// An icon, and the one with water in it for the selected mailbox.
+type IconPair = [&'static str; 2];
+
 /// Unified mailboxes, and each account's sub-mailboxes (first one is the inbox).
-pub const MAILBOXES: [(&str, &str, &str); 4] = [
-    ("INBOX", "Inbox", "icons/inbox.svg"),
-    ("STARRED", "Starred", "icons/star.svg"),
-    ("SENT", "Sent", "icons/send.svg"),
-    ("DRAFT", "Drafts", "icons/file-pen-line.svg"),
+pub const MAILBOXES: [(&str, &str, IconPair); 4] = [
+    ("INBOX", "Inbox", ["icons/tide-inbox.svg", "icons/tide-inbox-on.svg"]),
+    ("STARRED", "Starred", ["icons/tide-star.svg", "icons/tide-star-on.svg"]),
+    ("SENT", "Sent", ["icons/tide-sent.svg", "icons/tide-sent-on.svg"]),
+    ("DRAFT", "Drafts", ["icons/tide-drafts.svg", "icons/tide-drafts-on.svg"]),
 ];
 
 /// Only these show an unread count (as Gmail does).
@@ -75,16 +78,17 @@ pub fn toggle_account(s: &AppState, account_id: i64) -> Nav {
 
 pub fn items(s: &AppState) -> Items {
     let current = &s.nav.view;
-    let item = |nav: Nav, icon, color| {
+    let item = |nav: Nav, icon: Option<IconPair>, color| {
         let unread = if counts_unread(&nav.view.label_key) {
             s.unread(&nav.view)
         } else {
             0
         };
+        let active = nav.view == *current;
         Item {
-            active: nav.view == *current,
+            active,
             nav,
-            icon,
+            icon: icon.map(|[off, on]| if active { on } else { off }),
             color,
             unread,
         }

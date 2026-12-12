@@ -229,7 +229,7 @@ impl Render for Picker {
                     .border_b_1()
                     .border_color(c.border)
                     .child(Input::new(&self.input).appearance(false).prefix(ui::icon(
-                        "icons/search.svg",
+                        "icons/tide-search.svg",
                         14.,
                         c.muted_fg,
                     ))),

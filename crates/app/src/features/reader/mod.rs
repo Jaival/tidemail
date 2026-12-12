@@ -525,9 +525,18 @@ fn sender(m: &MessageMeta) -> &str {
 
 impl Reader {
     fn toolbar(&self, starred: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = *colors(cx);
+        let (star, star_color) = if starred {
+            ("icons/tide-star-fill.svg", c.warning)
+        } else {
+            ("icons/tide-star.svg", c.muted_fg)
+        };
         macro_rules! button {
             ($id:literal, $icon:expr, $tip:literal, $action:expr) => {
-                ui::icon_button($id, $icon, $tip, cx).on_click(cx.listener(
+                button!($id, $icon, c.muted_fg, $tip, $action)
+            };
+            ($id:literal, $icon:expr, $color:expr, $tip:literal, $action:expr) => {
+                ui::icon_button_in($id, $icon, $color, $tip, cx).on_click(cx.listener(
                     |_, _: &ClickEvent, window, cx| window.dispatch_action(Box::new($action), cx),
                 ))
             };
@@ -537,22 +546,13 @@ impl Reader {
             .flex_none()
             .items_center()
             .gap_0p5()
-            .child(button!("archive", "icons/archive.svg", "Archive  e", Archive))
-            .child(button!("trash", "icons/trash.svg", "Trash  #", Trash))
-            .child(button!(
-                "star",
-                if starred {
-                    "icons/star-fill.svg"
-                } else {
-                    "icons/star.svg"
-                },
-                "Star  s",
-                ToggleStar
-            ))
-            .child(button!("label", "icons/tag.svg", "Label  l", PickLabel))
+            .child(button!("archive", "icons/tide-archive.svg", "Archive  e", Archive))
+            .child(button!("trash", "icons/tide-trash.svg", "Trash  #", Trash))
+            .child(button!("star", star, star_color, "Star  s", ToggleStar))
+            .child(button!("label", "icons/tide-label.svg", "Label  l", PickLabel))
             .child(button!(
                 "move",
-                "icons/folder-input.svg",
+                "icons/tide-move.svg",
                 "Move to  v",
                 PickMove
             ))
@@ -767,7 +767,7 @@ impl Reader {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.open_attachment(id, &name, cx)
                                 }))
-                                .child(ui::icon("icons/paperclip.svg", 14., c.muted_fg))
+                                .child(ui::icon("icons/tide-attach.svg", 14., c.muted_fg))
                                 .child(a.filename.clone())
                                 .child(
                                     div()
@@ -813,7 +813,7 @@ impl Reader {
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.state.update(cx, |s, cx| s.open_draft(id, cx))
             }))
-            .child(ui::icon("icons/file-pen-line.svg", 14., c.danger))
+            .child(ui::icon("icons/tide-drafts.svg", 14., c.danger))
             .child(
                 div()
                     .flex_none()

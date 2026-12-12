@@ -67,7 +67,7 @@ fn date(row: &Row, c: &Colors) -> Div {
 fn star(row: &Row, c: &Colors) -> Option<Svg> {
     row.thread
         .is_starred
-        .then(|| ui::icon("icons/star-fill.svg", 13., c.warning))
+        .then(|| ui::icon("icons/tide-star-fill.svg", 13., c.warning))
 }
 
 fn count(row: &Row, c: &Colors) -> Option<Div> {
