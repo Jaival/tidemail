@@ -3,7 +3,7 @@
 # Steps: send:<SendKeys string>, text:<literal text>, wait:<ms>, shot:<name>, click:<x>,<y> (window px), fg,
 #   wheel:<x>,<y>,<notches> (window px; negative scrolls down)
 # -Colors: preset (default) | accent | a theme name (midnight, graphite, fjord, forest, rose,
-#   high-contrast, daylight, linen); used for both modes. -Accent "<hue>,<normal|muted>,<true|false>".
+#   high-contrast, paper-dark, daylight, linen, paper-light); used for both modes. -Accent "<hue>,<normal|muted>,<true|false>".
 # -UiFont / -MonoFont: font ids (src/fonts.rs); -PlainMono false shows plain text in the UI font.
 param([string]$Preset, [string]$Mode, [string]$Name, [string]$Steps,
       [string]$Exe = "target\release\tidemail.exe", [string]$BenchDb = "bench.db", [switch]$Fresh,

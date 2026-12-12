@@ -1,6 +1,7 @@
-//! The eight built-in themes. Values: the "Theme options" board
+//! The built-in themes. Values: the "Theme options" board
 //! (`docs/design/themes-canvas-values.md`), copied as CSS HSL. The board has
-//! no danger colour; each mode gets one here.
+//! no danger colour; each mode gets one here. The two Paper themes are the
+//! colours of the removed Paper layout (ADR 0002).
 
 use serde::{Deserialize, Serialize};
 
@@ -16,8 +17,10 @@ pub enum ThemeId {
     Forest,
     Rose,
     HighContrast,
+    PaperDark,
     Daylight,
     Linen,
+    PaperLight,
 }
 
 /// CSS `hsl(h, s%, l%)` as `0xRRGGBB`.
@@ -151,6 +154,19 @@ const HIGH_CONTRAST: Palette = theme(
     hsl(0., 100., 72.),
 );
 
+const PAPER_DARK: Palette = Palette {
+    bg: 0x1b1816,
+    chrome: 0x151210,
+    fg: 0xece4da,
+    muted_fg: 0xa39787,
+    border: 0x2e2823,
+    accent: 0xdc7b4e,
+    accent_fg: 0x2a1206,
+    selected: None,
+    warning: 0xe2a948,
+    danger: 0xe8695f,
+};
+
 const DAYLIGHT: Palette = theme(
     WHITE,
     hsl(225., 25., 97.),
@@ -177,16 +193,31 @@ const LINEN: Palette = theme(
     DANGER_LIGHT,
 );
 
+const PAPER_LIGHT: Palette = Palette {
+    bg: 0xfaf7f2,
+    chrome: 0xf1eae0,
+    fg: 0x2a211b,
+    muted_fg: 0x6e5f52,
+    border: 0xe5dccd,
+    accent: 0xb5532a,
+    accent_fg: 0xffffff,
+    selected: None,
+    warning: 0xa06f12,
+    danger: 0xb9382f,
+};
+
 impl ThemeId {
-    pub const ALL: [ThemeId; 8] = [
+    pub const ALL: [ThemeId; 10] = [
         ThemeId::Midnight,
         ThemeId::Graphite,
         ThemeId::Fjord,
         ThemeId::Forest,
         ThemeId::Rose,
         ThemeId::HighContrast,
+        ThemeId::PaperDark,
         ThemeId::Daylight,
         ThemeId::Linen,
+        ThemeId::PaperLight,
     ];
 
     pub fn palette(self) -> Palette {
@@ -197,13 +228,18 @@ impl ThemeId {
             ThemeId::Forest => FOREST,
             ThemeId::Rose => ROSE,
             ThemeId::HighContrast => HIGH_CONTRAST,
+            ThemeId::PaperDark => PAPER_DARK,
             ThemeId::Daylight => DAYLIGHT,
             ThemeId::Linen => LINEN,
+            ThemeId::PaperLight => PAPER_LIGHT,
         }
     }
 
     pub fn is_dark(self) -> bool {
-        !matches!(self, ThemeId::Daylight | ThemeId::Linen)
+        !matches!(
+            self,
+            ThemeId::Daylight | ThemeId::Linen | ThemeId::PaperLight
+        )
     }
 
     pub fn title(self) -> &'static str {
@@ -214,8 +250,10 @@ impl ThemeId {
             ThemeId::Forest => "Forest",
             ThemeId::Rose => "Rosé",
             ThemeId::HighContrast => "High contrast",
+            ThemeId::PaperDark => "Paper dark",
             ThemeId::Daylight => "Daylight",
             ThemeId::Linen => "Linen",
+            ThemeId::PaperLight => "Paper",
         }
     }
 }

@@ -53,7 +53,6 @@ Both the app and `bench` take `--db <path>`. The fake mailbox lives in `bench.db
 2. **Layout presets** (see `docs/adr/0002-layout-presets.md`), chosen in the Ctrl+K palette, switched live:
    - **Tide** (default): three panes. Sidebar (accounts, inbox, starred, sent, drafts, labels with unread counts), virtualized thread list with two-line rows, reader.
    - **Command:** no sidebar. Tabs in the title bar, one-line rows over the full width, `Enter` opens the thread over the full width, `Esc` returns. `j/k` move the selection without opening. Key-hint bar at the bottom.
-   - **Paper:** icon rail, three-line rows with avatars, wide reader set as a document.
    - Drafts are shown read-only from the `DRAFT` label until Phase 3.
 3. **Reader:** safe HTML rendering (see below), plain-text fallback, attachments listed with download/open.
 4. **Actions:** archive, trash, star, read/unread, add/remove label, move. All optimistic, all undoable (Ctrl+Z, 5 s toast). All list actions apply to the **whole thread** (`threads.modify` / `threads.trash`). "Move to X" = add X + remove `INBOX` in one `threads.modify`.

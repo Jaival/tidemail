@@ -1,6 +1,6 @@
 //! Toast content: an action result with "Undo", or an error. The shell owns
 //! the current toast and places it (ADR 0002): bottom of the list pane in
-//! Tide and Paper, the hint bar in Command. Never over the webview, so no
+//! Tide, the hint bar in Command. Never over the webview, so no
 //! `Overlay::Toast` is pushed.
 
 use std::time::Duration;

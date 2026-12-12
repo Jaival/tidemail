@@ -2,7 +2,6 @@
 //! Owns keyboard focus and routes actions.
 
 pub mod nav;
-mod rail;
 mod sidebar;
 mod tabs;
 
@@ -676,8 +675,6 @@ impl Shell {
         // Command: the input replaces the tabs while it has focus or a query is active.
         let search_open = self.search.read(cx).active || self.search.read(cx).focused;
         let tabs = s.spec().nav == NavStyle::Tabs && !search_open;
-        // Paper: the search slot sits at the top of the list instead.
-        let search_here = s.spec().nav != NavStyle::Rail;
         TitleBar::new().child(
             div()
                 .flex_1()
@@ -687,26 +684,24 @@ impl Shell {
                 .child(div().font_weight(FontWeight::SEMIBOLD).child("Tidemail"))
                 .when(tabs, |d| d.child(tabs::render(&self.state, cx)))
                 .child(div().flex_1())
-                .when(search_here, |d| {
-                    // The title bar drags the window on mouse down + move and
-                    // marks itself a drag area; that ate clicks on the
-                    // input's clear button. The slot keeps its clicks.
-                    d.child(
-                        div()
-                            .id("search-slot")
-                            .w(px(360.))
-                            .occlude()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(self.search.clone()),
-                    )
-                })
+                // The title bar drags the window on mouse down + move and
+                // marks itself a drag area; that ate clicks on the input's
+                // clear button. The slot keeps its clicks.
+                .child(
+                    div()
+                        .id("search-slot")
+                        .w(px(360.))
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(self.search.clone()),
+                )
                 .when(!tabs, |d| d.child(div().flex_1()))
                 .when(tabs, |d| d.child(div().w(px(12.))))
                 .text_color(c.fg),
         )
     }
 
-    /// View title and unread count above the list (Tide, Paper).
+    /// View title and unread count above the list (Tide).
     fn list_header(&self, cx: &App) -> impl IntoElement {
         let s = self.state.read(cx);
         let c = colors(cx);
@@ -723,7 +718,6 @@ impl Shell {
                 div()
                     .text_size(px(ui::TEXT_LG + 2.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .when_some(s.display_font(), |d, f| d.font_family(f))
                     .child(s.nav.title.clone()),
             )
             .when(unread > 0, |d| {
@@ -768,11 +762,9 @@ impl Shell {
                 (None, false, false) => d.child(self.list_view(cx)),
             }));
         }
-        let paper = spec.nav == NavStyle::Rail;
         row.when(spec.nav == NavStyle::Sidebar, |d| {
             d.child(sidebar::render(&self.state, cx))
         })
-        .when(paper, |d| d.child(rail::render(&self.state, cx)))
         .child(
             div()
                 .w(px(spec.list_width))
@@ -784,15 +776,12 @@ impl Shell {
                 .bg(c.bg)
                 .border_x_1()
                 .border_color(c.border)
-                .when(paper, |d| {
-                    d.child(div().px_3().pt_3().child(self.search.clone()))
-                })
                 .when(!searching, |d| d.child(self.list_header(cx)))
                 .child(
                     div()
                         .flex_1()
                         .min_h_0()
-                        // The toast sits over the list, above Paper's status line.
+                        // The toast sits over the list.
                         .relative()
                         .child(match searching {
                             true => self.search.read(cx).results.clone().into_any_element(),
@@ -809,17 +798,7 @@ impl Shell {
                                     .child(palette::toast::card(t, tone, cx)),
                             )
                         }),
-                )
-                .when(paper, |d| {
-                    d.child(
-                        div()
-                            .px_4()
-                            .py_2()
-                            .border_t_1()
-                            .border_color(c.border)
-                            .child(crate::features::status::line(&self.state, cx)),
-                    )
-                }),
+                ),
         )
         .child(
             div()

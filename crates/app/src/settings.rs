@@ -55,8 +55,6 @@ pub struct Settings {
     pub mono_font: String,
     /// Obel Mono draws tokens and secrets as mask dots.
     pub mask_secrets: bool,
-    /// The interface font replaces the preset's display font (Paper's Georgia).
-    pub headings_use_ui_font: bool,
     /// Plain-text mail bodies draw in the code font (else the interface font).
     pub plain_text_mono: bool,
     /// Last spell check language picked (BCP 47); `None`: the Windows one.
@@ -82,7 +80,6 @@ impl Default for Settings {
             ui_font: fonts::UI_FONTS[0].id.to_owned(),
             mono_font: fonts::CODE_FONTS[0].id.to_owned(),
             mask_secrets: true,
-            headings_use_ui_font: false,
             plain_text_mono: true,
             spell_language: None,
             accounts_collapsed: false,
@@ -132,7 +129,6 @@ impl Settings {
             ui_font: font("uiFont", &fonts::UI_FONTS, d.ui_font),
             mono_font: font("monoFont", &fonts::CODE_FONTS, d.mono_font),
             mask_secrets: field(v, "maskSecrets").unwrap_or(d.mask_secrets),
-            headings_use_ui_font: field(v, "headingsUseUiFont").unwrap_or(d.headings_use_ui_font),
             plain_text_mono: field(v, "plainTextMono").unwrap_or(d.plain_text_mono),
             spell_language: field::<String>(v, "spellLanguage").filter(|s| !s.is_empty()),
             accounts_collapsed: field(v, "accountsCollapsed").unwrap_or(d.accounts_collapsed),
@@ -156,9 +152,13 @@ mod tests {
     #[test]
     fn missing_fields_load_as_defaults() {
         assert_eq!(Settings::from_json(&json!({})), Settings::default());
-        let s = Settings::from_json(&json!({ "preset": "paper" }));
-        assert_eq!(s.preset, Preset::Paper);
+        let s = Settings::from_json(&json!({ "preset": "command" }));
+        assert_eq!(s.preset, Preset::Command);
         assert_eq!(s.colors_dark, ColorChoice::Preset);
+        // Paper was a layout until 2026-12-12.
+        let s = Settings::from_json(&json!({ "preset": "paper", "theme": "dark", "prefetch": 25 }));
+        assert_eq!(s.preset, Preset::Tide);
+        assert_eq!((s.theme, s.prefetch), (ThemePref::Dark, 25));
     }
 
     #[test]
@@ -216,7 +216,6 @@ mod tests {
                 chroma: Chroma::Muted,
                 tint: true,
             },
-            headings_use_ui_font: true,
             labels_collapsed: true,
             ..Settings::default()
         };

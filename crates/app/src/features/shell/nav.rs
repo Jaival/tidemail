@@ -1,4 +1,4 @@
-//! Navigation model, drawn by `sidebar`, `tabs` and `rail`.
+//! Navigation model, drawn by `sidebar` and `tabs`.
 
 use gpui_kit::{Hsla, SharedString};
 use tidemail_db::types::View;
@@ -56,7 +56,7 @@ pub fn nav(label_key: &str, account_id: Option<i64>, title: impl Into<SharedStri
 }
 
 /// The current view limited to one account, or unified again if it already is.
-/// Account dots in tabs and the rail use it.
+/// The account dots in the tabs use it.
 pub fn toggle_account(s: &AppState, account_id: i64) -> Nav {
     let cur = &s.nav.view;
     let account_id = (cur.account_id != Some(account_id)).then_some(account_id);

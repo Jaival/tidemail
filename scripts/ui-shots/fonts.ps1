@@ -1,16 +1,16 @@
 # Font pass (1G-U3b): every interface font paired with a code font (11 runs), in
-# all 3 presets, dark and light (preset colours): list, plain-text mail (inbox row 3),
+# both presets, dark and light (preset colours): list, plain-text mail (inbox row 3),
 # HTML mail with code (row 20), Fonts tab, its Sample.
 # Usage: fonts.ps1 [-Only tide] [-Mode dark] [-Font geist] [-Tag fo] [-Exe ...] [-BenchDb ...]
 # Shots: %TEMP%\tidemail-shots\shots\<tag>-<preset>-<mode>-<ui>-NN-state.png
 param([string]$Only = "", [string]$Mode = "", [string]$Font = "", [string]$Tag = "fo",
       [string]$Exe = "target\release\tidemail.exe", [string]$BenchDb = "bench.db")
-$open = @{ tide = "send:j"; paper = "send:j"; command = "send:{ENTER}" }
+$open = @{ tide = "send:j"; command = "send:{ENTER}" }
 $ui = "inter", "geist", "ibm-plex-sans", "figtree", "atkinson-hyperlegible-next", "source-serif-4",
   "google-sans", "space-grotesk", "google-sans-flex", "manrope", "plus-jakarta-sans"
 $code = "obel-mono", "jetbrains-mono", "geist-mono", "ibm-plex-mono", "source-code-pro",
   "atkinson-hyperlegible-mono", "space-mono", "google-sans-code", "commit-mono", "monaspace-neon", "obel-mono"
-foreach ($preset in "tide", "command", "paper") {
+foreach ($preset in "tide", "command") {
   if ($Only -and $preset -ne $Only) { continue }
   foreach ($md in "dark", "light") {
     if ($Mode -and $md -ne $Mode) { continue }

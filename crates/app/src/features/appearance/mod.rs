@@ -227,10 +227,10 @@ impl Appearance {
                             .child(div().w(px(24.)).h(px(9.)).rounded(px(2.)).bg(k.accent)),
                     ),
             );
-        div()
+        // A bare cell around the padded card, as for the font chips.
+        let card = div()
             .id(("appearance-card", ix))
-            .flex_1()
-            .min_w_0()
+            .w_full()
             .p(px(3.))
             .flex()
             .flex_col()
@@ -250,8 +250,8 @@ impl Appearance {
                     .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
                     .truncate()
                     .child(title),
-            )
-            .into_any_element()
+            );
+        div().flex_1().min_w_0().child(card).into_any_element()
     }
 
     fn colours_tab(&self, cx: &mut Context<Self>) -> Div {
@@ -462,20 +462,9 @@ impl Appearance {
                                     this.edit(|s| s.mask_secrets = on, w, cx)
                                 })),
                         )
-                    })
-                    .when(self.draft.preset.spec().display_font.is_some(), |d| {
-                        d.child(
-                            Switch::new("appearance-headings")
-                                .checked(self.draft.headings_use_ui_font)
-                                .label("Use my font for headings too")
-                                .on_click(cx.listener(|this, on: &bool, w, cx| {
-                                    let on = *on;
-                                    this.edit(|s| s.headings_use_ui_font = on, w, cx)
-                                })),
-                        )
                     }),
             )
-            .child(section("Sample", &c).child(sample(&self.draft, &f, &c)))
+            .child(section("Sample", &c).child(sample(&f, &c)))
             .pb(px(14.))
     }
 }
@@ -544,10 +533,7 @@ fn segments<const N: usize>(
 }
 
 /// A list row, a subject line and a plain-text line in the chosen fonts.
-fn sample(s: &Settings, f: &Fonts, c: &Colors) -> impl IntoElement {
-    let display = (!s.headings_use_ui_font)
-        .then_some(s.preset.spec().display_font)
-        .flatten();
+fn sample(f: &Fonts, c: &Colors) -> impl IntoElement {
     let token = "export ANTHROPIC_API_KEY=sk-ant-api03-x7Kq2mN9pR4tW8vY3zB6cD1fH5jL0sA2";
     div()
         .flex()
@@ -577,7 +563,6 @@ fn sample(s: &Settings, f: &Fonts, c: &Colors) -> impl IntoElement {
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(c.fg)
-                                .when_some(display, |d, f| d.font_family(f))
                                 .truncate()
                                 .child("Anna Weber"),
                         )
@@ -595,7 +580,6 @@ fn sample(s: &Settings, f: &Fonts, c: &Colors) -> impl IntoElement {
                 .text_size(px(ui::TEXT_XL))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(c.fg)
-                .when_some(display, |d, f| d.font_family(f))
                 .child("Your order #40412 has shipped"),
         )
         .child(

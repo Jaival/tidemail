@@ -418,7 +418,6 @@ fn palette_items(state: &Entity<AppState>, cx: &App) -> Vec<Item> {
     for (preset, name) in [
         (Preset::Tide, "Tide"),
         (Preset::Command, "Command"),
-        (Preset::Paper, "Paper"),
     ] {
         let state = state.clone();
         items.push(

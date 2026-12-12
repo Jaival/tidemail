@@ -61,7 +61,7 @@ fn args() -> Args {
             let name = it.next().unwrap_or_default();
             preset = name.to_str().and_then(preset::Preset::parse);
             if preset.is_none() {
-                eprintln!("tidemail: unknown preset {name:?} (tide, command, paper)");
+                eprintln!("tidemail: unknown preset {name:?} (tide, command)");
             }
         }
     }

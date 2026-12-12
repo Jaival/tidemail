@@ -1,6 +1,6 @@
 # 0002: Three layout presets (Tide, Command, Paper)
 
-Date: 2026-11-11. Status: accepted.
+Date: 2026-11-11. Status: accepted. Amended 2026-12-12: Paper removed (see the end).
 
 ## Context
 
@@ -49,3 +49,12 @@ pub struct PresetSpec {
 - Cost: about 600–800 more lines of UI code than one layout, and every visual check runs 3 presets × 2 modes.
 - `docs/SPEC.md` feature 2 ("Three panes") is now the Tide preset; Command and Paper depart from it on purpose.
 - Rejected: a fourth "Console" direction (column table over a preview pane). Highest cost, and the preview pane is short for long mail.
+
+## Amended 2026-12-12: Paper removed
+
+Two layouts remain: Tide and Command. The text above keeps the original decision.
+
+- **Why:** the user works in Tide. Paper hid labels, account names and sign-in, and made every UI change, capture run and benchmark cover a third layout.
+- **Gone:** `Preset::Paper`, `NavStyle::Rail`, `RowStyle::ThreeLine`, `PresetSpec::display_font`. Search is always in the title bar.
+- **Kept:** Paper's colours, as the themes `paper-dark` and `paper-light` (ADR 0003).
+- `"preset": "paper"` in an old `settings.json` loads as Tide; the other settings stay.

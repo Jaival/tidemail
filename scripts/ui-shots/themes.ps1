@@ -1,18 +1,19 @@
 # Theme pass (1G-U3): every built-in theme in its mode and three accents in both modes,
-# in all 3 presets: list, reader, search, star toast, Appearance overlay, after Esc.
+# in both presets: list, reader, search, star toast, Appearance overlay, after Esc.
 # Usage: themes.ps1 [-Only tide] [-Colors midnight] [-Tag th] [-Exe ...] [-BenchDb ...]
 # Shots: %TEMP%\tidemail-shots\shots\<tag>-<preset>-<colors>-<mode>-NN-state.png
 param([string]$Only = "", [string]$Colors = "", [string]$Tag = "th",
       [string]$Exe = "target\release\tidemail.exe", [string]$BenchDb = "bench.db")
-$open = @{ tide = "send:j"; paper = "send:j"; command = "send:{ENTER}" }
+$open = @{ tide = "send:j"; command = "send:{ENTER}" }
 $combos = @(
   @("midnight", "dark", ""), @("graphite", "dark", ""), @("fjord", "dark", ""), @("forest", "dark", ""),
   @("rose", "dark", ""), @("high-contrast", "dark", ""), @("daylight", "light", ""), @("linen", "light", ""),
+  @("paper-dark", "dark", ""), @("paper-light", "light", ""),
   @("accent", "dark", "268,normal,true"), @("accent", "light", "268,normal,true"),
   @("accent", "dark", "150,muted,true"), @("accent", "light", "150,muted,true"),
   @("accent", "dark", "25,normal,false"), @("accent", "light", "25,normal,false")
 )
-foreach ($preset in "tide", "command", "paper") {
+foreach ($preset in "tide", "command") {
   if ($Only -and $preset -ne $Only) { continue }
   foreach ($c in $combos) {
     $col, $mode, $accent = $c

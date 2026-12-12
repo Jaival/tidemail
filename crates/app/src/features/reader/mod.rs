@@ -578,7 +578,6 @@ impl Reader {
                 ui::chip(l.name.clone(), color)
             })
             .collect();
-        let display_font = state.display_font();
         div()
             .flex_none()
             .px_4()
@@ -598,7 +597,6 @@ impl Reader {
                             .min_w_0()
                             .text_size(px(ui::TEXT_XL))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .when_some(display_font, |d, f| d.font_family(f))
                             .child(subject),
                     )
                     .child(self.toolbar(detail.thread.is_starred, cx)),
@@ -840,7 +838,7 @@ impl Reader {
             .min_h(px(if self.compose_here() { 120. } else { 0. }))
             .rounded(cx.theme().radius)
             .overflow_hidden()
-            // Paper is close to the light backgrounds (Paper light): an edge.
+            // The mail surface is close to the light backgrounds: an edge.
             .border_1()
             .border_color(c.border)
             .bg(c.paper)

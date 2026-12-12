@@ -19,7 +19,7 @@ const OPEN_TO_PAINT_MS: f64 = 50.0;
 const COMPOSE_MS: f64 = 50.0;
 const SCROLL_DROPPED_PCT: f64 = 2.0;
 const LAUNCHES: usize = 3;
-const PRESETS: [&str; 3] = ["tide", "command", "paper"];
+const PRESETS: [&str; 2] = ["tide", "command"];
 const APP_TIMEOUT: Duration = Duration::from_secs(90);
 
 #[derive(serde::Deserialize)]
