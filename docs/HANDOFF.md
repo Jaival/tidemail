@@ -7,7 +7,7 @@ Branch `phase3`, pushed 2026-12-11 (no PR yet). History of every phase (benches,
 - Phase 3 "Compose" slices 0-8 (slice 8 autocomplete: `f1ed455`). Decisions: `docs/adr/0004-compose-and-drafts.md`.
 - Fix plans 001-011 and 013 (`plans/README.md` has the status rows).
 - UX fixes from the user's real-Gmail test: no-accounts screen `08c8118`, collapsible sidebar `7b1ba62`, toasts `1efa897`, compose formatting `5885b4b`, copy/menu in HTML mail `650e79e`, sign-out keep-or-delete `0f29593` (migration 0015), new-mail notifications `18da0cf`.
-- Duplicate-send check (#7, replaces plan 012 Phase B): every message is sent through a Gmail draft. After a lost answer the retry sends the same draft again; "not found" means it was sent (`send_through_draft` in `crates/sync/src/outbox.rs`, migration 0016). Tested with the fake Gmail; a normal send with the build of 2026-12-12 is not yet checked on the real account.
+- Duplicate-send check (#7, replaces plan 012 Phase B): every message is sent through a Gmail draft. After a lost answer the retry sends the same draft again; "not found" means it was sent (`send_through_draft` in `crates/sync/src/outbox.rs`, migration 0016). Tested with the fake Gmail. Real account, build of 2026-12-12: a new message and a reply each arrived once, in one thread, and left no draft. A lost answer was not provoked on the real account.
 - Audience decided (2026-12-10): the app is for the user only. OAuth app set to "In production" (unverified) on 2026-12-11; signed in again with a production token.
 - Privacy policy and homepage published from branch `gh-pages`: <https://jaival.github.io/tidemail/>, <https://jaival.github.io/tidemail/privacy.html> (source `docs/privacy.md`).
 - Sign in offered when Google refuses the token (`ff0e4ac`, #5). Search clear button in the title bar (`0cf3de5`, #6; checked by eye 2026-12-11).
@@ -37,9 +37,8 @@ Reported by the user or read back from Gmail with the Gmail connector.
 
 Order decided 2026-12-11.
 
-1. #7: after the next release build, send one new message and one reply from the real account (each must arrive once, no draft left). Then close #7 and set plan 012 DONE.
-2. By eye with the same build: the status line and the Sync details panel on the real account.
-3. Plan 014: on or after 2026-12-19, sync must still work without a new sign-in (Testing tokens expired after 7 days). Then set plan 014 DONE.
+1. By eye with the build of 2026-12-12: the status line and the Sync details panel on the real account.
+2. Plan 014: on or after 2026-12-19, sync must still work without a new sign-in (Testing tokens expired after 7 days). Then set plan 014 DONE.
 
 ## Open decisions
 
@@ -60,6 +59,6 @@ Closed 2026-12-11: compose stays Markdown with buttons (ADR 0004). Gmail 503 err
 ## Read first
 
 - Issue #7, `crates/sync/src/outbox.rs`, `crates/sync/src/drafts.rs`
-- `plans/012-real-gmail-check-and-idempotent-send.md`, `plans/014-oauth-app-in-production.md`
+- `plans/done/012-real-gmail-check-and-idempotent-send.md`, `plans/014-oauth-app-in-production.md`
 - `docs/adr/0004-compose-and-drafts.md`
 - `docs/SPEC.md`
