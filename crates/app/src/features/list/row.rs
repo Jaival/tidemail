@@ -48,6 +48,7 @@ pub fn menu(state: &Entity<AppState>, thread: &ThreadRow, window: &Window, cx: &
         Some(("Move to…\tv", Box::new(PickMove))),
     ];
     let owner = crate::win::hwnd(window);
+    let (state, id) = (state.clone(), thread.id);
     // The menu runs a nested message loop: not inside this update.
     window
         .spawn(cx, async move |cx| {
@@ -59,7 +60,13 @@ pub fn menu(state: &Entity<AppState>, thread: &ThreadRow, window: &Window, cx: &
             let picked = crate::win::context_menu(owner, &items);
             if let Some((_, action)) = picked.and_then(|id| entries[id as usize - 1].as_ref()) {
                 let action = action.boxed_clone();
-                let _ = cx.update(|window, cx| window.dispatch_action(action, cx));
+                let _ = cx.update(|window, cx| {
+                    // Sync can remove the thread while the menu is open; the
+                    // selection then moves to another one.
+                    if state.read(cx).selected == Some(id) {
+                        window.dispatch_action(action, cx)
+                    }
+                });
             }
         })
         .detach();
