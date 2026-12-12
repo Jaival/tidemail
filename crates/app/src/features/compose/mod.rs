@@ -1141,7 +1141,8 @@ impl Render for Compose {
                                     .rounded(px(4.))
                                     .border_1()
                                     .border_color(transparent_black())
-                                    .text_size(px(ui::TEXT_SM + 1.))
+                                    // The size of the inputs below.
+                                    .text_sm()
                                     .child(from)
                                     .when(many, |d| {
                                         d.key_context(COMPOSE_FROM)

@@ -30,6 +30,8 @@ use crate::{
 use host::Host;
 use text::TextBody;
 
+/// The strip's rows reach this far outside the text column, in px.
+const STRIP_INSET: f32 = 8.0;
 /// Below this window height a reply hides the message strip, in px.
 const STRIP_WITH_REPLY: f32 = 760.0;
 /// Widest the message column gets, in px.
@@ -635,6 +637,8 @@ impl Reader {
         div()
             .id("strip")
             .flex_none()
+            // The text lines up with the subject; the hover fill reaches out.
+            .mx(px(-STRIP_INSET))
             // Smaller while a reply is open under the thread.
             .max_h(relative(if self.compose_here() { 0.12 } else { 0.3 }))
             .overflow_y_scroll()
@@ -651,7 +655,7 @@ impl Reader {
                             .id(("msg", id as usize))
                             .h(px(28.))
                             .flex_none()
-                            .px_3()
+                            .px(px(STRIP_INSET))
                             .flex()
                             .items_center()
                             .gap_2()
@@ -697,7 +701,6 @@ impl Reader {
         let attachments: Vec<_> = m.attachments.iter().filter(|a| !a.is_inline).collect();
         div()
             .flex_none()
-            .px_3()
             .py_2()
             .flex()
             .flex_col()
@@ -978,6 +981,9 @@ impl Render for Reader {
                                 div()
                                     .flex_1()
                                     .min_h_0()
+                                    // Room for the strip's hover fill.
+                                    .mx(px(-STRIP_INSET))
+                                    .px(px(STRIP_INSET))
                                     .overflow_hidden()
                                     .flex()
                                     .flex_col()
