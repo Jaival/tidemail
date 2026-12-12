@@ -181,6 +181,8 @@ pub fn line(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
     let refused = s.accounts.iter().any(|a| a.state == AccountSyncState::AuthError);
     let line = div()
         .flex()
+        // The sidebar is narrow: the buttons go under a long text.
+        .flex_wrap()
         .items_center()
         .gap_1()
         .text_size(px(ui::TEXT_XS))

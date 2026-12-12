@@ -1131,6 +1131,8 @@ impl Render for Compose {
                             .child(
                                 div()
                                     .id("compose-from")
+                                    // The text lines up with the inputs below.
+                                    .ml_1()
                                     .h(px(26.))
                                     .px_1p5()
                                     .flex()
@@ -1256,10 +1258,22 @@ impl Render for Compose {
                                 ui::button("compose-attach", "Attach", false, c)
                                     .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
                             )
-                            .child(ui::key_hint(&["Ctrl", "Enter"], "Send", cx))
-                            .child(ui::key_hint(&["Esc"], "Save draft", cx))
-                            .child(ui::key_hint(&["Ctrl", "Shift", "D"], "Discard", cx))
-                            .child(div().flex_1())
+                            // Hints that do not fit wrap out of sight.
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h(px(28.))
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_x_3()
+                                    .overflow_hidden()
+                                    .children([
+                                        ui::key_hint(&["Ctrl", "Enter"], "Send", cx).h_full(),
+                                        ui::key_hint(&["Esc"], "Save draft", cx).h_full(),
+                                        ui::key_hint(&["Ctrl", "Shift", "D"], "Discard", cx).h_full(),
+                                    ]),
+                            )
                             .when_some(self.error.clone(), |d, e| {
                                 d.child(
                                     div()
