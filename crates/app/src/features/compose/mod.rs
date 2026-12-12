@@ -59,7 +59,7 @@ use crate::{
     actions::{
         AttachFile, FocusNextField, FocusPrevField, FormatBold, FormatItalic, NextMisspelling,
         SendMail, SpellAdd, SpellIgnore, SpellMenu, SpellReplace, SuggestAccept, SuggestClose,
-        SuggestNext, SuggestPrev,
+        SuggestNext, SuggestPrev, COMPOSE_FROM,
     },
     contacts::{self, Contact},
     spell,
@@ -132,6 +132,7 @@ pub struct Compose {
     state: Entity<AppState>,
     focus: FocusHandle,
     account_id: i64,
+    from: FocusHandle,
     to: Entity<InputState>,
     cc: Entity<InputState>,
     bcc: Entity<InputState>,
@@ -313,6 +314,7 @@ impl Compose {
             state,
             focus: cx.focus_handle(),
             account_id: mail.account_id,
+            from: cx.focus_handle(),
             show_cc: !mail.cc.is_empty() || !mail.bcc.is_empty(),
             reply: mail.reply,
             saved: initial,
@@ -920,9 +922,13 @@ impl Compose {
         cx.notify();
     }
 
-    /// Tab order: To, (Cc, Bcc), Subject, body.
+    /// Tab order: (From), To, (Cc, Bcc), Subject, body.
     fn move_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let mut order: Vec<FocusHandle> = vec![self.to.read(cx).focus_handle(cx)];
+        let mut order: Vec<FocusHandle> = Vec::new();
+        if self.state.read(cx).accounts.len() > 1 {
+            order.push(self.from.clone());
+        }
+        order.push(self.to.read(cx).focus_handle(cx));
         if self.show_cc {
             order.push(self.cc.read(cx).focus_handle(cx));
             order.push(self.bcc.read(cx).focus_handle(cx));
@@ -1121,14 +1127,30 @@ impl Render for Compose {
                     .child(self.row(
                         "From",
                         div()
-                            .id("compose-from")
-                            .text_size(px(ui::TEXT_SM + 1.))
-                            .when(many, |d| {
-                                d.cursor_pointer()
-                                    .hover(|d| d.text_color(c.accent))
-                                    .on_click(cx.listener(|this, _, window, cx| this.cycle_account(window, cx)))
-                            })
-                            .child(from)
+                            .flex()
+                            .child(
+                                div()
+                                    .id("compose-from")
+                                    .h(px(26.))
+                                    .px_1p5()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(transparent_black())
+                                    .text_size(px(ui::TEXT_SM + 1.))
+                                    .child(from)
+                                    .when(many, |d| {
+                                        d.key_context(COMPOSE_FROM)
+                                            .track_focus(&self.from)
+                                            .focus(|d| d.border_color(c.accent))
+                                            .cursor_pointer()
+                                            .hover(|d| d.bg(c.hover))
+                                            .child(ui::icon("icons/tide-chevron-down.svg", 14., c.muted_fg))
+                                            .on_click(cx.listener(|this, _, window, cx| this.cycle_account(window, cx)))
+                                    }),
+                            )
                             .into_any_element(),
                         cx,
                     ))
@@ -1290,6 +1312,42 @@ mod tests {
         });
         cx.run_until_parked();
         (view, cx)
+    }
+
+    #[gpui_kit::test]
+    fn from_changes_with_the_keyboard(cx: &mut TestAppContext) {
+        let (view, cx) = compose(cx);
+        let account = |id| tidemail_db::types::Account {
+            id,
+            email: format!("{id}@x.test"),
+            display_name: None,
+            color: "#888888".into(),
+            signature: String::new(),
+            signed_out: false,
+        };
+        view.update_in(cx, |c, window, cx| {
+            c.state.update(cx, |s, _| s.accounts = vec![account(1), account(2)]);
+            c.account_id = 1;
+            c.to.update(cx, |i, cx| i.focus(window, cx));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let from = |cx: &mut VisualTestContext| view.read_with(cx, |c, _| c.account_id);
+        cx.simulate_keystrokes("shift-tab");
+        for (key, want) in [("space", 2), ("enter", 1)] {
+            let keystroke = gpui_kit::Keystroke::parse(key).unwrap();
+            cx.simulate_event(gpui_kit::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(gpui_kit::KeyUpEvent { keystroke });
+            assert_eq!(from(cx), want, "{key}");
+        }
+        cx.simulate_keystrokes("tab");
+        let to_focused =
+            view.update_in(cx, |c, window, cx| c.to.focus_handle(cx).is_focused(window));
+        assert!(to_focused);
     }
 
     fn body(view: &Entity<Compose>, cx: &mut VisualTestContext) -> String {

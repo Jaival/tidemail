@@ -1,5 +1,6 @@
 //! Every keyboard action and its default key. The Ctrl+K palette lists this table.
 
+use gpui_kit::component::input::Escape;
 use gpui_kit::{actions, Action, App, KeyBinding};
 use serde::Deserialize;
 
@@ -74,6 +75,10 @@ const READER_TEXT_INPUT: &str = "TidemailReaderText > Input";
 const COMPOSE_INPUT: &str = "TidemailCompose > Input";
 /// An address field while its suggestions show.
 const SUGGEST_INPUT: &str = "TidemailSuggest > Input";
+
+/// The From button of compose, while there is more than one account. Space
+/// and Enter click it, like every focused button.
+pub const COMPOSE_FROM: &str = "TidemailComposeFrom";
 
 /// (keys as shown to the user, description) for the palette.
 pub const SHORTCUTS: &[(&str, &str)] = &[
@@ -155,6 +160,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-enter", SendMail, Some(COMPOSE_INPUT)),
         KeyBinding::new("tab", FocusNextField, Some(COMPOSE_INPUT)),
         KeyBinding::new("shift-tab", FocusPrevField, Some(COMPOSE_INPUT)),
+        // From is no input: it needs the form's keys of its own.
+        KeyBinding::new("ctrl-enter", SendMail, Some(COMPOSE_FROM)),
+        KeyBinding::new("tab", FocusNextField, Some(COMPOSE_FROM)),
+        KeyBinding::new("shift-tab", FocusPrevField, Some(COMPOSE_FROM)),
+        KeyBinding::new("escape", Escape, Some(COMPOSE_FROM)),
         // The shell handles it: the open compose, else the selected draft.
         KeyBinding::new("ctrl-shift-d", DiscardDraft, Some("TidemailCompose")),
         KeyBinding::new("ctrl-shift-d", DiscardDraft, c),
