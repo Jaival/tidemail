@@ -548,6 +548,8 @@ impl Reader {
             .flex_none()
             .items_center()
             .gap_0p5()
+            // The icon lines up with the subject, not its hover box.
+            .ml(px(-6.))
             .child(button!("archive", "icons/tide-archive.svg", "Archive  e", Archive))
             .child(button!("trash", "icons/tide-trash.svg", "Trash  #", Trash))
             .child(button!("star", star, star_color, "Star  s", ToggleStar))
@@ -588,20 +590,14 @@ impl Reader {
             .flex()
             .flex_col()
             .gap_2()
+            .child(self.toolbar(detail.thread.is_starred, cx))
             .child(
                 div()
-                    .flex()
-                    .items_start()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(ui::TEXT_XL))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(subject),
-                    )
-                    .child(self.toolbar(detail.thread.is_starred, cx)),
+                    .line_clamp(2)
+                    .text_ellipsis()
+                    .text_size(px(ui::TEXT_XL))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(subject),
             )
             .when(!chips.is_empty(), |d| {
                 d.child(div().flex().flex_wrap().gap_1().children(chips))

@@ -49,6 +49,18 @@ pub struct PresetSpec {
     pub light: Palette,
 }
 
+/// The reader keeps this width while the list pane can still shrink.
+const READER_MIN: f32 = 420.0;
+const LIST_MIN: f32 = 280.0;
+
+impl PresetSpec {
+    /// Width of the list pane in a window `viewport` px wide: a narrow window
+    /// takes it from the list first.
+    pub fn list_width_in(&self, viewport: f32) -> f32 {
+        (viewport - self.nav_width - READER_MIN).clamp(LIST_MIN, self.list_width)
+    }
+}
+
 const TIDE: PresetSpec = PresetSpec {
     nav: NavStyle::Sidebar,
     row: RowStyle::TwoLine,
@@ -153,6 +165,15 @@ mod tests {
         assert_eq!(Preset::parse("tide"), Some(Preset::Tide));
         assert_eq!(Preset::parse("COMMAND"), Some(Preset::Command));
         assert_eq!(Preset::parse("console"), None);
+    }
+
+    #[test]
+    fn a_narrow_window_takes_width_from_the_list() {
+        let width = |viewport| TIDE.list_width_in(viewport);
+        assert_eq!(width(900.), 280.);
+        assert_eq!(width(1000.), 372.);
+        assert_eq!(width(1028.), 400.);
+        assert_eq!(width(1360.), 400.);
     }
 
     #[test]

@@ -649,7 +649,7 @@ impl Render for Shell {
             }))
             .relative()
             .child(self.title_bar(cx))
-            .child(self.body(cx))
+            .child(self.body(window, cx))
             .when(spec.hint_bar, |d| d.child(self.hint_bar(cx)))
             .when_some(self.picker.as_ref(), |d, (_, p)| d.child(p.clone()))
             .when_some(self.appearance.clone(), |d, a| d.child(a))
@@ -746,7 +746,7 @@ impl Shell {
             })
     }
 
-    fn body(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn body(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let s = self.state.read(cx);
         let spec = s.spec();
         let c = colors(cx);
@@ -767,7 +767,7 @@ impl Shell {
         })
         .child(
             div()
-                .w(px(spec.list_width))
+                .w(px(spec.list_width_in(window.viewport_size().width.into())))
                 .flex_none()
                 .h_full()
                 .flex()
