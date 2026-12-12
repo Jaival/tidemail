@@ -16,6 +16,7 @@ Branch `phase3`, pushed 2026-12-11 (no PR yet). History of every phase (benches,
 - Sync details panel (click the status line or Ctrl+K), "Sync now" there, in Ctrl+K and on F5.
 - #9: transactions take the write lock first. #10: a sign-in without the Gmail permission says so, also in the browser. #11: Enter in search waits for the running query. #8 is not a bug: the plain part is the typed text, HTML hides leading spaces.
 - Progress bar in the status line (2026-12-12, asked for by the user): upload of a message (`crates/gmail/src/upload.rs`, `Inner::with_progress`), first sync, message text, 10 or more actions. Checked by eye with actions on fake mail in all three presets; an upload was not yet seen on the real account.
+- Mail over 4 MB never left the PC ("Metadata part is too large", since slice 7): the multipart upload had spaces before its boundary. Fixed 2026-12-12; real Gmail accepts the format (a 5 MB `drafts.send` to a draft id that does not exist answers 404 `notFound`, the old format 400).
 - Mark all read in view (Shift+U, button in the list header), from branch `mark-all-read`.
 
 - End-of-phase gate (2026-12-12): release build done; build, clippy and tests pass. Bench: all app budgets pass except the first launch of a new exe (1.5 s, as after every build). "Search per keystroke" fails at p95 44 ms (budget 30): the PC, not the code. The 2026-11-24 code, which passed then, also gives 44 ms today on the same `bench.db`. Run the bench again before the PR.

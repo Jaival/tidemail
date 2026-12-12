@@ -420,35 +420,26 @@ async fn drafts_endpoints_send_raw_and_thread() {
 async fn large_messages_use_the_upload_uri() {
     let server = MockServer::start().await;
     let c = client(&server).await.with_upload_over(4);
-    let raw = b"Subject: big
-
-body";
+    let raw = b"Subject: big\r\n\r\nbody";
     let up = "/upload/gmail/v1/users/me";
-    let meta = |m: &str| {
-        format!("Content-Type: application/json; charset=UTF-8
-
-{m}
-")
-    };
     for (verb, p, m) in [
         ("POST", "messages/send", r#"{"threadId":"t1"}"#),
         ("POST", "drafts", r#"{"message":{"threadId":"t1"}}"#),
         ("PUT", "drafts/r1", r#"{"id":"r1","message":{"threadId":"t1"}}"#),
         ("POST", "drafts/send", r#"{"id":"r1","message":{"threadId":"t1"}}"#),
     ] {
+        // The whole body: Gmail refuses a boundary that is not at the line start.
+        let body = format!(
+            "--=_tidemail_upload\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{m}\r\n\
+             --=_tidemail_upload\r\nContent-Type: message/rfc822\r\n\r\nSubject: big\r\n\r\nbody\r\n\
+             --=_tidemail_upload--\r\n"
+        );
         Mock::given(method(verb))
             .and(path(format!("{up}/{p}")))
             .and(query_param("uploadType", "multipart"))
             .and(header("content-type", "multipart/related; boundary=\"=_tidemail_upload\""))
-            .and(body_string_contains(meta(m)))
-            .and(body_string_contains(
-                "Content-Type: message/rfc822
-
-Subject: big
-
-body
---=_tidemail_upload--",
-            ))
+            .and(header("content-length", body.len().to_string().as_str()))
+            .and(wiremock::matchers::body_string(body))
             .respond_with(ResponseTemplate::new(200).set_body_json(
                 json!({"id": "r1", "threadId": "t1", "message": {"id": "m1", "threadId": "t1"}}),
             ))

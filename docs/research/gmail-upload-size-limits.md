@@ -25,9 +25,14 @@ Researched 2026-11-27 for Phase 3 slice 7.
 
 ## Not verified
 
-- Against real Gmail (no account in tests). The wiremock test checks the request shape only.
-- Where drafts.send takes the draft id in multipart mode (we send it in the metadata JSON,
-  as in the metadata path).
+- A complete large send to a recipient.
+
+## Verified on real Gmail (2026-12-12)
+
+- The boundary must be at the start of its line (CRLF before it), else 400
+  "Metadata part is too large."
+- drafts.send reads the draft id from the metadata JSON in multipart mode: 5 MB to an unknown
+  id answers 404 `notFound`.
 
 ## Sources
 

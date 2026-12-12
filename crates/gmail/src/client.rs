@@ -392,21 +392,12 @@ impl GmailClient {
             // `=_` never occurs in JSON here or in our own MIME lines.
             let boundary = "=_tidemail_upload";
             let mut body = format!(
-                "--{boundary}
-Content-Type: application/json; charset=UTF-8
-
-{meta}
-                 --{boundary}
-Content-Type: message/rfc822
-
-"
+                "--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n\
+                 --{boundary}\r\nContent-Type: message/rfc822\r\n\r\n"
             )
             .into_bytes();
             body.extend_from_slice(raw);
-            body.extend_from_slice(format!("
---{boundary}--
-").as_bytes());
-
+            body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
             let body = Bytes::from(body);
             let kind = format!("multipart/related; boundary=\"{boundary}\"");
             self.send(units, |h| {
