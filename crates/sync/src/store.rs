@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use tidemail_db::rusqlite::{params, Connection, OptionalExtension};
-use tidemail_db::types::{BodyState, MessageHeaders};
+use tidemail_db::types::{BodyState, InboxGroup, MessageHeaders};
 use tidemail_db::write::{self, NewAttachment, NewMessage};
 use tidemail_render::{html_to_text, sanitize};
 use tidemail_search::fts::{self, FtsRow};
@@ -302,6 +302,11 @@ pub fn delete_account_fts(conn: &Connection, account_id: i64) -> Result<()> {
         delete_message(conn, account_id, &g)?;
     }
     Ok(())
+}
+
+/// Keys of the inbox groups, for a change that can move threads between them.
+pub fn group_keys() -> impl Iterator<Item = String> {
+    InboxGroup::ALL.into_iter().map(|g| g.key().to_owned())
 }
 
 pub fn thread_label_keys(conn: &Connection, thread_id: i64) -> Result<Vec<String>> {

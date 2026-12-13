@@ -556,6 +556,9 @@ async fn only_new_unread_inbox_mail_from_a_poll_is_announced() {
     h.gmail.add(msg(700, 910, &["INBOX", "UNREAD"], 0, base));
     h.gmail.add(msg(701, 911, &["INBOX"], 0, base));
     h.gmail.add(msg(702, 912, &["UNREAD"], 0, base));
+    // Only Main gives a notification.
+    h.gmail.add(msg(704, 914, &["INBOX", "UNREAD", "CATEGORY_PROMOTIONS"], 0, base));
+    h.gmail.add(msg(705, 915, &["INBOX", "UNREAD", "CATEGORY_UPDATES"], 0, base));
     // An old thread coming back to the inbox is not new mail.
     h.gmail.modify_thread("t1", &["INBOX", "UNREAD"], &[]);
     until(|| count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id = 'm702'") == 1).await;
@@ -1392,12 +1395,21 @@ async fn reply_goes_into_the_thread_with_threading_headers() {
 
 #[tokio::test(start_paused = true)]
 async fn undo_reply_keeps_the_original_thread() {
-    use tidemail_db::types::ReplyKind;
+    use tidemail_db::types::{InboxGroup, ReplyKind};
     let (h, t) = with_reply_thread().await;
     let src = h.engine.reply_source(t).await.unwrap();
     let mail = crate::reply_mail(&src, ReplyKind::ReplyAll, "Tue");
+    let group = || {
+        let sql = "SELECT label_key FROM thread_labels WHERE thread_id = ?1 AND label_key LIKE 'INBOX/%'";
+        h.ro.query_row(sql, [t], |r| r.get::<_, String>(0)).unwrap()
+    };
+    write::set_sender_group(&h.ro, "ann@example.org", Some(InboxGroup::Bulk)).unwrap();
+    assert_eq!(group(), "INBOX/bulk");
     let ticket = h.engine.queue_send(mail.clone()).unwrap();
+    assert_eq!(group(), "INBOX/main", "you wrote in it");
     assert_eq!(unkeyed(h.engine.cancel_send(ticket.outbox_id).unwrap()), Some(mail));
+    assert_eq!(group(), "INBOX/bulk");
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM written_to"), 0);
     assert_eq!(count(&h.ro, &format!("SELECT count(*) FROM messages WHERE thread_id = {t}")), 1);
     assert_eq!(sent_in(&h.ro, t), 0);
 }

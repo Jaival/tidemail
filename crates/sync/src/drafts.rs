@@ -306,7 +306,7 @@ impl Inner {
         tx.commit()?;
         drop(conn);
         if let Some((_, thread)) = taken {
-            self.notifier.data_changed(vec![thread], vec!["SENT".into()]);
+            self.notifier.data_changed(vec![thread], outbox::sent_keys());
             self.notifier.status_changed(self.status());
         }
         Ok(mail)

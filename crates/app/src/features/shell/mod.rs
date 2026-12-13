@@ -1,13 +1,14 @@
 //! Window content: title bar with the search slot, sidebar, thread list, reader.
 //! Owns keyboard focus and routes actions.
 
+mod groups;
 pub mod nav;
 mod sidebar;
 mod tabs;
 
 use gpui_kit::component::{input::Escape, ActiveTheme, TitleBar};
 use gpui_kit::{prelude::FluentBuilder, *};
-use tidemail_db::types::{ActionKind, OutgoingMail, ReplyKind, ThreadPage};
+use tidemail_db::types::{ActionKind, InboxGroup, OutgoingMail, ReplyKind, ThreadPage};
 
 use crate::{
     actions::*,
@@ -31,6 +32,9 @@ use crate::{
     theme::colors,
     ui,
 };
+
+/// List width from which "Mark all read" fits beside the inbox tabs.
+const MARK_ALL_MIN: f32 = 380.0;
 
 pub struct Shell {
     pub state: Entity<AppState>,
@@ -83,6 +87,21 @@ impl Shell {
                 Toast {
                     text: text.clone(),
                     undo: Some(Undo::Actions(action_ids.clone())),
+                    tone: Tone::Info,
+                },
+                window, cx,
+            ),
+            StateEvent::GroupSet {
+                text,
+                pattern,
+                before,
+            } => this.show_toast(
+                Toast {
+                    text: text.clone(),
+                    undo: Some(Undo::Group {
+                        pattern: pattern.clone(),
+                        before: *before,
+                    }),
                     tone: Tone::Info,
                 },
                 window, cx,
@@ -276,6 +295,7 @@ impl Shell {
                 Undo::Actions(ids) => s.undo(ids, cx),
                 Undo::Send(id) => s.take_back_send(id, cx),
                 Undo::Draft { key, reopen } => s.restore_draft(key, reopen, cx),
+                Undo::Group { pattern, before } => s.set_group(pattern, before, false, cx),
             });
             cx.notify();
         }
@@ -587,6 +607,11 @@ impl Render for Shell {
                     cx,
                 )
             }))
+            .on_action(cx.listener(|this, _: &PickGroup, _, cx| {
+                if let Some(row) = this.current_row(cx) {
+                    this.state.update(cx, |s, cx| s.pick_group(row.id, cx))
+                }
+            }))
             .on_action(cx.listener(|this, _: &PickMove, _, cx| {
                 this.pick_for_thread(
                     |thread_id, account_id| Overlay::MovePicker {
@@ -623,6 +648,15 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &Forward, _, cx| this.reply(ReplyKind::Forward, cx)))
             .on_action(cx.listener(|this, _: &GoInbox, _, cx| {
                 this.state.update(cx, |s, cx| s.navigate(Nav::inbox(), cx))
+            }))
+            .on_action(cx.listener(|this, _: &GoMain, _, cx| {
+                this.state.update(cx, |s, cx| s.go_group(InboxGroup::Main, cx))
+            }))
+            .on_action(cx.listener(|this, _: &GoUpdates, _, cx| {
+                this.state.update(cx, |s, cx| s.go_group(InboxGroup::Updates, cx))
+            }))
+            .on_action(cx.listener(|this, _: &GoBulk, _, cx| {
+                this.state.update(cx, |s, cx| s.go_group(InboxGroup::Bulk, cx))
             }))
             .on_action(cx.listener(|this, _: &Archive, _, cx| {
                 this.act(|_| (ActionKind::Archive, "Archived"), cx)
@@ -715,36 +749,47 @@ impl Shell {
         )
     }
 
-    /// View title and unread count above the list (Tide).
-    fn list_header(&self, cx: &App) -> impl IntoElement {
+    /// Above the list (Tide), `width` px wide: the inbox tabs, or the view's
+    /// title and unread count.
+    fn list_header(&self, width: f32, cx: &App) -> impl IntoElement {
         let s = self.state.read(cx);
         let c = colors(cx);
         // Drafts lists the drafts table: the DRAFT label count does not apply.
         let unread = if DraftList::active(s) { 0 } else { s.unread(&s.nav.view) };
+        let groups = groups::render(&self.state, false, cx);
+        // The three tabs with their counts need the whole of a narrow list.
+        let mark_all = unread > 0 && (groups.is_none() || width >= MARK_ALL_MIN);
         div()
             .h(px(44.))
             .flex_none()
-            .px_4()
             .flex()
             .items_center()
             .gap_2()
-            .child(
-                div()
-                    .text_size(px(ui::TEXT_LG + 2.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(s.nav.title.clone()),
-            )
-            .when(unread > 0, |d| {
-                d.child(
-                    div()
-                        .text_size(px(ui::TEXT_SM))
-                        .text_color(c.muted_fg)
-                        .child(format!("{unread} unread")),
-                )
-                .child(div().flex_1())
+            .map(|d| match groups {
+                Some(tabs) => d.px_2().child(tabs),
+                None => d
+                    .px_4()
+                    .child(
+                        div()
+                            .text_size(px(ui::TEXT_LG + 2.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(s.nav.title.clone()),
+                    )
+                    .when(unread > 0, |d| {
+                        d.child(
+                            div()
+                                .text_size(px(ui::TEXT_SM))
+                                .text_color(c.muted_fg)
+                                .child(format!("{unread} unread")),
+                        )
+                    }),
+            })
+            .when(mark_all, |d| {
+                d.child(div().flex_1())
                 .child(
                     div()
                         .id("mark-all-read")
+                        .flex_none()
                         .px_2()
                         .py_1()
                         .rounded(px(ui::RADIUS))
@@ -773,15 +818,23 @@ impl Shell {
                 (Some(compose), ..) => d.child(compose),
                 (None, true, _) => d.child(self.reader.clone()),
                 (None, false, true) => d.child(self.search.read(cx).results.clone()),
-                (None, false, false) => d.child(self.list_view(cx)),
+                (None, false, false) => match groups::render(&self.state, true, cx) {
+                    Some(tabs) => d
+                        .flex()
+                        .flex_col()
+                        .child(tabs.h(px(36.)).flex_none().px_3())
+                        .child(div().flex_1().min_h_0().child(self.list_view(cx))),
+                    None => d.child(self.list_view(cx)),
+                },
             }));
         }
+        let list_width = spec.list_width_in(window.viewport_size().width.into());
         row.when(spec.nav == NavStyle::Sidebar, |d| {
             d.child(sidebar::render(&self.state, cx))
         })
         .child(
             div()
-                .w(px(spec.list_width_in(window.viewport_size().width.into())))
+                .w(px(list_width))
                 .flex_none()
                 .h_full()
                 .flex()
@@ -790,7 +843,7 @@ impl Shell {
                 .bg(c.bg)
                 .border_x_1()
                 .border_color(c.border)
-                .when(!searching, |d| d.child(self.list_header(cx)))
+                .when(!searching, |d| d.child(self.list_header(list_width, cx)))
                 .child(
                     div()
                         .flex_1()

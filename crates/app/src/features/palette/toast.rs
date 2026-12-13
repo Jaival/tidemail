@@ -42,13 +42,18 @@ pub enum Undo {
     Send(i64),
     /// A discarded draft (`AppState::restore_draft`); `reopen` opens it again.
     Draft { key: String, reopen: bool },
+    /// A sender's inbox group: the choice before (`AppState::set_group`).
+    Group {
+        pattern: String,
+        before: Option<tidemail_db::types::InboxGroup>,
+    },
 }
 
 impl Toast {
     pub fn lifetime(&self) -> Duration {
         match self.undo {
             Some(Undo::Actions(_) | Undo::Draft { .. }) => LIFETIME,
-            Some(Undo::Send(_)) => SEND_LIFETIME,
+            Some(Undo::Send(_) | Undo::Group { .. }) => SEND_LIFETIME,
             None => NOTICE_LIFETIME,
         }
     }
@@ -155,6 +160,8 @@ pub fn card(content: Div, tone: Tone, cx: &App) -> Div {
     let c = colors(cx);
     div()
         .relative()
+        // A click on "Undo" must not also open the thread under the toast.
+        .occlude()
         .rounded(px(ui::RADIUS_LG))
         .border_1()
         .border_color(c.border)

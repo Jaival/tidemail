@@ -57,7 +57,10 @@ impl Affected {
     fn reconcile(&mut self, conn: &Connection) -> Result<()> {
         for &t in &self.threads {
             reapply_pending(conn, t)?;
-            write::recompute_thread(conn, t)?;
+            if write::recompute_thread(conn, t)? {
+                // Mail of ours moved other threads to another group.
+                self.keys.extend(store::group_keys());
+            }
             self.keys.extend(store::thread_label_keys(conn, t)?);
         }
         Ok(())
@@ -590,14 +593,17 @@ impl AccountLoop {
         Ok(out)
     }
 
-    /// Of these stored messages, the unread ones in the inbox, oldest first.
+    /// Of these stored messages, the unread ones in Main, oldest first. Updates
+    /// and Bulk are quiet (ADR 0005).
     fn new_inbox_mail(&self, ids: &[String]) -> Result<Vec<crate::NewMail>> {
         let conn = lock(&self.db);
         let mut st = conn.prepare_cached(
             "SELECT m.thread_id, m.from_name, m.from_email, m.subject, m.internal_date \
              FROM messages m WHERE m.account_id = ?1 AND m.gmail_id = ?2 AND m.is_unread = 1 \
              AND EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id \
-                         WHERE ml.message_id = m.id AND l.gmail_id = 'INBOX')",
+                         WHERE ml.message_id = m.id AND l.gmail_id = 'INBOX') \
+             AND EXISTS (SELECT 1 FROM thread_labels tl \
+                         WHERE tl.thread_id = m.thread_id AND +tl.label_key = 'INBOX/main')",
         )?;
         let mut out = Vec::new();
         for id in ids {

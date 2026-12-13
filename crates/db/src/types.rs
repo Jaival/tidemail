@@ -42,6 +42,74 @@ pub struct UnreadCount {
     pub count: i64,
 }
 
+/// A group of inbox threads (a tab of the inbox), best first (ADR 0005).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum InboxGroup {
+    Main,
+    Updates,
+    /// Gmail's Promotions, Social and Forums.
+    Bulk,
+}
+
+impl InboxGroup {
+    pub const ALL: [Self; 3] = [Self::Main, Self::Updates, Self::Bulk];
+
+    /// Key in `thread_labels`, beside `INBOX`. It has no row in `labels`.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Main => "INBOX/main",
+            Self::Updates => "INBOX/updates",
+            Self::Bulk => "INBOX/bulk",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|g| g.key() == key)
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Main => "Main",
+            Self::Updates => "Updates",
+            Self::Bulk => "Bulk",
+        }
+    }
+
+    pub fn from_db(v: i64) -> Self {
+        match v {
+            0 => Self::Main,
+            1 => Self::Updates,
+            _ => Self::Bulk,
+        }
+    }
+
+    pub fn to_db(self) -> i64 {
+        self as i64
+    }
+}
+
+/// Who a thread's group can be chosen for, and the choices in force
+/// (`read::thread_sender`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadSender {
+    /// Sender of the newest received message.
+    pub email: String,
+    pub sender_choice: Option<InboxGroup>,
+    pub domain_choice: Option<InboxGroup>,
+}
+
+impl ThreadSender {
+    /// Pattern of the domain choice ("@x.io").
+    pub fn domain(&self) -> &str {
+        domain_pattern(&self.email)
+    }
+}
+
+/// "@x.io" of "ann@x.io"; "" without an "@".
+pub fn domain_pattern(email: &str) -> &str {
+    email.rfind('@').map_or("", |i| &email[i..])
+}
+
 /// A list: a label, either unified (all accounts) or for one account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

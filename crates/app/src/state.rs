@@ -10,9 +10,10 @@ use gpui_kit::{App, AppContext, Context, EventEmitter, SharedString, Task, Windo
 use tidemail_db::{
     read,
     types::{
-        Account, AccountSyncState, ActionKind, ActionRequest, Label, OutgoingMail, ReplyKind,
-        SyncStatus, ThreadRow, UnreadCount, View,
+        Account, AccountSyncState, ActionKind, ActionRequest, InboxGroup, Label, OutgoingMail,
+        ReplyKind, SyncStatus, ThreadRow, ThreadSender, UnreadCount, View,
     },
+    write,
 };
 use tidemail_sync::Engine;
 
@@ -60,6 +61,8 @@ pub enum Overlay {
         thread_id: i64,
         account_id: i64,
     },
+    /// Inbox group for a thread's sender or domain (`t`).
+    GroupPicker(ThreadSender),
     /// "Go to label": every label, for the tabs (`g l`).
     GoPicker,
     /// Installed spell check languages.
@@ -107,6 +110,12 @@ pub enum StateEvent {
     ActionDone {
         text: SharedString,
         action_ids: Vec<i64>,
+    },
+    /// A sender or domain got another inbox group; `before` undoes it.
+    GroupSet {
+        text: SharedString,
+        pattern: String,
+        before: Option<InboxGroup>,
     },
     ActionFailed {
         text: SharedString,
@@ -249,6 +258,69 @@ impl AppState {
             cx.emit(StateEvent::SelectionChanged);
             self.close_reader(cx);
         }
+    }
+
+    /// Show an inbox group: of the account whose inbox is open, else of all.
+    pub fn go_group(&mut self, group: InboxGroup, cx: &mut Context<Self>) {
+        let mut nav = match InboxGroup::from_key(&self.nav.view.label_key) {
+            Some(_) => self.nav.clone(),
+            None => Nav::inbox(),
+        };
+        nav.view.label_key = group.key().into();
+        self.navigate(nav, cx);
+    }
+
+    /// Open the group picker for the sender of a thread.
+    pub fn pick_group(&mut self, thread_id: i64, cx: &mut Context<Self>) {
+        let task = self.db.read(cx, move |c| read::thread_sender(c, thread_id));
+        cx.spawn(async move |this, cx| {
+            let sender = task.await;
+            let _ = this.update(cx, |this, cx| match sender {
+                Ok(Some(_)) if this.overlay_open() => {}
+                Ok(Some(sender)) => this.push_overlay(Overlay::GroupPicker(sender), cx),
+                Ok(None) => cx.emit(StateEvent::Notice {
+                    text: "No received mail in this thread".into(),
+                }),
+                Err(e) => cx.emit(StateEvent::ActionFailed {
+                    text: format!("Reading the sender failed: {e}").into(),
+                }),
+            });
+        })
+        .detach();
+    }
+
+    /// Put the mail of a sender ("ann@x.io") or a domain ("@x.io") in a group;
+    /// `None` follows Gmail's category again. `toast`: say so, with undo.
+    pub fn set_group(
+        &mut self,
+        pattern: String,
+        group: Option<InboxGroup>,
+        toast: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let p = pattern.clone();
+        let task = self.db.read(cx, move |c| write::set_sender_group(c, &p, group));
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok((before, moved)) => {
+                    let text = group_text(&pattern, group, moved.len());
+                    let keys = InboxGroup::ALL.map(|g| g.key().to_owned()).to_vec();
+                    this.on_data_changed(moved, keys, cx);
+                    if toast {
+                        cx.emit(StateEvent::GroupSet {
+                            text,
+                            pattern,
+                            before,
+                        });
+                    }
+                }
+                Err(e) => cx.emit(StateEvent::ActionFailed {
+                    text: format!("Changing the group failed: {e}").into(),
+                }),
+            });
+        })
+        .detach();
     }
 
     /// Make a thread current without opening it (no mark read).
@@ -813,6 +885,17 @@ impl AppState {
         self.status = status;
         cx.emit(StateEvent::StatusChanged);
     }
+}
+
+/// Short: the toast sits over a list that can be 280 px wide.
+fn group_text(pattern: &str, group: Option<InboxGroup>, moved: usize) -> SharedString {
+    let to = group.map_or("automatic", InboxGroup::name);
+    let moved = match moved {
+        0 => String::new(),
+        1 => " · 1 thread".into(),
+        n => format!(" · {n} threads"),
+    };
+    format!("{pattern} → {to}{moved}").into()
 }
 
 /// An `AppState` on a new, empty database in its own temp folder, with no

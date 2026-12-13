@@ -361,6 +361,8 @@ impl GmailApi for FakeGmail {
             sys("STARRED"),
             sys("TRASH"),
             sys("SPAM"),
+            sys("CATEGORY_UPDATES"),
+            sys("CATEGORY_PROMOTIONS"),
             RemoteLabel {
                 id: "Label_1".into(),
                 name: "Work".into(),

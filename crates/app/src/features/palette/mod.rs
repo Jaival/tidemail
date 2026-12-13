@@ -9,7 +9,7 @@ use std::{collections::HashSet, rc::Rc};
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{prelude::FluentBuilder, *};
-use tidemail_db::types::ActionKind;
+use tidemail_db::types::{ActionKind, InboxGroup, ThreadSender};
 
 use crate::{
     actions::{self, *},
@@ -295,7 +295,11 @@ fn shortcut_action(keys: &str) -> Option<Box<dyn Action>> {
         "v" => Box::new(PickMove),
         "/" => Box::new(FocusSearch),
         "Ctrl+K" => Box::new(CommandPalette),
+        "t" => Box::new(PickGroup),
         "g i" => Box::new(GoInbox),
+        "1" => Box::new(GoMain),
+        "2" => Box::new(GoUpdates),
+        "3" => Box::new(GoBulk),
         "g l" => Box::new(GoLabel),
         "c" => Box::new(ComposeNew),
         "r" => Box::new(Reply),
@@ -557,6 +561,38 @@ fn move_items(state: &Entity<AppState>, thread_id: i64, account_id: i64, cx: &Ap
         .collect()
 }
 
+/// Mail providers: a choice for all of one makes no sense.
+const PUBLIC_DOMAINS: &[&str] = &[
+    "@gmail.com", "@googlemail.com", "@outlook.com", "@hotmail.com", "@live.com", "@yahoo.com",
+    "@icloud.com", "@gmx.de", "@gmx.net", "@web.de", "@proton.me", "@protonmail.com",
+];
+
+/// The inbox groups for a sender, then for everyone at their domain. A choice
+/// in force is checked and can be cleared.
+fn group_items(state: &Entity<AppState>, sender: &ThreadSender) -> Vec<Item> {
+    let domain = sender.domain();
+    let mut patterns = vec![(sender.email.as_str(), sender.email.clone(), sender.sender_choice)];
+    if !domain.is_empty() && !PUBLIC_DOMAINS.contains(&domain) {
+        patterns.push((domain, format!("everyone at {}", &domain[1..]), sender.domain_choice));
+    }
+    let mut items = Vec::new();
+    for (pattern, who, choice) in patterns {
+        let groups = InboxGroup::ALL.map(|g| (g.name(), Some(g)));
+        let clear = choice.map(|_| ("Automatic", None));
+        for (name, group) in groups.into_iter().chain(clear) {
+            let (state, pattern) = (state.clone(), pattern.to_owned());
+            items.push(
+                Item::new(name, move |_, cx| {
+                    state.update(cx, |s, cx| s.set_group(pattern.clone(), group, true, cx))
+                })
+                .detail(who.clone())
+                .checked(group.is_some() && group == choice),
+            );
+        }
+    }
+    items
+}
+
 /// Every mailbox and label, unified entries first as in the navigation.
 fn go_items(state: &Entity<AppState>, cx: &App) -> Vec<Item> {
     let s = state.read(cx);
@@ -625,6 +661,9 @@ pub fn open(
             thread_id,
             account_id,
         } => ("Move to…", move_items(state, *thread_id, *account_id, cx)),
+        Overlay::GroupPicker(sender) => {
+            ("Inbox group for mail from…", group_items(state, sender))
+        }
         Overlay::GoPicker => ("Go to label…", go_items(state, cx)),
         Overlay::SpellLanguagePicker => ("Spell check language…", spell_items(state, cx)),
         Overlay::SignOutConfirm { account_id, drafts, unsent, files, .. } => (

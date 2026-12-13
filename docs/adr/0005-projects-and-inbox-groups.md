@@ -45,8 +45,10 @@ most 10,000 labels.
 - A thread is in Main when it is starred or the user wrote in it. Otherwise it
   takes the highest group of its received messages: Main, Updates, Bulk.
 - A project does **not** bring a thread to Main: one busy project would fill it.
-- `t` opens a picker that sets the group for the sender, or for the whole domain,
+- `t` opens a picker that sets the group for the sender, or for the whole domain
+  (exactly: `@mail.x.io` is not `@x.io`),
   for stored and new mail. Public domains (gmail.com, …) get no domain choice.
+  Ctrl+Z undoes it, "Automatic" in the picker clears it.
 - The Inbox number in the navigation counts Main only. Updates and Bulk show
   muted numbers on their tabs. Only Main mail gives a Windows notification.
 - "Archive all" archives every thread of a view. Its confirmation shows the
