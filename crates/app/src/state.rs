@@ -144,6 +144,9 @@ pub struct AppState {
     /// Unread threads per account and label; reloaded with `labels`.
     pub unread: Vec<UnreadCount>,
     pub nav: Nav,
+    /// Account whose Starred / Sent / Drafts rows the sidebar shows. A label
+    /// does not change it: the labels below would move under the mouse.
+    pub open_account: Option<i64>,
     /// Current thread: selected in the list, shown by the reader.
     pub selected: Option<i64>,
     /// The reader is on screen. With `ReaderPlacement::Replace` it replaces the list.
@@ -190,6 +193,7 @@ impl AppState {
             labels,
             unread,
             nav: Nav::inbox(),
+            open_account: None,
             selected: None,
             reading: false,
             searching: false,
@@ -236,6 +240,9 @@ impl AppState {
 
     pub fn navigate(&mut self, nav: Nav, cx: &mut Context<Self>) {
         if self.nav != nav {
+            if !nav.view.label_key.starts_with("u:") {
+                self.open_account = nav.view.account_id;
+            }
             self.nav = nav;
             self.selected = None;
             cx.emit(StateEvent::NavChanged);
@@ -405,6 +412,17 @@ impl AppState {
             .account_id
             .filter(|id| self.account(*id).is_some_and(|a| !a.signed_out))
             .or_else(|| self.accounts.iter().find(|a| !a.signed_out).map(|a| a.id))
+    }
+
+    /// The first download of this account (`None`: of every account) is done.
+    /// A signed-out account does not download.
+    pub fn first_sync_done(&self, account_id: Option<i64>) -> bool {
+        self.status
+            .accounts
+            .iter()
+            .filter(|a| account_id.is_none_or(|id| id == a.account_id))
+            .filter(|a| !self.account(a.account_id).is_some_and(|a| a.signed_out))
+            .all(|a| a.last_sync_at.is_some() && a.backfill.as_ref().is_none_or(|b| b.older))
     }
 
     /// Queue a message (sent after the 10 s undo window). On failure the
@@ -876,6 +894,27 @@ mod tests {
         assert!(state.needs_sign_in(&out));
         assert!(state.needs_sign_in(&refused));
         assert!(!state.needs_sign_in(&fine));
+    }
+
+    #[test]
+    fn first_sync_is_done_per_account() {
+        let (mut state, _dir) = for_test();
+        let sync = |account_id, last_sync_at, backfill: Option<bool>| tidemail_db::types::AccountSync {
+            account_id,
+            last_sync_at,
+            backfill: backfill.map(|older| tidemail_db::types::Backfill { percent: 1, older }),
+            ..Default::default()
+        };
+        state.status.accounts = vec![
+            sync(1, Some(1), None),
+            sync(2, Some(1), Some(true)),
+            sync(3, Some(1), Some(false)),
+        ];
+        assert!(state.first_sync_done(Some(1)));
+        // Older mail on request: the first download was done before.
+        assert!(state.first_sync_done(Some(2)));
+        assert!(!state.first_sync_done(Some(3)));
+        assert!(!state.first_sync_done(None));
     }
 
     #[gpui_kit::test]

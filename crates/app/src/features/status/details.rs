@@ -154,7 +154,7 @@ impl Render for SyncDetails {
             .max_h(window.viewport_size().height - px(96.))
             .flex()
             .flex_col()
-            .rounded(px(10.))
+            .rounded(px(ui::RADIUS_LG))
             .border_1()
             .border_color(c.border)
             .bg(c.bg)

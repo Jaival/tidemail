@@ -307,7 +307,11 @@ impl Shell {
         let Some(account_id) = account else {
             self.show_toast(
                 Toast {
-                    text: "Add a Gmail account first (Ctrl+K, Add account…)".into(),
+                    text: if self.state.read(cx).accounts.is_empty() {
+                        "Add a Gmail account first (Ctrl+K, Add account…)".into()
+                    } else {
+                        "Sign in to an account first (Ctrl+K, Sign in)".into()
+                    },
                     undo: None,
                     tone: Tone::Info,
                 },
@@ -678,24 +682,34 @@ impl Shell {
         TitleBar::new().child(
             div()
                 .flex_1()
+                .min_w_0()
                 .flex()
                 .items_center()
                 .gap_3()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child("Tidemail"))
+                .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child("Tidemail"))
                 .when(tabs, |d| d.child(tabs::render(&self.state, cx)))
-                .child(div().flex_1())
-                // The title bar drags the window on mouse down + move and
-                // marks itself a drag area; that ate clicks on the input's
-                // clear button. The slot keeps its clicks.
+                // The search box is 360 px wide, but gives way to the window
+                // buttons: the title bar never gets narrower than its content,
+                // so that content may ask for 200 px only.
                 .child(
                     div()
-                        .id("search-slot")
-                        .w(px(360.))
-                        .occlude()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(self.search.clone()),
+                        .flex_1()
+                        .min_w(px(200.))
+                        .flex()
+                        .map(|d| if tabs { d.justify_end() } else { d.justify_center() })
+                        // The title bar drags the window on mouse down + move and
+                        // marks itself a drag area; that ate clicks on the input's
+                        // clear button. The slot keeps its clicks.
+                        .child(
+                            div()
+                                .id("search-slot")
+                                .w_full()
+                                .max_w(px(360.))
+                                .occlude()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(self.search.clone()),
+                        ),
                 )
-                .when(!tabs, |d| d.child(div().flex_1()))
                 .when(tabs, |d| d.child(div().w(px(12.))))
                 .text_color(c.fg),
         )
@@ -733,7 +747,7 @@ impl Shell {
                         .id("mark-all-read")
                         .px_2()
                         .py_1()
-                        .rounded_md()
+                        .rounded(px(ui::RADIUS))
                         .cursor_pointer()
                         .text_size(px(ui::TEXT_SM))
                         .text_color(c.muted_fg)

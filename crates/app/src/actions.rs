@@ -80,11 +80,12 @@ const SUGGEST_INPUT: &str = "TidemailSuggest > Input";
 /// and Enter click it, like every focused button.
 pub const COMPOSE_FROM: &str = "TidemailComposeFrom";
 
-/// (keys as shown to the user, description) for the palette.
+/// (keys as shown to the user, description) for the palette, in its order.
 pub const SHORTCUTS: &[(&str, &str)] = &[
-    ("j", "Next thread"),
-    ("k", "Previous thread"),
-    ("Enter", "Open thread"),
+    ("c", "Compose"),
+    ("r", "Reply"),
+    ("a", "Reply all"),
+    ("f", "Forward"),
     ("e", "Archive"),
     ("#", "Trash"),
     ("s", "Star / unstar"),
@@ -93,21 +94,22 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("l", "Label…"),
     ("v", "Move to…"),
     ("/", "Search"),
-    ("Ctrl+K", "Command palette"),
     ("g i", "Go to inbox"),
     ("g l", "Go to label…"),
-    ("c", "Compose"),
-    ("r", "Reply"),
-    ("a", "Reply all"),
-    ("f", "Forward"),
-    ("Ctrl+Shift+D", "Discard draft"),
-    ("F7", "Next misspelling"),
+    ("F5", "Sync now"),
+    ("Ctrl+Z", "Undo"),
+    // In compose.
     ("Ctrl+Shift+A", "Attach files"),
     ("Ctrl+B", "Bold (in the message text)"),
     ("Ctrl+I", "Italic (in the message text)"),
+    ("F7", "Next misspelling"),
+    ("Ctrl+Shift+D", "Discard draft"),
+    // Nobody runs these from a palette.
+    ("j", "Next thread"),
+    ("k", "Previous thread"),
+    ("Enter", "Open thread"),
     ("Esc", "Close reader"),
-    ("Ctrl+Z", "Undo"),
-    ("F5", "Sync now"),
+    ("Ctrl+K", "Command palette"),
 ];
 
 pub fn bind_keys(cx: &mut App) {

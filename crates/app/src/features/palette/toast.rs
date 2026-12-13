@@ -124,7 +124,7 @@ pub fn content(
                     .items_center()
                     .gap_1()
                     .px_1()
-                    .rounded(px(4.))
+                    .rounded(px(ui::RADIUS_SM))
                     .cursor_pointer()
                     .hover(|d| d.bg(c.hover))
                     .text_color(c.accent)
@@ -142,7 +142,7 @@ pub fn content(
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(4.))
+                .rounded(px(ui::RADIUS_SM))
                 .cursor_pointer()
                 .hover(|d| d.bg(c.hover))
                 .child(ui::icon("icons/tide-close.svg", 14., c.muted_fg))
@@ -154,15 +154,35 @@ pub fn content(
 pub fn card(content: Div, tone: Tone, cx: &App) -> Div {
     let c = colors(cx);
     div()
-        .flex()
-        .rounded(px(8.))
-        .overflow_hidden()
+        .relative()
+        .rounded(px(ui::RADIUS_LG))
         .border_1()
         .border_color(c.border)
         .bg(c.chrome)
         .shadow_lg()
-        .child(div().w(px(4.)).flex_none().bg(tone_color(tone, cx)))
-        .child(div().flex_1().min_w_0().pl_3().pr_2().py_2().child(content))
+        // The edge follows the card's corners. A 4 px strip cannot: a radius
+        // is at most half the width. So a wider one, covered from 4 px on.
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .w(px(20.))
+                .rounded_l(px(ui::RADIUS_LG - 1.))
+                .bg(tone_color(tone, cx)),
+        )
+        .child(
+            div()
+                .relative()
+                .ml(px(4.))
+                .pl_3()
+                .pr_2()
+                .py_2()
+                .rounded_r(px(ui::RADIUS_LG - 1.))
+                .bg(c.chrome)
+                .child(content),
+        )
 }
 
 #[cfg(test)]

@@ -38,7 +38,7 @@ pub struct AccountItem {
     pub signed_out: bool,
     /// Signed out, or Google refused its token: show "Sign in".
     pub needs_sign_in: bool,
-    /// Starred, Sent, Drafts of this account; filled while it is the current account.
+    /// Starred, Sent, Drafts of this account; filled for `AppState::open_account`.
     pub sub: Vec<Item>,
 }
 
@@ -104,7 +104,7 @@ pub fn items(s: &AppState) -> Items {
             let name = a.display_name.clone().unwrap_or_else(|| a.email.clone());
             let color = format::parse_color(&a.color);
             let color = Some(if a.signed_out { color.opacity(0.4) } else { color });
-            let sub = if current.account_id == Some(a.id) {
+            let sub = if s.open_account == Some(a.id) {
                 MAILBOXES[1..]
                     .iter()
                     .map(|(k, t, i)| item(nav(k, Some(a.id), *t), Some(*i), None))
@@ -139,5 +139,39 @@ pub fn items(s: &AppState) -> Items {
         mailboxes,
         accounts,
         labels,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{AppContext, TestAppContext};
+    use tidemail_db::types::Account;
+
+    // No glob: it would shadow the `#[test]` that `#[gpui_kit::test]` expands to.
+    use super::{items, nav};
+    use crate::state;
+
+    #[gpui_kit::test]
+    fn a_label_does_not_change_the_account_rows(cx: &mut TestAppContext) {
+        let (mut state, _dir) = state::for_test();
+        state.accounts = vec![Account {
+            id: 1,
+            email: "a@x.io".into(),
+            display_name: None,
+            color: "#888888".into(),
+            signature: String::new(),
+            signed_out: false,
+        }];
+        let state = cx.new(|_| state);
+        let mut rows = |key: &str, account| {
+            state.update(cx, |s, cx| {
+                s.navigate(nav(key, account, "x"), cx);
+                items(s).accounts[0].sub.len()
+            })
+        };
+        assert_eq!(rows("u:1:L", Some(1)), 0);
+        assert_eq!(rows("INBOX", Some(1)), 3);
+        assert_eq!(rows("u:1:L", Some(1)), 3);
+        assert_eq!(rows("INBOX", None), 0);
     }
 }

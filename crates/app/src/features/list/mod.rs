@@ -298,12 +298,13 @@ impl Render for ThreadList {
             .into_any_element();
         }
         if self.rows.is_empty() && self.loading.is_none() {
-            return empty(
-                "Nothing here",
-                "Messages will appear here after sync starts.".into(),
-                theme,
-            )
-            .into_any_element();
+            let s = self.state.read(cx);
+            let text = if s.first_sync_done(self.view.account_id) {
+                format!("No mail in {}.", s.nav.title)
+            } else {
+                "Messages will appear here after sync starts.".into()
+            };
+            return empty("Nothing here", text.into(), theme).into_any_element();
         }
         let dots = self.view.account_id.is_none();
         uniform_list(

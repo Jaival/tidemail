@@ -30,6 +30,8 @@ use crate::{
 use host::Host;
 use text::TextBody;
 
+/// The strip's rows reach this far outside the text column, in px.
+const STRIP_INSET: f32 = 8.0;
 /// Below this window height a reply hides the message strip, in px.
 const STRIP_WITH_REPLY: f32 = 760.0;
 /// Widest the message column gets, in px.
@@ -47,6 +49,7 @@ pub struct Reader {
     /// Message shown in full (default: the last).
     expanded: Option<i64>,
     body: Option<BodyView>,
+    strip_scroll: ScrollHandle,
     host: Option<Host>,
     /// The webview could not be created: bodies show as plain text.
     host_failed: bool,
@@ -114,6 +117,7 @@ impl Reader {
             thread: None,
             expanded: None,
             body: None,
+            strip_scroll: ScrollHandle::new(),
             host: None,
             host_failed: false,
             html_mode: false,
@@ -289,6 +293,10 @@ impl Reader {
             let _ = this.update(cx, |this, cx| {
                 this.loading = None;
                 if let Ok(Some((detail, message, body))) = loaded {
+                    // A long thread: show the messages next to the open one.
+                    if this.thread.as_ref().is_none_or(|t| t.thread.id != detail.thread.id) {
+                        this.strip_scroll.scroll_to_bottom();
+                    }
                     this.thread = Some(detail);
                     this.expanded = message;
                     this.body = body;
@@ -560,7 +568,7 @@ impl Reader {
                     .flex()
                     .items_center()
                     .gap_1p5()
-                    .rounded(px(6.))
+                    .rounded(px(ui::RADIUS))
                     .border_1()
                     .border_color(c.border)
                     .text_size(px(ui::TEXT_SM))
@@ -635,9 +643,12 @@ impl Reader {
         div()
             .id("strip")
             .flex_none()
+            // The text lines up with the subject; the hover fill reaches out.
+            .mx(px(-STRIP_INSET))
             // Smaller while a reply is open under the thread.
             .max_h(relative(if self.compose_here() { 0.12 } else { 0.3 }))
             .overflow_y_scroll()
+            .track_scroll(&self.strip_scroll)
             .flex()
             .flex_col()
             .children(
@@ -651,11 +662,11 @@ impl Reader {
                             .id(("msg", id as usize))
                             .h(px(28.))
                             .flex_none()
-                            .px_3()
+                            .px(px(STRIP_INSET))
                             .flex()
                             .items_center()
                             .gap_2()
-                            .rounded(cx.theme().radius)
+                            .rounded(px(ui::RADIUS))
                             .cursor_pointer()
                             .hover(|d| d.bg(c.hover))
                             .text_size(px(ui::TEXT_SM))
@@ -697,7 +708,6 @@ impl Reader {
         let attachments: Vec<_> = m.attachments.iter().filter(|a| !a.is_inline).collect();
         div()
             .flex_none()
-            .px_3()
             .py_2()
             .flex()
             .flex_col()
@@ -754,7 +764,7 @@ impl Reader {
                         .h(px(24.))
                         .flex()
                         .items_center()
-                        .rounded(cx.theme().radius)
+                        .rounded(px(ui::RADIUS))
                         .border_1()
                         .border_color(c.border)
                         .cursor_pointer()
@@ -781,7 +791,7 @@ impl Reader {
                                 .flex()
                                 .items_center()
                                 .gap_1()
-                                .rounded(cx.theme().radius)
+                                .rounded(px(ui::RADIUS))
                                 .border_1()
                                 .border_color(c.border)
                                 .cursor_pointer()
@@ -827,7 +837,7 @@ impl Reader {
             .flex()
             .items_center()
             .gap_2()
-            .rounded(cx.theme().radius)
+            .rounded(px(ui::RADIUS))
             .border_1()
             .border_color(c.border)
             .cursor_pointer()
@@ -859,7 +869,7 @@ impl Reader {
         let area = div()
             .flex_1()
             .min_h_0()
-            .rounded(cx.theme().radius)
+            .rounded(px(ui::RADIUS))
             .overflow_hidden()
             // The mail surface is close to the light backgrounds: an edge.
             .border_1()
@@ -978,6 +988,9 @@ impl Render for Reader {
                                 div()
                                     .flex_1()
                                     .min_h_0()
+                                    // Room for the strip's hover fill.
+                                    .mx(px(-STRIP_INSET))
+                                    .px(px(STRIP_INSET))
                                     .overflow_hidden()
                                     .flex()
                                     .flex_col()

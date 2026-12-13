@@ -8,7 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{contrast, Palette};
+use super::{blend, contrast, Palette, CHIP_ALPHA};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -112,11 +112,14 @@ fn oklab_to_srgb(l: f32, a: f32, b: f32) -> [f32; 3] {
 
 /// Move `c`'s lightness away from the backgrounds (up in dark mode, down in
 /// light mode) in 0.005 steps until it is `min`:1 on all of them.
-fn fit(mut c: Lch, against: &[u32], min: f32, dark: bool) -> Lch {
+fn fit(c: Lch, against: &[u32], min: f32, dark: bool) -> Lch {
+    fit_to(c, dark, |c| against.iter().all(|bg| contrast(c, *bg) >= min))
+}
+
+/// `fit` until `ok` accepts the colour.
+fn fit_to(mut c: Lch, dark: bool, ok: impl Fn(u32) -> bool) -> Lch {
     let step = if dark { 0.005 } else { -0.005 };
-    while !against.iter().all(|bg| contrast(c.rgb(), *bg) >= min)
-        && (0. ..=1.).contains(&(c.0 + step))
-    {
+    while !ok(c.rgb()) && (0. ..=1.).contains(&(c.0 + step)) {
         c.0 += step;
     }
     c
@@ -144,7 +147,14 @@ pub fn derive(accent: Accent, dark: bool) -> Palette {
     let panes = [bg, chrome, selected];
 
     let fg = fit(tone(pick(0.94, 0.22), pick(0.006, 0.02)), &panes, 7., dark).rgb();
-    let muted_fg = fit(tone(pick(0.71, 0.50), pick(0.014, 0.016)), &panes, 4.5, dark).rgb();
+    // Also on a text field (the border colour) and on its own tint (a chip).
+    let muted_fg = fit(
+        tone(pick(0.71, 0.50), pick(0.014, 0.016)),
+        &[bg, chrome, selected, border],
+        4.5,
+        dark,
+    );
+    let muted_fg = fit_to(muted_fg, dark, |c| contrast(c, blend(c, bg, CHIP_ALPHA)) >= 4.5).rgb();
 
     // Text on the accent: near-black on a light accent (dark mode), white on
     // a deep one (light mode). The accent moves until both rules pass.

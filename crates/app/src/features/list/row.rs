@@ -260,7 +260,7 @@ fn content(row: &Row, height: f32, c: &Colors, build: impl FnOnce(Div) -> Div) -
         .gap_2()
         .pl(px(10.))
         .pr(px(10.))
-        .rounded(px(6.))
+        .rounded(px(ui::RADIUS))
         .when(row.selected, |d| d.bg(c.selection))
         .when(!row.selected, |d| d.hover(|d| d.bg(c.hover)))
         .when_some(row.account, |d, color| {

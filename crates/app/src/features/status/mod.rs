@@ -145,7 +145,7 @@ pub fn line(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
             .id(id)
             .flex_none()
             .px_1()
-            .rounded(px(4.))
+            .rounded(px(ui::RADIUS_SM))
             .cursor_pointer()
             .text_color(c.accent)
             .hover(|d| d.bg(c.hover))
