@@ -130,7 +130,7 @@ fn main() {
                 show: false,
                 focus: true,
                 window_bounds: Some(WindowBounds::centered(size(px(1360.), px(860.)), cx)),
-                window_min_size: Some(size(px(900.), px(560.))),
+                window_min_size: Some(size(px(900.), px(640.))),
                 ..TitleBar::window_options()
             };
             let first_page = pre.first_page;

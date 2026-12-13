@@ -5,8 +5,9 @@ use gpui_kit::{prelude::FluentBuilder, *};
 
 use super::nav::{self, Item};
 use crate::{
+    actions::ComposeNew,
     state::{AppState, Section},
-    theme::colors,
+    theme::{colors, Colors},
     ui,
 };
 
@@ -69,6 +70,30 @@ fn sign_in(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
             cx.stop_propagation();
             state.update(cx, |s, cx| s.add_account(cx));
         })
+}
+
+fn compose_button(c: &Colors) -> impl IntoElement {
+    div()
+        .id("sidebar-compose")
+        .flex_none()
+        .mx_2()
+        .mt_2()
+        .h(px(32.))
+        // With the border: the icon lines up with those of the rows below.
+        .px(px(7.))
+        .flex()
+        .items_center()
+        .gap_2()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(c.border)
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer()
+        .hover(|d| d.bg(c.hover))
+        .child(ui::icon("icons/tide-compose.svg", 16., c.fg))
+        .child(div().flex_1().child("Compose"))
+        .child(ui::key("c", c))
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(ComposeNew), cx))
 }
 
 /// Section heading with a chevron; a click collapses or expands the section.
@@ -146,6 +171,7 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
         .flex()
         .flex_col()
         .bg(c.chrome)
+        .child(compose_button(c))
         .child(
             div()
                 .id("sidebar-scroll")

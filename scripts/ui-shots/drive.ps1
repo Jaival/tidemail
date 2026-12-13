@@ -1,14 +1,17 @@
 # Drive tidemail: launch on a db copy with preset+mode, run steps, screenshot.
 # Usage: drive.ps1 -Preset tide -Mode dark -Name tide-dark -Steps "wait:1500|shot:list|send:j|wait:800|shot:reader"
 # Steps: send:<SendKeys string>, text:<literal text>, wait:<ms>, shot:<name>, click:<x>,<y> (window px), fg,
-#   wheel:<x>,<y>,<notches> (window px; negative scrolls down)
+#   wheel:<x>,<y>,<notches> (window px; negative scrolls down), rclick:<x>,<y>,
+#   sshot:<name> (from the screen: shows native menus, which shot misses)
+# -Size: window size in device px (900x640 logical at 125 % is 1125x800).
 # -Colors: preset (default) | accent | a theme name (midnight, graphite, fjord, forest, rose,
 #   high-contrast, paper-dark, daylight, linen, paper-light); used for both modes. -Accent "<hue>,<normal|muted>,<true|false>".
 # -UiFont / -MonoFont: font ids (src/fonts.rs); -PlainMono false shows plain text in the UI font.
 param([string]$Preset, [string]$Mode, [string]$Name, [string]$Steps,
       [string]$Exe = "target\release\tidemail.exe", [string]$BenchDb = "bench.db", [switch]$Fresh,
       [string]$Colors = "preset", [string]$Accent = "268,normal,true",
-      [string]$UiFont = "inter", [string]$MonoFont = "obel-mono", [string]$PlainMono = "true")
+      [string]$UiFont = "inter", [string]$MonoFont = "obel-mono", [string]$PlainMono = "true",
+      [string]$Size = "1440x900")
 $ErrorActionPreference = "Stop"
 $dir = "$env:TEMP\tidemail-shots\db"
 $out = "$env:TEMP\tidemail-shots\shots"
@@ -53,7 +56,8 @@ $h = $p.MainWindowHandle
 if ($h -eq 0) { throw "no window (exited: $($p.HasExited))" }
 function Fg { [W]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero); [W]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero); [W]::SetForegroundWindow($h) | Out-Null; Start-Sleep -Milliseconds 150 }
 Start-Sleep -Milliseconds 1500
-[W]::SetWindowPos($h, [IntPtr]::Zero, 40, 40, 1440, 900, 0x0044) | Out-Null
+$cw, $ch = $Size.Split("x")
+[W]::SetWindowPos($h, [IntPtr]::Zero, 40, 40, [int]$cw, [int]$ch, 0x0044) | Out-Null
 Start-Sleep -Milliseconds 300
 Fg
 function Shot($n) {
@@ -62,6 +66,13 @@ function Shot($n) {
   $bmp = New-Object System.Drawing.Bitmap ($r.R - $r.L), ($r.B - $r.T)
   $g = [System.Drawing.Graphics]::FromImage($bmp); $dc = $g.GetHdc()
   [W]::PrintWindow($h, $dc, 2) | Out-Null; $g.ReleaseHdc($dc)
+  $f = "$out\$Name-$n.png"; $bmp.Save($f); $g.Dispose(); $bmp.Dispose(); Write-Output $f
+}
+function ScreenShot($n) {
+  $r = New-Object W+RECT; [W]::GetWindowRect($h, [ref]$r) | Out-Null
+  $bmp = New-Object System.Drawing.Bitmap ($r.R - $r.L), ($r.B - $r.T)
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $g.CopyFromScreen($r.L, $r.T, 0, 0, $bmp.Size)
   $f = "$out\$Name-$n.png"; $bmp.Save($f); $g.Dispose(); $bmp.Dispose(); Write-Output $f
 }
 foreach ($s in $Steps.Split("|")) {
@@ -76,6 +87,10 @@ foreach ($s in $Steps.Split("|")) {
     "click" { $x, $y = $v.Split(","); $r = New-Object W+RECT; [W]::GetWindowRect($h, [ref]$r) | Out-Null
               [W]::SetCursorPos($r.L + [int]$x, $r.T + [int]$y) | Out-Null; Start-Sleep -Milliseconds 80
               [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 200 }
+    "rclick" { $x, $y = $v.Split(","); $r = New-Object W+RECT; [W]::GetWindowRect($h, [ref]$r) | Out-Null
+              [W]::SetCursorPos($r.L + [int]$x, $r.T + [int]$y) | Out-Null; Start-Sleep -Milliseconds 80
+              [W]::mouse_event(8, 0, 0, 0, [UIntPtr]::Zero); [W]::mouse_event(16, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 400 }
+    "sshot" { ScreenShot $v }
     "wheel" { $x, $y, $n = $v.Split(","); $r = New-Object W+RECT; [W]::GetWindowRect($h, [ref]$r) | Out-Null
               [W]::SetCursorPos($r.L + [int]$x, $r.T + [int]$y) | Out-Null; Start-Sleep -Milliseconds 80
               [W]::mouse_event(0x800, 0, 0, 120 * [int]$n, [UIntPtr]::Zero); Start-Sleep -Milliseconds 300 }

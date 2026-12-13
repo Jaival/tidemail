@@ -1,16 +1,20 @@
 //! Win32 glue GPUI does not offer on Windows: hide/show of the main window,
-//! DWM cloaking for the first-frame reveal, and the process start time.
+//! DWM cloaking for the first-frame reveal, native popup menus, and the
+//! process start time.
 
 use gpui_kit::Window;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::{
-    Foundation::{FILETIME, HWND},
+    Foundation::{FILETIME, HWND, POINT},
     Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK},
     System::{
         SystemInformation::GetSystemTimePreciseAsFileTime,
         Threading::{GetCurrentProcess, GetProcessTimes},
     },
-    UI::WindowsAndMessaging::{ShowWindow, SW_HIDE, SW_SHOWNA},
+    UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, ShowWindow, TrackPopupMenuEx,
+        MF_SEPARATOR, MF_STRING, SW_HIDE, SW_SHOWNA, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    },
 };
 
 pub fn hwnd(window: &Window) -> HWND {
@@ -47,6 +51,36 @@ pub fn hide(hwnd: HWND) {
 pub fn show(window: &Window) {
     show_no_activate(hwnd(window));
     window.activate_window();
+}
+
+/// A native menu at the mouse (screen position, so no scaling maths); it
+/// draws above the reader's webview. `items`: text ("Copy\tCtrl+C") and id, 0
+/// for a separator. Returns the id picked. Blocks in a nested message loop
+/// until it closes; call it outside any GPUI update.
+pub fn context_menu(owner: HWND, items: &[(&str, u32)]) -> Option<u32> {
+    unsafe {
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            return None;
+        }
+        for (text, id) in items {
+            let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+            let kind = if *id == 0 { MF_SEPARATOR } else { MF_STRING };
+            AppendMenuW(menu, kind, *id as usize, wide.as_ptr());
+        }
+        let mut at = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut at);
+        let picked = TrackPopupMenuEx(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            at.x,
+            at.y,
+            owner,
+            std::ptr::null(),
+        );
+        DestroyMenu(menu);
+        (picked != 0).then_some(picked as u32)
+    }
 }
 
 fn filetime_ms(t: FILETIME) -> f64 {

@@ -11,14 +11,14 @@ use std::{
 };
 
 use futures::StreamExt;
-use gpui_kit::component::ActiveTheme;
+use gpui_kit::component::{tooltip::Tooltip, ActiveTheme};
 use gpui_kit::{prelude::FluentBuilder, *};
 use tidemail_db::{
     read, types::Body, types::DraftRow, types::MessageMeta, types::SendState, types::ThreadDetail, write,
 };
 
 use crate::{
-    actions::{Archive, PickLabel, PickMove, ToggleStar, Trash},
+    actions::{Archive, Forward, PickLabel, PickMove, Reply, ReplyAll, ToggleStar, Trash},
     features::compose::Compose,
     fonts::Fonts,
     format,
@@ -30,6 +30,8 @@ use crate::{
 use host::Host;
 use text::TextBody;
 
+/// Below this window height a reply hides the message strip, in px.
+const STRIP_WITH_REPLY: f32 = 760.0;
 /// Widest the message column gets, in px.
 const COLUMN_MAX: f32 = 760.0;
 
@@ -211,13 +213,16 @@ impl Reader {
         let parent = crate::win::hwnd(window);
         cx.spawn(async move |this, cx| {
             while let Some(text) = menus.next().await {
-                match host::context_menu(parent) {
-                    Some(host::MenuItem::Copy) if !text.is_empty() => {
+                const COPY: u32 = 1;
+                const SELECT_ALL: u32 = 2;
+                let items = [("Copy\tCtrl+C", COPY), ("Select all\tCtrl+A", SELECT_ALL)];
+                match crate::win::context_menu(parent, &items) {
+                    Some(COPY) if !text.is_empty() => {
                         let _ = this.update(cx, |_, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(text))
                         });
                     }
-                    Some(host::MenuItem::SelectAll) => {
+                    Some(SELECT_ALL) => {
                         let _ = this.update(cx, |this, cx| this.select_all(cx));
                     }
                     _ => {}
@@ -546,6 +551,30 @@ impl Reader {
             .flex_none()
             .items_center()
             .gap_0p5()
+            // The main action: the only one with a word.
+            .child(
+                div()
+                    .id("reply")
+                    .h(px(28.))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(c.border)
+                    .text_size(px(ui::TEXT_SM))
+                    .font_weight(FontWeight::MEDIUM)
+                    .cursor_pointer()
+                    .hover(|d| d.bg(c.hover))
+                    .child(ui::icon("icons/tide-reply.svg", 16., c.fg))
+                    .child("Reply")
+                    .tooltip(|window, cx| Tooltip::new("Reply  r").build(window, cx))
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(Reply), cx)),
+            )
+            .child(button!("reply-all", "icons/tide-replyall.svg", "Reply all  a", ReplyAll))
+            .child(button!("forward", "icons/tide-forward.svg", "Forward  f", Forward))
+            .child(div().w(px(12.)).flex_none())
             .child(button!("archive", "icons/tide-archive.svg", "Archive  e", Archive))
             .child(button!("trash", "icons/tide-trash.svg", "Trash  #", Trash))
             .child(button!("star", star, star_color, "Star  s", ToggleStar))
@@ -586,20 +615,14 @@ impl Reader {
             .flex()
             .flex_col()
             .gap_2()
+            .child(self.toolbar(detail.thread.is_starred, cx))
             .child(
                 div()
-                    .flex()
-                    .items_start()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(ui::TEXT_XL))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(subject),
-                    )
-                    .child(self.toolbar(detail.thread.is_starred, cx)),
+                    .line_clamp(2)
+                    .text_ellipsis()
+                    .text_size(px(ui::TEXT_XL))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(subject),
             )
             .when(!chips.is_empty(), |d| {
                 d.child(div().flex().flex_wrap().gap_1().children(chips))
@@ -718,7 +741,7 @@ impl Reader {
                             .flex_none()
                             .text_size(px(ui::TEXT_SM))
                             .text_color(c.muted_fg)
-                            .child(format::list_date(m.internal_date)),
+                            .child(format::message_date(m.internal_date)),
                     ),
             )
             .when(show_images, |d| {
@@ -835,7 +858,7 @@ impl Reader {
         let c = colors(cx);
         let area = div()
             .flex_1()
-            .min_h(px(if self.compose_here() { 120. } else { 0. }))
+            .min_h_0()
             .rounded(cx.theme().radius)
             .overflow_hidden()
             // The mail surface is close to the light backgrounds: an edge.
@@ -929,6 +952,7 @@ impl Render for Reader {
             .as_ref()
             .filter(|_| self.compose_here())
             .map(|(c, _)| c.clone());
+        let strip = compose.is_none() || window.viewport_size().height >= px(STRIP_WITH_REPLY);
         // Header and body share one centred column (Command's reader is full width).
         div()
             .size_full()
@@ -949,9 +973,18 @@ impl Render for Reader {
                             .pb_4()
                             .flex()
                             .flex_col()
-                            .child(self.strip(&detail, cx))
-                            .children(open.map(|m| self.meta(&m, cx)))
-                            .child(self.body_area(cx))
+                            // The message gives way to a reply, never the form.
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_hidden()
+                                    .flex()
+                                    .flex_col()
+                                    .when(strip, |d| d.child(self.strip(&detail, cx)))
+                                    .children(open.map(|m| self.meta(&m, cx)))
+                                    .child(self.body_area(cx)),
+                            )
                             // Draft replies to this thread (hidden while one is open here).
                             .when(compose.is_none(), |d| {
                                 d.children(detail.drafts.iter().map(|dr| self.draft_block(dr, cx)))
@@ -959,11 +992,13 @@ impl Render for Reader {
                             // Reply / forward: the body above shrinks (the
                             // webview follows its bounds).
                             .when_some(compose, |d, compose| {
+                                let form = compose.read(cx).min_height();
                                 d.child(
                                     div()
                                         .flex_none()
                                         .h(relative(0.5))
-                                        .min_h(px(260.))
+                                        // Plus the padding above the form.
+                                        .min_h(px(form + 12.))
                                         .pt_3()
                                         .child(compose),
                                 )

@@ -57,7 +57,25 @@ pub fn icon_button_in(
         .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
 }
 
-/// Keys as small boxes, then the description: `[j] [k] Move`.
+/// A key as a small box.
+pub fn key(k: &'static str, c: &Colors) -> Div {
+    div()
+        .px_1()
+        .min_w(px(16.))
+        .h(px(16.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(c.border)
+        .text_size(px(TEXT_XS))
+        .text_color(c.fg)
+        .child(k)
+}
+
+/// Keys as small boxes, then the description: `[Ctrl] [K] Commands`.
 pub fn key_hint(keys: &[&'static str], text: &'static str, cx: &App) -> Div {
     let c = colors(cx);
     div()
@@ -67,20 +85,7 @@ pub fn key_hint(keys: &[&'static str], text: &'static str, cx: &App) -> Div {
         .gap_1()
         .text_size(px(TEXT_XS))
         .text_color(c.muted_fg)
-        .children(keys.iter().map(|k| {
-            div()
-                .px_1()
-                .min_w(px(16.))
-                .h(px(16.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(4.))
-                .border_1()
-                .border_color(c.border)
-                .text_color(c.fg)
-                .child(*k)
-        }))
+        .children(keys.iter().map(|k| key(k, c)))
         .child(div().ml_0p5().child(text))
 }
 

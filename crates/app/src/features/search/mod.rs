@@ -298,6 +298,10 @@ impl Results {
                             this.move_to(ix, true, cx);
                         }
                     }))
+                    .on_mouse_down(MouseButton::Right, {
+                        let (state, thread) = (self.state.clone(), hit.thread.clone());
+                        move |_, window, cx| row::menu(&state, &thread, window, cx)
+                    })
                     .into_any_element()
             })
             .collect()

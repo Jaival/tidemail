@@ -275,6 +275,10 @@ impl ThreadList {
                     this.open_index(ix, cx)
                 }
             }))
+            .on_mouse_down(MouseButton::Right, {
+                let (state, thread) = (self.state.clone(), row.clone());
+                move |_, window, cx| row::menu(&state, &thread, window, cx)
+            })
             .into_any_element()
     }
 }

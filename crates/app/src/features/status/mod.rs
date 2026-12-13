@@ -64,6 +64,12 @@ fn describe(s: &SyncStatus, peaks: &Peaks, now_ms: i64) -> (String, Option<u8>) 
         format!("{} not sent", plural(s.failed_sends.len(), "message"))
     } else if !s.failed_actions.is_empty() {
         format!("{} failed", plural(s.failed_actions.len(), "action"))
+    } else if any(AccountSyncState::AuthError) {
+        match (s.pending_sends as usize, s.pending_actions as usize) {
+            (0, 0) => "Sign-in needed".into(),
+            (0, n) => format!("Sign-in needed · {} waiting", plural(n, "action")),
+            (n, _) => format!("Sign-in needed · {} waiting", plural(n, "message")),
+        }
     } else if s.queued_offline > 0 {
         format!("{} queued (offline)", plural(s.queued_offline as usize, "message"))
     } else if s.pending_sends > 0 {
@@ -82,8 +88,6 @@ fn describe(s: &SyncStatus, peaks: &Peaks, now_ms: i64) -> (String, Option<u8>) 
         );
     } else if any(AccountSyncState::Offline) {
         "Offline".into()
-    } else if any(AccountSyncState::AuthError) {
-        "Sign-in needed".into()
     } else if let Some(b) = s
         .accounts
         .iter()
@@ -114,12 +118,15 @@ enum Fix {
     RetrySends,
     /// Open the first failed message in compose (it leaves the queue).
     EditSend,
+    /// Google sign-in in the browser.
+    SignIn,
 }
 
 /// One status line with a progress bar under it; a click on the text opens the
 /// Sync details. With failed sends it shows Retry and Edit; with failed
-/// actions Retry and Dismiss. Retry and Dismiss call the engine for every
-/// failed item (the engine reports the new status).
+/// actions Retry and Dismiss; else Sign in when Google refused a token. Retry
+/// and Dismiss call the engine for every failed item (the engine reports the
+/// new status).
 pub fn line(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
     let c = colors(cx);
     let st = state.read(cx);
@@ -132,9 +139,11 @@ pub fn line(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
         let ids = match fix {
             Fix::RetrySends | Fix::EditSend => sends.clone(),
             Fix::RetryActions | Fix::DismissActions => actions.clone(),
+            Fix::SignIn => Vec::new(),
         };
         div()
             .id(id)
+            .flex_none()
             .px_1()
             .rounded(px(4.))
             .cursor_pointer()
@@ -146,6 +155,10 @@ pub fn line(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
                     state.update(cx, |s, cx| s.take_back_send(id, cx));
                     return;
                 }
+                if let Fix::SignIn = fix {
+                    state.update(cx, |s, cx| s.add_account(cx));
+                    return;
+                }
                 let (engine, ids) = (engine.clone(), ids.clone());
                 cx.background_spawn(async move {
                     for id in ids {
@@ -153,7 +166,7 @@ pub fn line(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
                             Fix::RetryActions => engine.retry_failed(id),
                             Fix::DismissActions => engine.dismiss_failed(id),
                             Fix::RetrySends => engine.retry_send(id),
-                            Fix::EditSend => Ok(()),
+                            Fix::EditSend | Fix::SignIn => Ok(()),
                         };
                         if let Err(e) = result {
                             eprintln!("tidemail: retry {id}: {e}");
@@ -165,8 +178,11 @@ pub fn line(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
     };
     let (text, percent) = describe(s, &st.status_peaks, tidemail_db::now_ms());
     let failed = !sends.is_empty() || !actions.is_empty();
+    let refused = s.accounts.iter().any(|a| a.state == AccountSyncState::AuthError);
     let line = div()
         .flex()
+        // The sidebar is narrow: the buttons go under a long text.
+        .flex_wrap()
         .items_center()
         .gap_1()
         .text_size(px(ui::TEXT_XS))
@@ -191,6 +207,7 @@ pub fn line(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
             (true, false) => d
                 .child(button("status-retry", "Retry", Fix::RetryActions))
                 .child(button("status-dismiss", "Dismiss", Fix::DismissActions)),
+            (true, true) if refused => d.child(button("status-sign-in", "Sign in", Fix::SignIn)),
             (true, true) => d,
         });
     // The bar keeps its place when there is nothing to show, so the text does
@@ -298,6 +315,20 @@ mod tests {
             error: "x".into(),
         });
         assert_eq!(text(&s, 9), "1 message not sent");
+    }
+
+    #[test]
+    fn refused_sign_in_comes_before_the_queue() {
+        let refused = account(AccountSyncState::AuthError, Some(1));
+        let mut s = status(vec![refused], 0, 0);
+        assert_eq!(text(&s, 9), "Sign-in needed");
+        s.pending_actions = 2;
+        assert_eq!(text(&s, 9), "Sign-in needed · 2 actions waiting");
+        s.pending_sends = 1;
+        s.queued_offline = 1;
+        assert_eq!(text(&s, 9), "Sign-in needed · 1 message waiting");
+        s.failed_actions = status(vec![], 0, 1).failed_actions;
+        assert_eq!(text(&s, 9), "1 action failed");
     }
 
     #[test]
