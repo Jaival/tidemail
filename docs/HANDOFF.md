@@ -46,7 +46,7 @@ Reported by the user or read back from Gmail with the Gmail connector.
 
 Plans 015 and 016 are merged (PRs #13 and #14, 2026-12-13).
 
-1. Phase 4 (inbox groups, projects): designed 2026-12-13, `docs/adr/0005-projects-and-inbox-groups.md`. Slice 1 (inbox groups) is on branch `inbox-groups`, see Done. Next: slice 2, "Archive all", with an "Archive" list in the navigation (archived mail is only reachable by search today; proposed to the user, not yet confirmed).
+1. Phase 4 (inbox groups, projects): designed 2026-12-13, `docs/adr/0005-projects-and-inbox-groups.md`. Slice 1 (inbox groups) is on branch `inbox-groups`, see Done. Next: slice 2, "Archive all", with an "Archive" list in the navigation (archived mail is only reachable by search and labels today; confirmed by the user 2026-12-13).
 2. Plan 014: on or after 2026-12-19, sync must still work without a new sign-in (Testing tokens expired after 7 days). Then set plan 014 DONE. Does not block Phase 4.
 3. By eye, the user, on real mail: the UI of plans 015 and 016 was checked on fake mail only.
 

@@ -54,6 +54,8 @@ most 10,000 labels.
 - "Archive all" archives every thread of a view. Its confirmation shows the
   numbers and offers "Older than 30 days" (first) and "All". It can be undone.
   Like `e`, it archives in Gmail too, through the action queue; it deletes nothing.
+- The navigation gets an "Archive" list: received mail that is not in the inbox,
+  Trash or Spam. Without it, archived mail is only reachable by search and labels.
 
 ### Projects
 
@@ -123,7 +125,7 @@ most 10,000 labels.
 Each is usable alone.
 
 1. Groups: computation, tabs, `1` `2` `3`, `t`, numbers, notifications.
-2. Archive all in a view.
+2. Archive all in a view, and the Archive list.
 3. Labels in sync: create, rename, delete, hide; remove labels deleted in Gmail
    (today they stay in the sidebar).
 4. Projects: navigation, `p`, `g p`, end, delete, label to project, row tag.
