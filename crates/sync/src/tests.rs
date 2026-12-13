@@ -795,6 +795,26 @@ async fn failing_action_backs_off_then_fails_and_gmail_state_returns() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn action_on_a_thread_gone_from_gmail_is_dropped_and_the_thread_goes() {
+    let h = backfilled().await;
+    let t = thread_id(&h.ro, "t0");
+    // Gone in Gmail, and the sync has not heard of it yet.
+    h.gmail.st().msgs.retain(|m| m.thread_id != "t0");
+    h.gmail.st().fail_modify = Some(ApiError::NotFound);
+    h.engine
+        .apply_action(ActionRequest {
+            thread_ids: vec![t],
+            kind: ActionKind::MarkRead,
+        })
+        .unwrap();
+    secs(7).await;
+    let st = h.engine.status();
+    assert_eq!((st.pending_actions, st.failed_actions.len()), (0, 0));
+    assert_eq!(h.gmail.st().modify_calls.len(), 1);
+    until(|| count(&h.ro, "SELECT count(*) FROM threads WHERE gmail_id = 't0'") == 0).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn dismiss_failed_restores_gmail_state() {
     let h = backfilled().await;
     let t = thread_id(&h.ro, "t0");
@@ -1069,6 +1089,33 @@ async fn new_account_lists_only_the_window_and_settings_extend_it() {
     until(|| count(&h.ro, "SELECT count(*) FROM messages") == 30).await;
     until(|| backfill_done(&h.ro)).await;
     assert_eq!(h.engine.status().accounts[0].backfill, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn label_changes_on_mail_older_than_the_window_do_not_download_it() {
+    let g = FakeGmail::new();
+    let now = tidemail_db::now_ms();
+    let day = 86_400_000;
+    for i in 0..60 {
+        g.add(msg(i, i, &["INBOX", "UNREAD"], 0, now - 400 * day));
+    }
+    g.add(msg(900, 900, &["INBOX", "UNREAD"], 0, now - day));
+    let h = setup(window_cfg(), true, g);
+    until(|| backfill_done(&h.ro)).await;
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM messages"), 1);
+
+    // "Mark all as read" in Gmail, then new mail.
+    for i in (0..60).chain([900]) {
+        h.gmail.modify_thread(&format!("t{i}"), &[], &["UNREAD"]);
+    }
+    h.gmail.add(msg(901, 901, &["INBOX", "UNREAD"], 0, now));
+    until(|| count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id = 'm901'") == 1).await;
+    secs(20).await;
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM messages"), 2);
+    assert_eq!(
+        count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id = 'm900' AND is_unread = 0"),
+        1
+    );
 }
 
 #[tokio::test(start_paused = true)]

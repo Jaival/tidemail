@@ -39,8 +39,8 @@ fn map_err(e: gm::Error) -> ApiError {
     }
 }
 
-/// Like `map_err`; 404 is `ApiError::NotFound` (drafts).
-fn map_draft_err(e: gm::Error) -> ApiError {
+/// Like `map_err`; 404 is `ApiError::NotFound` (drafts, threads).
+fn map_gone_err(e: gm::Error) -> ApiError {
     match e {
         gm::Error::Api { status: 404, .. } => ApiError::NotFound,
         e => map_err(e),
@@ -51,7 +51,7 @@ fn map_draft_err(e: gm::Error) -> ApiError {
 fn map_send_err(e: gm::Error) -> ApiError {
     match e {
         gm::Error::Http(e) if !e.is_connect() => ApiError::MaybeSent(e.to_string()),
-        e => map_draft_err(e),
+        e => map_gone_err(e),
     }
 }
 
@@ -335,7 +335,7 @@ impl GmailApi for Api {
             .modify_thread(thread_id, &add, &remove)
             .await
             .map(drop)
-            .map_err(map_err)
+            .map_err(map_gone_err)
     }
 
     async fn threads_trash(&self, thread_id: &str) -> ApiResult<()> {
@@ -343,7 +343,7 @@ impl GmailApi for Api {
             .trash_thread(thread_id)
             .await
             .map(drop)
-            .map_err(map_err)
+            .map_err(map_gone_err)
     }
 
     async fn threads_untrash(&self, thread_id: &str) -> ApiResult<()> {
@@ -351,7 +351,7 @@ impl GmailApi for Api {
             .untrash_thread(thread_id)
             .await
             .map(drop)
-            .map_err(map_err)
+            .map_err(map_gone_err)
     }
 
     async fn drafts_list(&self) -> ApiResult<Vec<RemoteDraft>> {
@@ -387,7 +387,7 @@ impl GmailApi for Api {
             .0
             .update_draft(id, raw, thread_id)
             .await
-            .map_err(map_draft_err)?;
+            .map_err(map_gone_err)?;
         Ok(to_draft(d))
     }
 
@@ -410,7 +410,7 @@ impl GmailApi for Api {
     }
 
     async fn drafts_delete(&self, id: &str) -> ApiResult<()> {
-        match self.0.delete_draft(id).await.map_err(map_draft_err) {
+        match self.0.delete_draft(id).await.map_err(map_gone_err) {
             Err(ApiError::NotFound) => Ok(()),
             other => other,
         }

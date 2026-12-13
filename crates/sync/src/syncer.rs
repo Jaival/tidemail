@@ -537,7 +537,7 @@ impl AccountLoop {
             |r| r.get(0),
         )?;
         let Some(start) = start else { return Ok(()) };
-        let mut changed = BTreeSet::new();
+        let mut relabelled = BTreeSet::new();
         let mut added = BTreeSet::new();
         let mut deleted = BTreeSet::new();
         let newest;
@@ -547,9 +547,8 @@ impl AccountLoop {
                 Err(ApiError::HistoryExpired) => return self.full_diff(api).await,
                 Err(e) => return Err(e.into()),
                 Ok(p) => {
-                    added.extend(p.added.iter().cloned());
-                    changed.extend(p.added);
-                    changed.extend(p.label_changed);
+                    added.extend(p.added);
+                    relabelled.extend(p.label_changed);
                     deleted.extend(p.deleted);
                     token = p.next_page_token;
                     if token.is_none() {
@@ -566,9 +565,22 @@ impl AccountLoop {
         } else {
             Vec::new()
         };
-        let fetch: Vec<String> = changed.difference(&deleted).cloned().collect();
+        // A label change on mail that is not stored is not news: the mail is
+        // older than the window, or the backfill still has to list it. "Mark
+        // all as read" in Gmail reports every old message.
+        let mut changed = added;
+        changed.extend(self.known(relabelled)?);
+        // Newest first: new mail must not wait for a long list of changes.
+        let fetch: Vec<String> =
+            changed.iter().rev().filter(|id| !deleted.contains(*id)).cloned().collect();
         let deleted: Vec<String> = deleted.into_iter().collect();
-        self.apply_remote(api, &fetch, &deleted).await?;
+        self.apply_remote(api, &[], &deleted).await?;
+        if fetch.len() > BATCH {
+            self.inner.set_state(self.id, AccountSyncState::Syncing);
+        }
+        for chunk in fetch.chunks(BATCH) {
+            self.apply_remote(api, chunk, &[]).await?;
+        }
         self.set_history(&newest)?;
         if !unseen.is_empty() {
             let mail = self.new_inbox_mail(&unseen)?;
@@ -588,6 +600,19 @@ impl AccountLoop {
         for id in ids {
             if !st.exists(params![self.id, id])? {
                 out.push(id.clone());
+            }
+        }
+        Ok(out)
+    }
+
+    /// The ids that are stored, as mail or as a draft's message.
+    fn known(&self, ids: BTreeSet<String>) -> Result<Vec<String>> {
+        let unknown: HashSet<String> = self.unknown(ids.iter())?.into_iter().collect();
+        let conn = lock(&self.db);
+        let mut out = Vec::new();
+        for id in ids {
+            if !unknown.contains(&id) || drafts::is_draft_message(&conn, self.id, &id)? {
+                out.push(id);
             }
         }
         Ok(out)

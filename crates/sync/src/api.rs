@@ -8,7 +8,8 @@
 //!   units/user/s) and only return `ApiError::RateLimited` when giving up.
 //! - Return `ApiError::Offline` for transport errors, `ApiError::Auth` for
 //!   401 / revoked tokens, `ApiError::HistoryExpired` for 404 on `history.list`,
-//!   `ApiError::NotFound` for 404 on `drafts.update` / `drafts.send`.
+//!   `ApiError::NotFound` for 404 on `drafts.update` / `drafts.send` and on
+//!   the `threads.*` calls.
 //! - `drafts_send` returns `ApiError::MaybeSent` for a transport error after
 //!   the connection was made.
 //! - `get_messages` takes at most 50 ids (one batch request). Ids that Gmail
@@ -37,7 +38,7 @@ pub enum ApiError {
     HistoryExpired,
     #[error("rate limited")]
     RateLimited,
-    /// 404 on a draft (deleted or sent elsewhere).
+    /// 404 on a draft (deleted or sent elsewhere) or a thread (deleted).
     #[error("not found")]
     NotFound,
     /// Gmail is not set up (`config.toml` missing or invalid).
