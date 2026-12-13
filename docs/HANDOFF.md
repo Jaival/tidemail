@@ -42,11 +42,11 @@ Reported by the user or read back from Gmail with the Gmail connector.
 
 ## Next
 
-Order decided 2026-12-11.
+Plans 015 and 016 are merged (PRs #13 and #14, 2026-12-13).
 
-1. Plan 014: on or after 2026-12-19, sync must still work without a new sign-in (Testing tokens expired after 7 days). Then set plan 014 DONE.
-2. Plan 015 is done, bench included: merge `reply-fits-mouse-paths`.
-3. Plan 016 is done on branch `ui-polish`, on top of `reply-fits-mouse-paths`: clippy, tests and captures on fake mail pass (light mode; Command and Tide at 900x640 and 1152x720). Merge after plan 015.
+1. Phase 4 (inbox groups, projects): designed 2026-12-13, `docs/adr/0005-projects-and-inbox-groups.md`. No code yet. Slice 1 is planned in `plans/019-inbox-groups.md`; start it when the user approves that plan.
+2. Plan 014: on or after 2026-12-19, sync must still work without a new sign-in (Testing tokens expired after 7 days). Then set plan 014 DONE. Does not block Phase 4.
+3. By eye, the user, on real mail: the UI of plans 015 and 016 was checked on fake mail only.
 
 ## Open decisions
 
@@ -69,5 +69,5 @@ Closed 2026-12-11: compose stays Markdown with buttons (ADR 0004). Gmail 503 err
 
 - Issue #7, `crates/sync/src/outbox.rs`, `crates/sync/src/drafts.rs`
 - `plans/done/012-real-gmail-check-and-idempotent-send.md`, `plans/014-oauth-app-in-production.md`
-- `docs/adr/0004-compose-and-drafts.md`
+- `docs/adr/0005-projects-and-inbox-groups.md`, `docs/adr/0004-compose-and-drafts.md`
 - `docs/SPEC.md`

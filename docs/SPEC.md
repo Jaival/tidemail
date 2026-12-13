@@ -60,7 +60,11 @@ Both the app and `bench` take `--db <path>`. The fake mailbox lives in `bench.db
 6. **Keyboard first:** `j/k` next/prev, `Enter` open, `e` archive, `#` trash, `s` star, `l` label, `u` mark unread, `Shift+U` mark all read in the view, `F5` sync now, `/` search, `Ctrl+K` command palette, `g i` go to inbox. Show shortcuts in the palette.
 7. **Theme:** dark + light for every preset (own palettes, not the `gpui-component` defaults). Follow the Windows setting; manual override in the Ctrl+K palette. The mail body is always on a light surface.
 8. **Compose / reply / forward (Phase 3):** plain text + simple rich text (Markdown, with a formatting button row and Ctrl+B / Ctrl+I), sent through a Gmail draft and `drafts.send` (raw RFC 822). Drafts saved locally first. Detailed design: `docs/adr/0004-compose-and-drafts.md`.
-9. **Later phase (Phase 4):** projects (user-defined groups of threads) and automatic classification. Not designed yet; grilled at the start of Phase 4.
+9. **Inbox groups and projects (Phase 4).** Detailed design: `docs/adr/0005-projects-and-inbox-groups.md`.
+   - The inbox has three tabs: Main, Updates, Bulk (`1` `2` `3`). The group comes from the user's choice for the sender or domain (`t`), then from whom the user has written to, then from Gmail's category. A star or an own reply puts a thread in Main. The Inbox count and the notifications cover Main only.
+   - "Archive all" for a view, with "Older than 30 days" and "All".
+   - A project is a group of threads for one topic that can end, stored as the Gmail label `Projects/<name>` (`p`, `g p`). A thread is in zero or one project.
+   - Confirmed rules put mail of a sender or domain in a project; everything else is a suggestion. Mail text never leaves the PC for this.
 
 **Tray:** the app keeps running in the system tray.
 - Closing the window hides it (`on_window_should_close` returns false and hides the window with Win32 `ShowWindow`; GPUI has no hide on Windows). Sync keeps running while hidden.
@@ -142,7 +146,7 @@ Rules for Phase 1G-B:
 
 **Phase 3 – Compose, reply, drafts.** Design decided 2026-11-24: `docs/adr/0004-compose-and-drafts.md` (editor, drafts sync, send queue, spell check, build slices).
 
-**Phase 4 – Projects and classification.** Starts with its own grilling session.
+**Phase 4 – Inbox groups and projects.** Design decided 2026-12-13: `docs/adr/0005-projects-and-inbox-groups.md` (counts of the real mailbox, rules, five build slices).
 
 At the end of each phase: `cargo build --release`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `bench`. Update `docs/HANDOFF.md`.
 
