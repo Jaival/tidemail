@@ -26,6 +26,8 @@ Phase 3 goes to `main` with PR #4 (2026-12-12). History of every phase (benches,
 
 - Plan 015 (2026-12-12, branch `reply-fits-mouse-paths`): a reply always shows Send and three lines of text, the list gives way in a narrow window, buttons for Compose / Reply / Reply all / Forward, clickable hint bar, From by keyboard, time on the open message, "Sign-in needed" before the queue, right-click menu on thread rows and search results. Checked by captures on fake mail in both presets at 900x640 and 1152x720. Bench (2026-12-13, on `ui-polish`, so with plan 016): j/k p95 6-15 ms on a quiet PC (budget 50). Cold launch and scrolling miss their budgets in some launches, for `main` (`a635333`) as well: in 16 launches each, run in turns, 3 of `main` and 3 of `ui-polish` dropped frames, and 2 against 1 took over 400 ms. "Search per keystroke" p95 varied between 10 and 42 ms. One `bench-all` run stopped in the app part; its error text was not kept, and it did not come back in 38 later launches.
 
+- Phase 4 slice 1, inbox groups (2026-12-13, branch `inbox-groups`, plan 019, migration 0018): tabs Main / Updates / Bulk, `1` `2` `3`, `t` sets the group of a sender or domain (Ctrl+Z undoes), the Inbox number and notifications cover Main only. The group is one more `thread_labels` key, written by `write::recompute_thread`; list queries are unchanged. The first start sorts stored mail once: 0.2-0.4 s on the 50,000-message `bench.db`. Also fixed: a click on a toast opened the thread under it. Checked by captures on fake mail in both presets, light and dark. Not yet tried on the real mailbox. Bench, three rounds in turns with `main` (`c5e91df`): no difference; cold launch misses 400 ms for both while the PC is busy, and the last round of this branch passes every budget. After the migration an older exe refuses the database.
+
 ## Plan 012 Phase A results (real account, 2026-12-11)
 
 Reported by the user or read back from Gmail with the Gmail connector.
@@ -42,11 +44,11 @@ Reported by the user or read back from Gmail with the Gmail connector.
 
 ## Next
 
-Order decided 2026-12-11.
+Plans 015 and 016 are merged (PRs #13 and #14, 2026-12-13).
 
-1. Plan 014: on or after 2026-12-19, sync must still work without a new sign-in (Testing tokens expired after 7 days). Then set plan 014 DONE.
-2. Plan 015 is done, bench included: merge `reply-fits-mouse-paths`.
-3. Plan 016 is done on branch `ui-polish`, on top of `reply-fits-mouse-paths`: clippy, tests and captures on fake mail pass (light mode; Command and Tide at 900x640 and 1152x720). Merge after plan 015.
+1. Phase 4 (inbox groups, projects): designed 2026-12-13, `docs/adr/0005-projects-and-inbox-groups.md`. Slice 1 (inbox groups) is on branch `inbox-groups`, see Done. Next: slice 2, "Archive all", with an "Archive" list in the navigation (archived mail is only reachable by search and labels today; confirmed by the user 2026-12-13).
+2. Plan 014: on or after 2026-12-19, sync must still work without a new sign-in (Testing tokens expired after 7 days). Then set plan 014 DONE. Does not block Phase 4.
+3. By eye, the user, on real mail: the UI of plans 015 and 016 was checked on fake mail only.
 
 ## Open decisions
 
@@ -69,5 +71,5 @@ Closed 2026-12-11: compose stays Markdown with buttons (ADR 0004). Gmail 503 err
 
 - Issue #7, `crates/sync/src/outbox.rs`, `crates/sync/src/drafts.rs`
 - `plans/done/012-real-gmail-check-and-idempotent-send.md`, `plans/014-oauth-app-in-production.md`
-- `docs/adr/0004-compose-and-drafts.md`
+- `docs/adr/0005-projects-and-inbox-groups.md`, `docs/adr/0004-compose-and-drafts.md`
 - `docs/SPEC.md`

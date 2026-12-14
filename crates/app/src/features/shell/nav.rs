@@ -1,7 +1,7 @@
 //! Navigation model, drawn by `sidebar` and `tabs`.
 
 use gpui_kit::{Hsla, SharedString};
-use tidemail_db::types::View;
+use tidemail_db::types::{InboxGroup, View};
 
 use crate::{
     format,
@@ -13,15 +13,20 @@ type IconPair = [&'static str; 2];
 
 /// Unified mailboxes, and each account's sub-mailboxes (first one is the inbox).
 pub const MAILBOXES: [(&str, &str, IconPair); 4] = [
-    ("INBOX", "Inbox", ["icons/tide-inbox.svg", "icons/tide-inbox-on.svg"]),
+    (InboxGroup::Main.key(), "Inbox", ["icons/tide-inbox.svg", "icons/tide-inbox-on.svg"]),
     ("STARRED", "Starred", ["icons/tide-star.svg", "icons/tide-star-on.svg"]),
     ("SENT", "Sent", ["icons/tide-sent.svg", "icons/tide-sent-on.svg"]),
     ("DRAFT", "Drafts", ["icons/tide-drafts.svg", "icons/tide-drafts-on.svg"]),
 ];
 
-/// Only these show an unread count (as Gmail does).
+/// Only these show an unread count (as Gmail does). The inbox counts Main.
 fn counts_unread(label_key: &str) -> bool {
-    label_key == "INBOX" || label_key.starts_with("u:")
+    label_key == InboxGroup::Main.key() || label_key.starts_with("u:")
+}
+
+/// Two label keys of the same mailbox: the inbox has one per group.
+pub fn same_mailbox(a: &str, b: &str) -> bool {
+    a == b || InboxGroup::from_key(a).is_some() && InboxGroup::from_key(b).is_some()
 }
 
 pub struct Item {
@@ -65,7 +70,7 @@ pub fn toggle_account(s: &AppState, account_id: i64) -> Nav {
     let account_id = (cur.account_id != Some(account_id)).then_some(account_id);
     // A user label belongs to one account: switching account goes to its inbox.
     let key = if cur.label_key.starts_with("u:") && account_id.is_some() {
-        "INBOX"
+        InboxGroup::Main.key()
     } else {
         &cur.label_key
     };
@@ -84,7 +89,8 @@ pub fn items(s: &AppState) -> Items {
         } else {
             0
         };
-        let active = nav.view == *current;
+        let active = nav.view.account_id == current.account_id
+            && same_mailbox(&nav.view.label_key, &current.label_key);
         Item {
             active,
             nav,
@@ -113,7 +119,7 @@ pub fn items(s: &AppState) -> Items {
                 Vec::new()
             };
             AccountItem {
-                item: item(nav("INBOX", Some(a.id), name), None, color),
+                item: item(nav(InboxGroup::Main.key(), Some(a.id), name), None, color),
                 signed_out: a.signed_out,
                 needs_sign_in: s.needs_sign_in(a),
                 sub,
@@ -145,7 +151,7 @@ pub fn items(s: &AppState) -> Items {
 #[cfg(test)]
 mod tests {
     use gpui_kit::{AppContext, TestAppContext};
-    use tidemail_db::types::Account;
+    use tidemail_db::types::{Account, InboxGroup};
 
     // No glob: it would shadow the `#[test]` that `#[gpui_kit::test]` expands to.
     use super::{items, nav};
@@ -173,5 +179,22 @@ mod tests {
         assert_eq!(rows("INBOX", Some(1)), 3);
         assert_eq!(rows("u:1:L", Some(1)), 3);
         assert_eq!(rows("INBOX", None), 0);
+    }
+
+    #[gpui_kit::test]
+    fn groups_keep_the_account_and_the_inbox_row_active(cx: &mut TestAppContext) {
+        let (state, _dir) = state::for_test();
+        let state = cx.new(|_| state);
+        state.update(cx, |s, cx| {
+            s.navigate(nav("INBOX/main", Some(1), "Ann"), cx);
+            s.go_group(InboxGroup::Bulk, cx);
+            assert_eq!(s.nav, nav("INBOX/bulk", Some(1), "Ann"));
+            // From another mailbox: the unified inbox.
+            s.navigate(nav("SENT", Some(1), "Sent"), cx);
+            s.go_group(InboxGroup::Updates, cx);
+            assert_eq!(s.nav, nav("INBOX/updates", None, "Inbox"));
+            let active: Vec<bool> = items(s).mailboxes.iter().map(|i| i.active).collect();
+            assert_eq!(active, [true, false, false, false]);
+        });
     }
 }

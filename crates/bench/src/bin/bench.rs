@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use tidemail_bench::{arg, db_arg};
 use tidemail_db::read;
-use tidemail_db::types::{ActionKind, ActionRequest, SyncStatus, View};
+use tidemail_db::types::{ActionKind, ActionRequest, InboxGroup, SyncStatus, View};
 
 /// Rust-side budgets (ms). The spec budgets are end to end; these leave room
 /// for IPC and paint.
@@ -72,7 +72,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let t = Instant::now();
     let conn = tidemail_db::open(&path)?;
     let inbox = View {
-        label_key: "INBOX".into(),
+        label_key: InboxGroup::Main.key().into(),
         account_id: None,
     };
     let first = read::list_threads(&conn, &inbox, None, 100)?;
@@ -91,6 +91,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut views = vec![
         inbox.clone(),
         View {
+            label_key: InboxGroup::Updates.key().into(),
+            account_id: None,
+        },
+        View {
+            label_key: InboxGroup::Bulk.key().into(),
+            account_id: None,
+        },
+        View {
             label_key: "SENT".into(),
             account_id: None,
         },
@@ -105,7 +113,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ];
     for a in &accounts {
         views.push(View {
-            label_key: "INBOX".into(),
+            label_key: InboxGroup::Main.key().into(),
             account_id: Some(a.id),
         });
         views.push(View {

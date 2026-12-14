@@ -268,7 +268,11 @@ impl GmailClient {
         start_history_id: &str,
         page_token: Option<&str>,
     ) -> Result<HistoryList, Error> {
-        let mut query = vec![("startHistoryId", start_history_id.to_string())];
+        let mut query = vec![
+            ("startHistoryId", start_history_id.to_string()),
+            // The most Gmail allows; the default is 100.
+            ("maxResults", "500".to_string()),
+        ];
         query.extend(page_token.map(|t| ("pageToken", t.to_string())));
         match self.get(cost::HISTORY_LIST, "history", &query).await {
             Err(Error::Api { status: 404, .. }) => Err(Error::HistoryExpired),

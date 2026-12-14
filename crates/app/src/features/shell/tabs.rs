@@ -16,7 +16,7 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
         let state = state.clone();
         let nav = item.nav;
         // A mailbox tab stays active while the view is that mailbox of one account.
-        let active = nav.view.label_key == s.nav.view.label_key;
+        let active = nav::same_mailbox(&nav.view.label_key, &s.nav.view.label_key);
         let target = nav::nav(&nav.view.label_key, account_filter, nav.title.clone());
         div()
             .id(SharedString::from(format!("tab-{}", nav.view.label_key)))

@@ -2,7 +2,7 @@
 //! `history.list` polling, full id diff, restore after failed actions.
 //! Also the body prefetch worker.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -23,6 +23,8 @@ type Db = Arc<Mutex<Connection>>;
 /// Labels compared by the full id diff to find messages whose labels changed.
 const DIFF_LABELS: &[&str] = &["INBOX", "UNREAD", "STARRED", "TRASH", "SPAM"];
 const BATCH: usize = 50;
+/// Messages per transaction when label changes from the history are applied.
+const LABEL_BATCH: usize = 500;
 /// Bodies per step: they cost three times the metadata, and a poll waits for
 /// the step to end.
 const BODY_BATCH: usize = 20;
@@ -57,10 +59,22 @@ impl Affected {
     fn reconcile(&mut self, conn: &Connection) -> Result<()> {
         for &t in &self.threads {
             reapply_pending(conn, t)?;
-            write::recompute_thread(conn, t)?;
+            if write::recompute_thread(conn, t)? {
+                // Mail of ours moved other threads to another group.
+                self.keys.extend(store::group_keys());
+            }
             self.keys.extend(store::thread_label_keys(conn, t)?);
         }
         Ok(())
+    }
+
+    /// Tell the UI, if anything changed.
+    fn announce(self, inner: &Inner) {
+        if !self.threads.is_empty() {
+            inner
+                .notifier
+                .data_changed(self.threads.into_iter().collect(), self.keys.into_iter().collect());
+        }
     }
 }
 
@@ -466,12 +480,7 @@ impl AccountLoop {
             affected.reconcile(&tx)?;
             tx.commit()?;
         }
-        if !affected.threads.is_empty() {
-            self.inner.notifier.data_changed(
-                affected.threads.into_iter().collect(),
-                affected.keys.into_iter().collect(),
-            );
-        }
+        affected.announce(&self.inner);
         Ok(())
     }
 
@@ -534,7 +543,8 @@ impl AccountLoop {
             |r| r.get(0),
         )?;
         let Some(start) = start else { return Ok(()) };
-        let mut changed = BTreeSet::new();
+        // Per message: the last change of each label.
+        let mut relabelled: BTreeMap<String, BTreeMap<String, bool>> = BTreeMap::new();
         let mut added = BTreeSet::new();
         let mut deleted = BTreeSet::new();
         let newest;
@@ -544,9 +554,11 @@ impl AccountLoop {
                 Err(ApiError::HistoryExpired) => return self.full_diff(api).await,
                 Err(e) => return Err(e.into()),
                 Ok(p) => {
-                    added.extend(p.added.iter().cloned());
-                    changed.extend(p.added);
-                    changed.extend(p.label_changed);
+                    added.extend(p.added);
+                    for d in p.label_changed {
+                        let m = relabelled.entry(d.message_id).or_default();
+                        m.extend(d.label_ids.into_iter().map(|l| (l, d.added)));
+                    }
                     deleted.extend(p.deleted);
                     token = p.next_page_token;
                     if token.is_none() {
@@ -563,9 +575,19 @@ impl AccountLoop {
         } else {
             Vec::new()
         };
-        let fetch: Vec<String> = changed.difference(&deleted).cloned().collect();
+        // Newest first.
+        let mut fetch: Vec<String> =
+            added.iter().rev().filter(|id| !deleted.contains(*id)).cloned().collect();
+        relabelled.retain(|id, _| !added.contains(id) && !deleted.contains(id));
         let deleted: Vec<String> = deleted.into_iter().collect();
-        self.apply_remote(api, &fetch, &deleted).await?;
+        self.apply_remote(api, &[], &deleted).await?;
+        fetch.extend(self.apply_label_changes(api, relabelled).await?);
+        if fetch.len() > BATCH {
+            self.inner.set_state(self.id, AccountSyncState::Syncing);
+        }
+        for chunk in fetch.chunks(BATCH) {
+            self.apply_remote(api, chunk, &[]).await?;
+        }
         self.set_history(&newest)?;
         if !unseen.is_empty() {
             let mail = self.new_inbox_mail(&unseen)?;
@@ -590,14 +612,64 @@ impl AccountLoop {
         Ok(out)
     }
 
-    /// Of these stored messages, the unread ones in the inbox, oldest first.
+    /// Apply label changes from the history to stored mail, without a fetch:
+    /// "mark all as read" in Gmail reports every message of the mailbox. Mail
+    /// that is not stored is skipped: it is older than the window, or the
+    /// backfill still has to list it. Returns drafts' messages, to fetch.
+    async fn apply_label_changes(
+        &self,
+        api: &dyn GmailApi,
+        changes: BTreeMap<String, BTreeMap<String, bool>>,
+    ) -> Result<Vec<String>> {
+        let mut drafts = Vec::new();
+        if changes.is_empty() {
+            return Ok(drafts);
+        }
+        let mut labels = store::label_map(&lock(&self.db), self.id)?;
+        if changes.values().flat_map(BTreeMap::keys).any(|l| !labels.contains_key(l)) {
+            self.sync_labels(api).await?;
+            labels = store::label_map(&lock(&self.db), self.id)?;
+        }
+        let changes: Vec<_> = changes.into_iter().collect();
+        for chunk in changes.chunks(LABEL_BATCH) {
+            let mut affected = Affected::default();
+            {
+                let mut conn = lock(&self.db);
+                let tx = conn.transaction()?;
+                for (gmail_id, change) in chunk {
+                    if drafts::is_draft_message(&tx, self.id, gmail_id)? {
+                        drafts.push(gmail_id.clone());
+                        continue;
+                    }
+                    let row: Option<(i64, i64)> = tx
+                        .prepare_cached(
+                            "SELECT id, thread_id FROM messages WHERE account_id = ?1 AND gmail_id = ?2",
+                        )?
+                        .query_row(params![self.id, gmail_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                        .optional()?;
+                    let Some((message, thread)) = row else { continue };
+                    affected.touch(&tx, thread)?;
+                    store::change_labels(&tx, self.id, thread, message, &labels, change)?;
+                }
+                affected.reconcile(&tx)?;
+                tx.commit()?;
+            }
+            affected.announce(&self.inner);
+        }
+        Ok(drafts)
+    }
+
+    /// Of these stored messages, the unread ones in Main, oldest first. Updates
+    /// and Bulk are quiet (ADR 0005).
     fn new_inbox_mail(&self, ids: &[String]) -> Result<Vec<crate::NewMail>> {
         let conn = lock(&self.db);
         let mut st = conn.prepare_cached(
             "SELECT m.thread_id, m.from_name, m.from_email, m.subject, m.internal_date \
              FROM messages m WHERE m.account_id = ?1 AND m.gmail_id = ?2 AND m.is_unread = 1 \
              AND EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id \
-                         WHERE ml.message_id = m.id AND l.gmail_id = 'INBOX')",
+                         WHERE ml.message_id = m.id AND l.gmail_id = 'INBOX') \
+             AND EXISTS (SELECT 1 FROM thread_labels tl \
+                         WHERE tl.thread_id = m.thread_id AND +tl.label_key = 'INBOX/main')",
         )?;
         let mut out = Vec::new();
         for id in ids {

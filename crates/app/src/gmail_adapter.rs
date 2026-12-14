@@ -9,7 +9,8 @@ use std::{
 use async_trait::async_trait;
 use tidemail_gmail as gm;
 use tidemail_sync::api::{
-    ApiError, ApiResult, Format, GmailApi, GmailProvider, HistoryPage, IdPage, MessageRef, Profile,
+    ApiError, ApiResult, Format, GmailApi, GmailProvider, HistoryPage, IdPage, LabelDelta, MessageRef,
+    Profile,
     RemoteAttachment, RemoteDraft, RemoteBody, RemoteLabel, RemoteMessage, SignedInAccount,
     Upload,
 };
@@ -39,8 +40,8 @@ fn map_err(e: gm::Error) -> ApiError {
     }
 }
 
-/// Like `map_err`; 404 is `ApiError::NotFound` (drafts).
-fn map_draft_err(e: gm::Error) -> ApiError {
+/// Like `map_err`; 404 is `ApiError::NotFound` (drafts, threads).
+fn map_gone_err(e: gm::Error) -> ApiError {
     match e {
         gm::Error::Api { status: 404, .. } => ApiError::NotFound,
         e => map_err(e),
@@ -51,7 +52,7 @@ fn map_draft_err(e: gm::Error) -> ApiError {
 fn map_send_err(e: gm::Error) -> ApiError {
     match e {
         gm::Error::Http(e) if !e.is_connect() => ApiError::MaybeSent(e.to_string()),
-        e => map_draft_err(e),
+        e => map_gone_err(e),
     }
 }
 
@@ -163,8 +164,13 @@ fn unescape_snippet(s: &str) -> String {
 
 fn to_history_page(h: gm::HistoryList) -> ApiResult<HistoryPage> {
     let ids = |v: &[gm::MessageAdded]| v.iter().map(|m| m.message.id.clone()).collect::<Vec<_>>();
-    let changed =
-        |v: &[gm::LabelChange]| v.iter().map(|m| m.message.id.clone()).collect::<Vec<_>>();
+    let changed = |v: Vec<gm::LabelChange>, added: bool| {
+        v.into_iter().map(move |c| LabelDelta {
+            message_id: c.message.id,
+            label_ids: c.label_ids,
+            added,
+        })
+    };
     let mut page = HistoryPage {
         next_page_token: h.next_page_token,
         history_id: h
@@ -172,11 +178,11 @@ fn to_history_page(h: gm::HistoryList) -> ApiResult<HistoryPage> {
             .ok_or_else(|| ApiError::Other("history.list response has no historyId".into()))?,
         ..HistoryPage::default()
     };
-    for r in &h.history {
+    for r in h.history {
         page.added.extend(ids(&r.messages_added));
         page.deleted.extend(ids(&r.messages_deleted));
-        page.label_changed.extend(changed(&r.labels_added));
-        page.label_changed.extend(changed(&r.labels_removed));
+        page.label_changed.extend(changed(r.labels_added, true));
+        page.label_changed.extend(changed(r.labels_removed, false));
     }
     Ok(page)
 }
@@ -335,7 +341,7 @@ impl GmailApi for Api {
             .modify_thread(thread_id, &add, &remove)
             .await
             .map(drop)
-            .map_err(map_err)
+            .map_err(map_gone_err)
     }
 
     async fn threads_trash(&self, thread_id: &str) -> ApiResult<()> {
@@ -343,7 +349,7 @@ impl GmailApi for Api {
             .trash_thread(thread_id)
             .await
             .map(drop)
-            .map_err(map_err)
+            .map_err(map_gone_err)
     }
 
     async fn threads_untrash(&self, thread_id: &str) -> ApiResult<()> {
@@ -351,7 +357,7 @@ impl GmailApi for Api {
             .untrash_thread(thread_id)
             .await
             .map(drop)
-            .map_err(map_err)
+            .map_err(map_gone_err)
     }
 
     async fn drafts_list(&self) -> ApiResult<Vec<RemoteDraft>> {
@@ -387,7 +393,7 @@ impl GmailApi for Api {
             .0
             .update_draft(id, raw, thread_id)
             .await
-            .map_err(map_draft_err)?;
+            .map_err(map_gone_err)?;
         Ok(to_draft(d))
     }
 
@@ -410,7 +416,7 @@ impl GmailApi for Api {
     }
 
     async fn drafts_delete(&self, id: &str) -> ApiResult<()> {
-        match self.0.delete_draft(id).await.map_err(map_draft_err) {
+        match self.0.delete_draft(id).await.map_err(map_gone_err) {
             Err(ApiError::NotFound) => Ok(()),
             other => other,
         }
@@ -563,7 +569,12 @@ mod tests {
         let p = to_history_page(h).unwrap();
         assert_eq!(p.added, ["a"]);
         assert_eq!(p.deleted, ["b"]);
-        assert_eq!(p.label_changed, ["c", "d"]);
+        let delta = |m: &str, l: &str, added| LabelDelta {
+            message_id: m.into(),
+            label_ids: vec![l.into()],
+            added,
+        };
+        assert_eq!(p.label_changed, [delta("c", "X", true), delta("d", "Y", false)]);
         assert_eq!(p.next_page_token.as_deref(), Some("n"));
         assert_eq!(p.history_id, "99");
         assert!(to_history_page(gm::HistoryList::default()).is_err());

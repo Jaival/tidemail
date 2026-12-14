@@ -33,6 +33,13 @@ const PROGRESS: Duration = Duration::from_millis(200);
 /// Gmail id of the sent copy before Gmail confirms; full diff skips these.
 pub const LOCAL_PREFIX: &str = "local-";
 
+/// Lists that change when the local copy of a message comes or goes: a reply
+/// also moves its thread to Main.
+pub(crate) fn sent_keys() -> Vec<String> {
+    let lists = ["SENT", crate::drafts::DRAFT].map(str::to_owned);
+    lists.into_iter().chain(store::group_keys()).collect()
+}
+
 fn snippet(body: &str) -> String {
     let flat: String = body.split_whitespace().collect::<Vec<_>>().join(" ");
     flat.chars().take(200).collect()
@@ -378,7 +385,7 @@ impl Inner {
         )?;
         tx.commit()?;
         drop(conn);
-        self.notifier.data_changed(vec![thread_id], vec!["SENT".into(), crate::drafts::DRAFT.into()]);
+        self.notifier.data_changed(vec![thread_id], sent_keys());
         self.notifier.status_changed(self.status());
         self.outbox_wake.notify_one();
         Ok(SendTicket {
@@ -409,7 +416,7 @@ impl Inner {
         let Some((mail, thread)) = taken else {
             return Ok(None);
         };
-        self.notifier.data_changed(vec![thread], vec!["SENT".into(), crate::drafts::DRAFT.into()]);
+        self.notifier.data_changed(vec![thread], sent_keys());
         self.notifier.status_changed(self.status());
         Ok(Some(mail))
     }
@@ -577,7 +584,7 @@ impl Inner {
                 }
             }
         };
-        self.notifier.data_changed(threads, vec!["SENT".into(), crate::drafts::DRAFT.into()]);
+        self.notifier.data_changed(threads, sent_keys());
         self.notifier.status_changed(self.status());
         if let Some(outcome) = outcome {
             self.notifier.send_finished(outcome);

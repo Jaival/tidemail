@@ -556,6 +556,9 @@ async fn only_new_unread_inbox_mail_from_a_poll_is_announced() {
     h.gmail.add(msg(700, 910, &["INBOX", "UNREAD"], 0, base));
     h.gmail.add(msg(701, 911, &["INBOX"], 0, base));
     h.gmail.add(msg(702, 912, &["UNREAD"], 0, base));
+    // Only Main gives a notification.
+    h.gmail.add(msg(704, 914, &["INBOX", "UNREAD", "CATEGORY_PROMOTIONS"], 0, base));
+    h.gmail.add(msg(705, 915, &["INBOX", "UNREAD", "CATEGORY_UPDATES"], 0, base));
     // An old thread coming back to the inbox is not new mail.
     h.gmail.modify_thread("t1", &["INBOX", "UNREAD"], &[]);
     until(|| count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id = 'm702'") == 1).await;
@@ -789,6 +792,26 @@ async fn failing_action_backs_off_then_fails_and_gmail_state_returns() {
     assert_eq!(h.gmail.st().modify_calls.len(), 9);
     assert!(h.engine.status().failed_actions.is_empty());
     assert!(!h.gmail.labels_of("t0").contains("INBOX"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn action_on_a_thread_gone_from_gmail_is_dropped_and_the_thread_goes() {
+    let h = backfilled().await;
+    let t = thread_id(&h.ro, "t0");
+    // Gone in Gmail, and the sync has not heard of it yet.
+    h.gmail.st().msgs.retain(|m| m.thread_id != "t0");
+    h.gmail.st().fail_modify = Some(ApiError::NotFound);
+    h.engine
+        .apply_action(ActionRequest {
+            thread_ids: vec![t],
+            kind: ActionKind::MarkRead,
+        })
+        .unwrap();
+    secs(7).await;
+    let st = h.engine.status();
+    assert_eq!((st.pending_actions, st.failed_actions.len()), (0, 0));
+    assert_eq!(h.gmail.st().modify_calls.len(), 1);
+    until(|| count(&h.ro, "SELECT count(*) FROM threads WHERE gmail_id = 't0'") == 0).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -1066,6 +1089,36 @@ async fn new_account_lists_only_the_window_and_settings_extend_it() {
     until(|| count(&h.ro, "SELECT count(*) FROM messages") == 30).await;
     until(|| backfill_done(&h.ro)).await;
     assert_eq!(h.engine.status().accounts[0].backfill, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn label_changes_on_mail_older_than_the_window_do_not_download_it() {
+    let g = FakeGmail::new();
+    let now = tidemail_db::now_ms();
+    let day = 86_400_000;
+    for i in 0..60 {
+        g.add(msg(i, i, &["INBOX", "UNREAD"], 0, now - 400 * day));
+    }
+    g.add(msg(900, 900, &["INBOX", "UNREAD"], 0, now - day));
+    let h = setup(window_cfg(), true, g);
+    until(|| backfill_done(&h.ro)).await;
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM messages"), 1);
+
+    // "Mark all as read" in Gmail, then new mail. Only the new mail is fetched.
+    secs(20).await;
+    h.gmail.st().gets.clear();
+    for i in (0..60).chain([900]) {
+        h.gmail.modify_thread(&format!("t{i}"), &[], &["UNREAD"]);
+    }
+    h.gmail.add(msg(901, 901, &["INBOX", "UNREAD"], 0, now));
+    until(|| count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id = 'm901'") == 1).await;
+    secs(20).await;
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM messages"), 2);
+    assert_eq!(h.gmail.st().gets, [(false, 1), (true, 1)]);
+    assert_eq!(
+        count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id = 'm900' AND is_unread = 0"),
+        1
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -1392,12 +1445,21 @@ async fn reply_goes_into_the_thread_with_threading_headers() {
 
 #[tokio::test(start_paused = true)]
 async fn undo_reply_keeps_the_original_thread() {
-    use tidemail_db::types::ReplyKind;
+    use tidemail_db::types::{InboxGroup, ReplyKind};
     let (h, t) = with_reply_thread().await;
     let src = h.engine.reply_source(t).await.unwrap();
     let mail = crate::reply_mail(&src, ReplyKind::ReplyAll, "Tue");
+    let group = || {
+        let sql = "SELECT label_key FROM thread_labels WHERE thread_id = ?1 AND label_key LIKE 'INBOX/%'";
+        h.ro.query_row(sql, [t], |r| r.get::<_, String>(0)).unwrap()
+    };
+    write::set_sender_group(&h.ro, "ann@example.org", Some(InboxGroup::Bulk)).unwrap();
+    assert_eq!(group(), "INBOX/bulk");
     let ticket = h.engine.queue_send(mail.clone()).unwrap();
+    assert_eq!(group(), "INBOX/main", "you wrote in it");
     assert_eq!(unkeyed(h.engine.cancel_send(ticket.outbox_id).unwrap()), Some(mail));
+    assert_eq!(group(), "INBOX/bulk");
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM written_to"), 0);
     assert_eq!(count(&h.ro, &format!("SELECT count(*) FROM messages WHERE thread_id = {t}")), 1);
     assert_eq!(sent_in(&h.ro, t), 0);
 }

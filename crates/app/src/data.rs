@@ -9,7 +9,7 @@ use std::{
 use gpui_kit::{App, AppContext, Task};
 use tidemail_db::{
     read,
-    types::{Account, Label, ThreadPage, UnreadCount, View},
+    types::{Account, InboxGroup, Label, ThreadPage, UnreadCount, View},
     Connection,
 };
 
@@ -63,9 +63,10 @@ pub struct Preload {
     pub first_page: ThreadPage,
 }
 
+/// The unified inbox opens on Main.
 pub fn inbox() -> View {
     View {
-        label_key: "INBOX".into(),
+        label_key: InboxGroup::Main.key().into(),
         account_id: None,
     }
 }

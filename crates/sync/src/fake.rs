@@ -27,7 +27,7 @@ pub struct FakeMsg {
 pub enum Event {
     Added(String),
     Deleted(String),
-    Labels(String),
+    Labels(LabelDelta),
 }
 
 pub struct FakeState {
@@ -136,7 +136,13 @@ impl FakeGmail {
             ids.push(m.id.clone());
         }
         for id in ids {
-            s.history.push((hid, Event::Labels(id)));
+            for (labels, added) in [(add, true), (remove, false)] {
+                if !labels.is_empty() {
+                    let label_ids = labels.iter().map(|l| (*l).to_owned()).collect();
+                    let d = LabelDelta { message_id: id.clone(), label_ids, added };
+                    s.history.push((hid, Event::Labels(d)));
+                }
+            }
         }
     }
 
@@ -339,7 +345,7 @@ impl GmailApi for FakeGmail {
             match e {
                 Event::Added(id) => p.added.push(id.clone()),
                 Event::Deleted(id) => p.deleted.push(id.clone()),
-                Event::Labels(id) => p.label_changed.push(id.clone()),
+                Event::Labels(d) => p.label_changed.push(d.clone()),
             }
         }
         Ok(p)
@@ -361,6 +367,8 @@ impl GmailApi for FakeGmail {
             sys("STARRED"),
             sys("TRASH"),
             sys("SPAM"),
+            sys("CATEGORY_UPDATES"),
+            sys("CATEGORY_PROMOTIONS"),
             RemoteLabel {
                 id: "Label_1".into(),
                 name: "Work".into(),

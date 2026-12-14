@@ -1,11 +1,11 @@
 //! SQL for the sync engine: ingest remote messages, delete, local action
 //! application, snapshots. Move to `tidemail_db` on merge if shared.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 use tidemail_db::rusqlite::{params, Connection, OptionalExtension};
-use tidemail_db::types::{BodyState, MessageHeaders};
+use tidemail_db::types::{BodyState, InboxGroup, MessageHeaders};
 use tidemail_db::write::{self, NewAttachment, NewMessage};
 use tidemail_render::{html_to_text, sanitize};
 use tidemail_search::fts::{self, FtsRow};
@@ -304,6 +304,11 @@ pub fn delete_account_fts(conn: &Connection, account_id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Keys of the inbox groups, for a change that can move threads between them.
+pub fn group_keys() -> impl Iterator<Item = String> {
+    InboxGroup::ALL.into_iter().map(|g| g.key().to_owned())
+}
+
 pub fn thread_label_keys(conn: &Connection, thread_id: i64) -> Result<Vec<String>> {
     Ok(conn
         .prepare_cached("SELECT label_key FROM thread_labels WHERE thread_id = ?1")?
@@ -380,6 +385,28 @@ fn sync_flags(conn: &Connection, account_id: i64, thread_id: i64) -> Result<()> 
     )?
     .execute(params![thread_id, unread, starred])?;
     Ok(())
+}
+
+/// Set (`true`) or clear labels on one message. Its thread still has to be
+/// recomputed. Labels that are not in `labels` are skipped.
+pub fn change_labels(
+    conn: &Connection,
+    account_id: i64,
+    thread_id: i64,
+    message_id: i64,
+    labels: &LabelMap,
+    change: &BTreeMap<String, bool>,
+) -> Result<()> {
+    for (g, on) in change {
+        let Some((l, _)) = labels.get(g) else { continue };
+        conn.prepare_cached(if *on {
+            "INSERT OR IGNORE INTO message_labels (message_id, label_id) VALUES (?1, ?2)"
+        } else {
+            "DELETE FROM message_labels WHERE message_id = ?1 AND label_id = ?2"
+        })?
+        .execute(params![message_id, l])?;
+    }
+    sync_flags(conn, account_id, thread_id)
 }
 
 /// Apply an op to every message of a thread, then recompute the thread.

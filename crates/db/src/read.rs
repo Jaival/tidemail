@@ -305,6 +305,35 @@ pub fn unread_counts(conn: &Connection) -> Result<Vec<UnreadCount>> {
     rows.collect()
 }
 
+/// The sender whose group `t` sets for a thread; `None` without received mail.
+pub fn thread_sender(conn: &Connection, thread_id: i64) -> Result<Option<ThreadSender>> {
+    let email: Option<String> = conn
+        .prepare_cached(
+            "SELECT m.from_email FROM messages m WHERE m.thread_id = ?1 AND m.from_email <> '' \
+             AND NOT EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id \
+                             WHERE ml.message_id = m.id AND l.gmail_id IN ('SENT', 'DRAFT')) \
+             ORDER BY m.internal_date DESC, m.id DESC LIMIT 1",
+        )?
+        .query_row([thread_id], |r| r.get(0))
+        .optional()?;
+    email
+        .map(|email| {
+            Ok(ThreadSender {
+                sender_choice: sender_group(conn, &email)?,
+                domain_choice: sender_group(conn, domain_pattern(&email))?,
+                email,
+            })
+        })
+        .transpose()
+}
+
+/// The user's group choice for a sender or a domain ("@x.io").
+pub fn sender_group(conn: &Connection, pattern: &str) -> Result<Option<InboxGroup>> {
+    conn.prepare_cached("SELECT grp FROM sender_groups WHERE pattern = ?1")?
+        .query_row([pattern], |r| Ok(InboxGroup::from_db(r.get(0)?)))
+        .optional()
+}
+
 pub fn get_body(conn: &Connection, message_id: i64) -> Result<Option<Body>> {
     conn.prepare_cached(
         "SELECT b.message_id, b.html_sanitized, b.text, b.sanitizer_version, \

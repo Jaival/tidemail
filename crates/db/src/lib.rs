@@ -29,7 +29,11 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0015_account_signed_out.sql"),
     include_str!("../migrations/0016_outbox_maybe_sent.sql"),
     include_str!("../migrations/0017_body_todo_per_account.sql"),
+    include_str!("../migrations/0018_inbox_groups.sql"),
 ];
+
+/// Databases older than this have no inbox groups yet.
+const GROUPS_VERSION: usize = 18;
 
 /// Schema version this build expects.
 pub const SCHEMA_VERSION: usize = MIGRATIONS.len();
@@ -78,6 +82,10 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     for (i, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
         let tx = conn.transaction()?;
         tx.execute_batch(sql)?;
+        // With the last migration, so the code sees the schema it expects.
+        if i + 1 == SCHEMA_VERSION && (current as usize) < GROUPS_VERSION {
+            write::regroup_all(&tx)?;
+        }
         tx.pragma_update(None, "user_version", i as i64 + 1)?;
         tx.commit()?;
     }
@@ -212,5 +220,67 @@ mod tests {
             .query_row("SELECT local_path FROM attachments WHERE id = 1", [], |r| r.get(0))
             .unwrap();
         assert_eq!(path, None);
+    }
+
+    #[test]
+    fn upgrade_groups_stored_inbox_threads() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        super::configure(&conn).unwrap();
+        migrate_to(&mut conn, 17);
+        conn.execute_batch(
+            "INSERT INTO accounts (id, email, color, sort_order) VALUES (1, 'me@x.io', '#123456', 0);
+             INSERT INTO labels (id, account_id, gmail_id, label_key, name, is_system)
+               VALUES (1, 1, 'INBOX', 'INBOX', 'Inbox', 1), (2, 1, 'SENT', 'SENT', 'Sent', 1),
+                      (3, 1, 'CATEGORY_UPDATES', 'CATEGORY_UPDATES', 'U', 1),
+                      (4, 1, 'CATEGORY_PROMOTIONS', 'CATEGORY_PROMOTIONS', 'P', 1),
+                      (5, 1, 'CATEGORY_PERSONAL', 'CATEGORY_PERSONAL', 'M', 1);",
+        )
+        .unwrap();
+        // (id, from, to, labels): 3 was written to in 6; 5 is archived.
+        for (id, from, to, labels) in [
+            (1, "ann@y.io", "me@x.io", vec![1, 5]),
+            (2, "shop@y.io", "me@x.io", vec![1, 4]),
+            (3, "hr@y.io", "me@x.io", vec![1, 3]),
+            (4, "bot@y.io", "me@x.io", vec![1, 3]),
+            (5, "bot@y.io", "me@x.io", vec![3]),
+            (6, "me@x.io", "HR <HR@y.io>", vec![2]),
+        ] {
+            conn.execute(
+                "INSERT INTO threads VALUES (?1, 1, ?1, ?1, '', '', '', 1, 0, 0, 0)",
+                [id],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO messages VALUES (?1, 1, ?1, ?1, '', ?2, ?3, '', '', ?1, 0, 0, 0, 0)",
+                rusqlite::params![id, from, to],
+            )
+            .unwrap();
+            for l in labels {
+                conn.execute("INSERT INTO message_labels VALUES (?1, ?2)", [id, l]).unwrap();
+            }
+            conn.execute(
+                "INSERT INTO thread_labels (label_key, last_date, thread_id, account_id)
+                 SELECT l.label_key, ?1, ?1, 1 FROM message_labels ml
+                 JOIN labels l ON l.id = ml.label_id WHERE ml.message_id = ?1",
+                [id],
+            )
+            .unwrap();
+        }
+
+        super::migrate(&mut conn).unwrap();
+
+        let got: Vec<(i64, String, i64)> = conn
+            .prepare(
+                "SELECT thread_id, label_key, last_date FROM thread_labels
+                 WHERE label_key LIKE 'INBOX/%' ORDER BY thread_id",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let want = [(1, "main"), (2, "bulk"), (3, "main"), (4, "updates")]
+            .map(|(id, g)| (id, format!("INBOX/{g}"), id));
+        assert_eq!(got, want);
     }
 }

@@ -344,6 +344,12 @@ impl Inner {
             Ok(()) => {
                 conn.execute("DELETE FROM action_queue WHERE id = ?1", [id])?;
             }
+            Err(ApiError::NotFound) => {
+                // The thread is gone from Gmail: nothing to change. The next
+                // sync step removes it here too.
+                conn.execute("DELETE FROM action_queue WHERE id = ?1", [id])?;
+                self.request_restore(account_id, thread_id);
+            }
             Err(e @ (ApiError::Offline(_) | ApiError::Auth(_))) => {
                 // Not the action's fault: do not use up an attempt.
                 let wait = if matches!(e, ApiError::Auth(_)) {

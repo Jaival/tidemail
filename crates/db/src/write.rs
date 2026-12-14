@@ -3,7 +3,10 @@
 
 use rusqlite::{params, Connection, OptionalExtension, Result};
 
-use crate::types::{BodyState, MessageHeaders};
+use crate::{
+    read,
+    types::{domain_pattern, BodyState, InboxGroup, MessageHeaders},
+};
 
 pub struct NewAccount<'a> {
     pub email: &'a str,
@@ -219,8 +222,9 @@ pub fn set_sender_images(conn: &Connection, email: &str, load_images: bool) -> R
 
 /// Rebuild the denormalized `threads` row and its `thread_labels` from the
 /// thread's messages. Deletes the thread when it has no messages left.
-/// Call after every message insert, delete or label change.
-pub fn recompute_thread(conn: &Connection, thread_id: i64) -> Result<()> {
+/// Call after every message insert, delete or label change. True when mail of
+/// ours in this thread moved other threads to another inbox group.
+pub fn recompute_thread(conn: &Connection, thread_id: i64) -> Result<bool> {
     let (count, unread, has_att, starred, last): (i64, i64, bool, bool, Option<i64>) = conn
         .prepare_cached(
             "SELECT count(*), COALESCE(sum(is_unread), 0), COALESCE(max(has_attachment), 0), \
@@ -232,7 +236,7 @@ pub fn recompute_thread(conn: &Connection, thread_id: i64) -> Result<()> {
     if count == 0 {
         conn.prepare_cached("DELETE FROM threads WHERE id = ?1")?
             .execute([thread_id])?;
-        return Ok(());
+        return Ok(false);
     }
     let last = last.unwrap_or(0);
 
@@ -296,13 +300,202 @@ pub fn recompute_thread(conn: &Connection, thread_id: i64) -> Result<()> {
          JOIN labels l ON l.id = ml.label_id WHERE m.thread_id = ?1",
     )?
     .execute(params![thread_id, last, account_id])?;
+
+    // Not the local copy of a message in the send queue: it can be undone.
+    let sent_to: Vec<String> = conn
+        .prepare_cached(
+            "SELECT m.to_text FROM messages m WHERE m.thread_id = ?1 \
+             AND m.gmail_id NOT LIKE 'local-%' AND EXISTS \
+             (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id \
+              WHERE ml.message_id = m.id AND l.gmail_id = 'SENT')",
+        )?
+        .query_map([thread_id], |r| r.get(0))?
+        .collect::<Result<_>>()?;
+    let mut moved = false;
+    for to in &sent_to {
+        for email in add_written_to(conn, to)? {
+            for t in threads_from(conn, &email)? {
+                moved |= regroup_thread(conn, t)?;
+            }
+        }
+    }
+    regroup_thread(conn, thread_id)?;
+    Ok(moved)
+}
+
+// ---- inbox groups (ADR 0005) ----
+
+/// Remember the recipients of a sent message (`messages.to_text`), without the
+/// user's own addresses. Returns the new ones.
+fn add_written_to(conn: &Connection, to_text: &str) -> Result<Vec<String>> {
+    let mut st = conn.prepare_cached(
+        "INSERT OR IGNORE INTO written_to (email) \
+         SELECT ?1 WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE lower(email) = ?1)",
+    )?;
+    let mut new = Vec::new();
+    for word in to_text.split(|c: char| c.is_whitespace() || "<>,;\"()".contains(c)) {
+        if word.split_once('@').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty()) {
+            let email = word.to_ascii_lowercase();
+            if st.execute([&email])? > 0 {
+                new.push(email);
+            }
+        }
+    }
+    Ok(new)
+}
+
+fn threads_from(conn: &Connection, email: &str) -> Result<Vec<i64>> {
+    conn.prepare_cached("SELECT DISTINCT thread_id FROM messages WHERE from_email = ?1")?
+        .query_map([email], |r| r.get(0))?
+        .collect()
+}
+
+/// Group of a thread: Main when starred or when the user wrote in it, else the
+/// best group of its received messages.
+fn thread_group(conn: &Connection, thread_id: i64) -> Result<InboxGroup> {
+    let mut st = conn.prepare_cached(
+        "SELECT m.from_email, m.is_starred, \
+         COALESCE(MAX(l.gmail_id = 'SENT'), 0), COALESCE(MAX(l.gmail_id = 'DRAFT'), 0), \
+         COALESCE(MAX(l.gmail_id = 'CATEGORY_UPDATES'), 0), \
+         COALESCE(MAX(l.gmail_id IN \
+           ('CATEGORY_PROMOTIONS', 'CATEGORY_SOCIAL', 'CATEGORY_FORUMS')), 0) \
+         FROM messages m LEFT JOIN message_labels ml ON ml.message_id = m.id \
+         LEFT JOIN labels l ON l.id = ml.label_id WHERE m.thread_id = ?1 GROUP BY m.id",
+    )?;
+    let mut rows = st.query([thread_id])?;
+    let mut best = None;
+    while let Some(r) = rows.next()? {
+        let (starred, sent, draft): (bool, bool, bool) = (r.get(1)?, r.get(2)?, r.get(3)?);
+        if starred || sent {
+            return Ok(InboxGroup::Main);
+        }
+        if draft {
+            continue;
+        }
+        let email: String = r.get(0)?;
+        let group = match sender_choice(conn, &email)? {
+            Some(choice) => choice,
+            None if r.get(4)? => InboxGroup::Updates,
+            None if r.get(5)? => InboxGroup::Bulk,
+            None => InboxGroup::Main,
+        };
+        best = Some(best.map_or(group, |b: InboxGroup| b.min(group)));
+    }
+    Ok(best.unwrap_or(InboxGroup::Main))
+}
+
+/// What overrides Gmail's category: the user's choice for the sender, then for
+/// the domain, then Main for someone the user has written to.
+fn sender_choice(conn: &Connection, email: &str) -> Result<Option<InboxGroup>> {
+    for pattern in [email, domain_pattern(email)] {
+        if let Some(choice) = read::sender_group(conn, pattern)? {
+            return Ok(Some(choice));
+        }
+    }
+    let written = conn
+        .prepare_cached("SELECT 1 FROM written_to WHERE email = ?1")?
+        .exists([email])?;
+    Ok(written.then_some(InboxGroup::Main))
+}
+
+/// Write the group key of a thread, if it is in the inbox. True if it changed.
+// `+label_key` keeps SQLite on the thread_id index.
+fn regroup_thread(conn: &Connection, thread_id: i64) -> Result<bool> {
+    let old: Option<String> = conn
+        .prepare_cached(
+            "SELECT label_key FROM thread_labels \
+             WHERE thread_id = ?1 AND +label_key IN ('INBOX/main', 'INBOX/updates', 'INBOX/bulk')",
+        )?
+        .query_row([thread_id], |r| r.get(0))
+        .optional()?;
+    let inbox: Option<(i64, i64)> = conn
+        .prepare_cached(
+            "SELECT last_date, account_id FROM thread_labels \
+             WHERE thread_id = ?1 AND +label_key = 'INBOX'",
+        )?
+        .query_row([thread_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let Some((last_date, account_id)) = inbox else {
+        return Ok(false);
+    };
+    let key = thread_group(conn, thread_id)?.key();
+    if old.as_deref() == Some(key) {
+        return Ok(false);
+    }
+    if let Some(old) = old {
+        conn.prepare_cached("DELETE FROM thread_labels WHERE thread_id = ?1 AND +label_key = ?2")?
+            .execute(params![thread_id, old])?;
+    }
+    conn.prepare_cached(
+        "INSERT INTO thread_labels (label_key, last_date, thread_id, account_id) \
+         VALUES (?1, ?2, ?3, ?4)",
+    )?
+    .execute(params![key, last_date, thread_id, account_id])?;
+    Ok(true)
+}
+
+/// Set or clear the user's group for a sender ("ann@x.io") or a domain
+/// ("@x.io"). Returns the choice before and the threads that moved.
+pub fn set_sender_group(
+    conn: &Connection,
+    pattern: &str,
+    group: Option<InboxGroup>,
+) -> Result<(Option<InboxGroup>, Vec<i64>)> {
+    let tx = conn.unchecked_transaction()?;
+    let before = read::sender_group(&tx, pattern)?;
+    match group {
+        Some(g) => tx.execute(
+            "INSERT OR REPLACE INTO sender_groups (pattern, grp) VALUES (?1, ?2)",
+            params![pattern, g.to_db()],
+        )?,
+        None => tx.execute("DELETE FROM sender_groups WHERE pattern = ?1", [pattern])?,
+    };
+    let threads: Vec<i64> = if pattern.starts_with('@') {
+        tx.prepare(
+            "SELECT DISTINCT thread_id FROM messages \
+             WHERE substr(from_email, -length(?1)) = ?1",
+        )?
+        .query_map([pattern], |r| r.get(0))?
+        .collect::<Result<_>>()?
+    } else {
+        threads_from(&tx, pattern)?
+    };
+    let mut moved = Vec::new();
+    for t in threads {
+        if regroup_thread(&tx, t)? {
+            moved.push(t);
+        }
+    }
+    tx.commit()?;
+    Ok((before, moved))
+}
+
+/// Fill `written_to` and the group of every inbox thread (migration 0018).
+pub(crate) fn regroup_all(conn: &Connection) -> Result<()> {
+    let sent: Vec<String> = conn
+        .prepare(
+            "SELECT m.to_text FROM labels l JOIN message_labels ml ON ml.label_id = l.id \
+             JOIN messages m ON m.id = ml.message_id \
+             WHERE l.gmail_id = 'SENT' AND m.gmail_id NOT LIKE 'local-%'",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_>>()?;
+    for to in &sent {
+        add_written_to(conn, to)?;
+    }
+    let inbox: Vec<i64> = conn
+        .prepare("SELECT thread_id FROM thread_labels WHERE label_key = 'INBOX'")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_>>()?;
+    for t in inbox {
+        regroup_thread(conn, t)?;
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::read;
     use crate::types::View;
 
     #[test]
@@ -318,6 +511,97 @@ mod tests {
             .map(|a| a.signature)
             .collect();
         assert_eq!(sigs, ["Ann\n*Tide*", ""]);
+    }
+
+    #[test]
+    fn inbox_group_follows_the_rules_in_order() {
+        use InboxGroup::*;
+        let conn = crate::open_in_memory().unwrap();
+        let new = NewAccount { email: "Me@x.io", display_name: None, color: "#f00", sort_order: 0 };
+        let acct = insert_account(&conn, &new).unwrap();
+        let label = |id: &str| upsert_label(&conn, acct, id, id, true, None).unwrap();
+        let (inbox, sent) = (label("INBOX"), label("SENT"));
+        let (updates, promos) = (label("CATEGORY_UPDATES"), label("CATEGORY_PROMOTIONS"));
+        let mut n = 0;
+        let mut add = |thread: &str, from: &str, to: &str, labels: &[i64]| {
+            n += 1;
+            let t = ensure_thread(&conn, acct, thread).unwrap();
+            let m = insert_message(
+                &conn,
+                &NewMessage {
+                    account_id: acct,
+                    gmail_id: &format!("m{n}"),
+                    thread_id: t,
+                    from_name: "",
+                    from_email: from,
+                    to_text: to,
+                    subject: "",
+                    snippet: "",
+                    internal_date: n,
+                    is_unread: false,
+                    is_starred: false,
+                    has_attachment: false,
+                    body_state: BodyState::Missing,
+                },
+            )
+            .unwrap();
+            set_message_labels(&conn, m, labels).unwrap();
+            (t, recompute_thread(&conn, t).unwrap())
+        };
+        let group = |t: i64| {
+            let keys: Vec<String> = conn
+                .prepare("SELECT label_key FROM thread_labels WHERE thread_id = ?1 AND label_key LIKE 'INBOX/%'")
+                .unwrap()
+                .query_map([t], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_>>()
+                .unwrap();
+            assert!(keys.len() <= 1, "{keys:?}");
+            keys.first().and_then(|k| InboxGroup::from_key(k))
+        };
+        // Gmail's category; none is Main; archived has no group.
+        let (person, _) = add("person", "ann@y.io", "", &[inbox]);
+        let (update, _) = add("update", "bot@y.io", "", &[inbox, updates]);
+        let (promo, _) = add("promo", "shop@y.io", "", &[inbox, promos]);
+        let (gone, _) = add("gone", "shop@y.io", "", &[promos]);
+        assert_eq!([person, update, promo, gone].map(&group), [Some(Main), Some(Updates), Some(Bulk), None]);
+        // The best message decides.
+        add("promo", "bot@y.io", "", &[inbox, updates]);
+        assert_eq!(group(promo), Some(Updates));
+
+        // A sender choice wins over a domain choice; clearing both restores.
+        let (before, moved) = set_sender_group(&conn, "@y.io", Some(Bulk)).unwrap();
+        assert_eq!((before, moved.len()), (None, 3));
+        assert_eq!(set_sender_group(&conn, "bot@y.io", Some(Main)).unwrap().1.len(), 2);
+        assert_eq!([person, update, promo].map(&group), [Some(Bulk), Some(Main), Some(Main)]);
+        let who = read::thread_sender(&conn, update).unwrap().unwrap();
+        assert_eq!((who.sender_choice, who.domain_choice), (Some(Main), Some(Bulk)));
+        assert_eq!(set_sender_group(&conn, "bot@y.io", None).unwrap().0, Some(Main));
+        // Another domain with the same ending is not "@y.io".
+        let (other, _) = add("other", "bot@sub.y.io", "", &[inbox, updates]);
+        assert_eq!(group(other), Some(Updates));
+        set_sender_group(&conn, "@y.io", None).unwrap();
+        assert_eq!([person, update, promo].map(&group), [Some(Main), Some(Updates), Some(Updates)]);
+
+        // Writing to a sender brings their other threads to Main...
+        let (_, moved) = add("new", "me@x.io", "me@x.io, Bot <BOT@y.io>", &[sent]);
+        assert!(moved);
+        assert_eq!([update, promo].map(&group), [Some(Main), Some(Main)]);
+        // ...but a choice for the sender wins over that.
+        set_sender_group(&conn, "bot@y.io", Some(Bulk)).unwrap();
+        assert_eq!(group(update), Some(Bulk));
+        // A star and an own reply win over a choice.
+        let star = |on: bool| {
+            conn.execute("UPDATE messages SET is_starred = ?2 WHERE thread_id = ?1", params![update, on])
+                .unwrap();
+            recompute_thread(&conn, update).unwrap();
+        };
+        star(true);
+        assert_eq!(group(update), Some(Main));
+        star(false);
+        assert_eq!(group(update), Some(Bulk));
+        add("update", "me@x.io", "bot@y.io", &[sent]);
+        assert_eq!(group(update), Some(Main));
     }
 
     #[test]

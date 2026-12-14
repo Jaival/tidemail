@@ -7,7 +7,8 @@ use tidemail_db::types::ThreadRow;
 
 use crate::{
     actions::{
-        Archive, Forward, PickLabel, PickMove, Reply, ReplyAll, ToggleRead, ToggleStar, Trash,
+        Archive, Forward, PickGroup, PickLabel, PickMove, Reply, ReplyAll, ToggleRead, ToggleStar,
+        Trash,
     },
     features::search::Snippet,
     format,
@@ -33,7 +34,7 @@ pub fn menu(state: &Entity<AppState>, thread: &ThreadRow, window: &Window, cx: &
     state.update(cx, |s, cx| s.select(thread, cx));
     let star = if thread.is_starred { "Unstar\ts" } else { "Star\ts" };
     let read = if thread.unread_count > 0 { "Mark read\tu" } else { "Mark unread\tu" };
-    let entries: [Option<(&str, Box<dyn Action>)>; 12] = [
+    let entries: [Option<(&str, Box<dyn Action>)>; 13] = [
         Some(("Reply\tr", Box::new(Reply))),
         Some(("Reply all\ta", Box::new(ReplyAll))),
         Some(("Forward\tf", Box::new(Forward))),
@@ -46,6 +47,7 @@ pub fn menu(state: &Entity<AppState>, thread: &ThreadRow, window: &Window, cx: &
         None,
         Some(("Label…\tl", Box::new(PickLabel))),
         Some(("Move to…\tv", Box::new(PickMove))),
+        Some(("Inbox group…\tt", Box::new(PickGroup))),
     ];
     let owner = crate::win::hwnd(window);
     let (state, id) = (state.clone(), thread.id);

@@ -9,7 +9,7 @@ use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
 use tidemail_db::{
     read,
-    types::{Cursor, ThreadRow, View},
+    types::{Cursor, InboxGroup, ThreadRow, View},
 };
 
 use crate::{
@@ -300,7 +300,10 @@ impl Render for ThreadList {
         if self.rows.is_empty() && self.loading.is_none() {
             let s = self.state.read(cx);
             let text = if s.first_sync_done(self.view.account_id) {
-                format!("No mail in {}.", s.nav.title)
+                match InboxGroup::from_key(&self.view.label_key) {
+                    Some(group) => format!("No mail in {}.", group.name()),
+                    None => format!("No mail in {}.", s.nav.title),
+                }
             } else {
                 "Messages will appear here after sync starts.".into()
             };
