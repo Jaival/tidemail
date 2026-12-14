@@ -26,7 +26,7 @@ Implement `GmailApi` over the gmail client and `GmailProvider` over sign-in/keyr
 - `RemoteMessage.from/to/cc/subject` are raw header values. `label_ids` includes `UNREAD` and `STARRED`. `internal_date_ms` is ms.
 - `Metadata` format: `body = None`. `Full`: fill `body.html`, `body.text`, and `attachments` (inline `data` if Gmail sent it, else `attachment_id`). `has_attachment` is best effort in metadata; the engine corrects it from `Full`.
 - `list_message_ids(label, token)`: `label` is a label id filter (`labelIds=`). Used by the full id diff.
-- `list_history`: merge `messagesAdded` -> `added`, `messagesDeleted` -> `deleted`, `labelsAdded/Removed` -> `label_changed`; set `history_id` from the response.
+- `list_history`: merge `messagesAdded` -> `added`, `messagesDeleted` -> `deleted`, `labelsAdded/Removed` -> `label_changed` (with the label ids, oldest first; applied without a fetch); set `history_id` from the response.
 - Wire it: `Engine::start_with(path, notifier, Some(Arc::new(adapter)), Config::default())` in `src-tauri/src/lib.rs`.
 
 ### 2. Renderer: `save_attachment`

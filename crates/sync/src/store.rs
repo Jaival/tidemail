@@ -1,7 +1,7 @@
 //! SQL for the sync engine: ingest remote messages, delete, local action
 //! application, snapshots. Move to `tidemail_db` on merge if shared.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 use tidemail_db::rusqlite::{params, Connection, OptionalExtension};
@@ -385,6 +385,28 @@ fn sync_flags(conn: &Connection, account_id: i64, thread_id: i64) -> Result<()> 
     )?
     .execute(params![thread_id, unread, starred])?;
     Ok(())
+}
+
+/// Set (`true`) or clear labels on one message. Its thread still has to be
+/// recomputed. Labels that are not in `labels` are skipped.
+pub fn change_labels(
+    conn: &Connection,
+    account_id: i64,
+    thread_id: i64,
+    message_id: i64,
+    labels: &LabelMap,
+    change: &BTreeMap<String, bool>,
+) -> Result<()> {
+    for (g, on) in change {
+        let Some((l, _)) = labels.get(g) else { continue };
+        conn.prepare_cached(if *on {
+            "INSERT OR IGNORE INTO message_labels (message_id, label_id) VALUES (?1, ?2)"
+        } else {
+            "DELETE FROM message_labels WHERE message_id = ?1 AND label_id = ?2"
+        })?
+        .execute(params![message_id, l])?;
+    }
+    sync_flags(conn, account_id, thread_id)
 }
 
 /// Apply an op to every message of a thread, then recompute the thread.

@@ -1104,7 +1104,9 @@ async fn label_changes_on_mail_older_than_the_window_do_not_download_it() {
     until(|| backfill_done(&h.ro)).await;
     assert_eq!(count(&h.ro, "SELECT count(*) FROM messages"), 1);
 
-    // "Mark all as read" in Gmail, then new mail.
+    // "Mark all as read" in Gmail, then new mail. Only the new mail is fetched.
+    secs(20).await;
+    h.gmail.st().gets.clear();
     for i in (0..60).chain([900]) {
         h.gmail.modify_thread(&format!("t{i}"), &[], &["UNREAD"]);
     }
@@ -1112,6 +1114,7 @@ async fn label_changes_on_mail_older_than_the_window_do_not_download_it() {
     until(|| count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id = 'm901'") == 1).await;
     secs(20).await;
     assert_eq!(count(&h.ro, "SELECT count(*) FROM messages"), 2);
+    assert_eq!(h.gmail.st().gets, [(false, 1), (true, 1)]);
     assert_eq!(
         count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id = 'm900' AND is_unread = 0"),
         1

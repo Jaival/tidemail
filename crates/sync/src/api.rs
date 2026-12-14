@@ -130,14 +130,23 @@ pub struct RemoteMessage {
     pub body: Option<RemoteBody>,
 }
 
+/// Label ids put on or taken off one message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabelDelta {
+    pub message_id: String,
+    pub label_ids: Vec<String>,
+    /// Added, else removed.
+    pub added: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct HistoryPage {
     /// Ids from `messagesAdded`.
     pub added: Vec<String>,
     /// Ids from `messagesDeleted`.
     pub deleted: Vec<String>,
-    /// Ids from `labelsAdded` / `labelsRemoved`.
-    pub label_changed: Vec<String>,
+    /// From `labelsAdded` / `labelsRemoved`, oldest first.
+    pub label_changed: Vec<LabelDelta>,
     pub next_page_token: Option<String>,
     /// Mailbox history id as of this response.
     pub history_id: String,
