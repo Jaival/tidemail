@@ -437,13 +437,15 @@ pub fn apply_op(conn: &Connection, account_id: i64, thread_id: i64, op: &Op) -> 
     Ok(())
 }
 
-/// Put messages back to a snapshot (in-window undo).
+/// Put messages back to a snapshot (in-window undo). `true` when the thread has
+/// mail from after the snapshot: the action changed it here, and only Gmail
+/// knows its labels.
 pub fn restore_snapshot(
     conn: &Connection,
     account_id: i64,
     thread_id: i64,
     before: &[MsgState],
-) -> Result<()> {
+) -> Result<bool> {
     let now = snapshot(conn, thread_id)?;
     for m in before {
         if !now.contains(m) {
@@ -452,5 +454,6 @@ pub fn restore_snapshot(
     }
     sync_flags(conn, account_id, thread_id)?;
     write::recompute_thread(conn, thread_id)?;
-    Ok(())
+    // Both are in id order.
+    Ok(now.iter().any(|n| before.binary_search_by_key(&n.id, |m| m.id).is_err()))
 }

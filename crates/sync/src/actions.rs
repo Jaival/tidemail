@@ -1,7 +1,7 @@
 //! Action queue: optimistic local apply, 5 s undo window, sender loop with
 //! exponential backoff, failure handling, reconciliation helper.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -24,7 +24,11 @@ pub struct Payload {
     pub before: Vec<MsgState>,
 }
 
-/// Undone actions kept in memory; a bigger ticket is kept whole until the next.
+/// The actions of one ticket, by id: (account, thread, payload).
+pub(crate) type Ticket = BTreeMap<i64, (i64, i64, Payload)>;
+
+/// Actions kept in memory for undo. Tickets stay whole: the oldest one goes
+/// when the newer ones alone hold this many.
 const RECENT_MAX: usize = 500;
 /// Most message ids one `messages.batchModify` takes.
 const BATCH_MAX: usize = 1000;
@@ -266,22 +270,24 @@ impl Inner {
 
     /// Keep the actions of one ticket for undo.
     fn remember(&self, ticket: Vec<(i64, (i64, i64, Payload))>) {
-        let max = RECENT_MAX.max(ticket.len());
         let mut recent = self.recent.lock().expect("lock");
-        recent.extend(ticket);
-        while recent.len() > max {
-            recent.pop_first();
+        recent.push_back(ticket.into_iter().collect());
+        while recent.iter().skip(1).map(Ticket::len).sum::<usize>() >= RECENT_MAX {
+            recent.pop_front();
         }
     }
 
     pub fn undo_action(&self, action_ids: &[i64]) -> Result<()> {
-        let now = self.clock.now_ms();
         let mut threads = Vec::new();
         let mut keys = BTreeSet::new();
         let mut inverses = Vec::new();
+        let mut refetch = Vec::new();
         {
             let mut conn = self.fg();
             let tx = conn.transaction()?;
+            // Read under the write lock: the sender checks "due" under it too,
+            // so a row is either taken back here or sent, never both.
+            let now = self.clock.now_ms();
             for &id in action_ids {
                 let row: Option<(i64, i64, String, i64, i64)> = tx
                     .prepare_cached(
@@ -292,7 +298,10 @@ impl Inner {
                         Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
                     })
                     .optional()?;
-                let recent = self.recent.lock().expect("lock").get(&id).cloned();
+                let recent = {
+                    let recent = self.recent.lock().expect("lock");
+                    recent.iter().rev().find_map(|t| t.get(&id)).cloned()
+                };
                 let (account_id, thread_id, p, in_window) = match (row, recent) {
                     (Some((a, t, json, attempts, due)), _) => (
                         a,
@@ -306,7 +315,9 @@ impl Inner {
                 keys.extend(store::thread_label_keys(&tx, thread_id)?);
                 if in_window {
                     tx.execute("DELETE FROM action_queue WHERE id = ?1", [id])?;
-                    store::restore_snapshot(&tx, account_id, thread_id, &p.before)?;
+                    if store::restore_snapshot(&tx, account_id, thread_id, &p.before)? {
+                        refetch.push((account_id, thread_id));
+                    }
                 } else {
                     let inv = Payload {
                         kind: inverse_kind(&p.kind),
@@ -326,8 +337,14 @@ impl Inner {
         {
             let mut recent = self.recent.lock().expect("lock");
             for id in action_ids {
-                recent.remove(id);
+                if let Some(t) = recent.iter_mut().rev().find(|t| t.contains_key(id)) {
+                    t.remove(id);
+                }
             }
+            recent.retain(|t| !t.is_empty());
+        }
+        for (account_id, thread_id) in refetch {
+            self.request_restore(account_id, thread_id);
         }
         self.remember(inverses);
         self.notifier
@@ -410,9 +427,19 @@ impl Inner {
     /// change ("Archive all" is thousands of them).
     pub(crate) async fn send_due(&self, db: &Mutex<Connection>, id: i64) -> Result<()> {
         let batch = {
-            let conn = db.lock().expect("lock");
-            match batch_of(&conn, id, self.clock.now_ms())? {
-                Some(batch) => Some((self.api_for(&conn, batch.account_id), batch)),
+            let mut conn = db.lock().expect("lock");
+            // The write lock waits for an undo that is still running. It may
+            // have taken the row back.
+            let tx = conn.transaction()?;
+            let now = self.clock.now_ms();
+            let due = tx
+                .prepare_cached("SELECT 1 FROM action_queue WHERE id = ?1 AND next_attempt_at <= ?2")?
+                .exists(params![id, now])?;
+            if !due {
+                return Ok(());
+            }
+            match batch_of(&tx, id, now)? {
+                Some(batch) => Some((self.api_for(&tx, batch.account_id), batch)),
                 None => None,
             }
         };
