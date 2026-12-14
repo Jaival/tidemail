@@ -51,18 +51,19 @@ Both the app and `bench` take `--db <path>`. The fake mailbox lives in `bench.db
 
 1. **Accounts:** multiple Gmail accounts, all in one SQLite file. Unified inbox plus per-account views. In the unified inbox each row shows a small color dot for its account.
 2. **Layout presets** (see `docs/adr/0002-layout-presets.md`), chosen in the Ctrl+K palette, switched live:
-   - **Tide** (default): three panes. Sidebar (accounts, inbox, starred, sent, drafts, labels with unread counts), virtualized thread list with two-line rows, reader.
+   - **Tide** (default): three panes. Sidebar (accounts, inbox, starred, sent, drafts, archive, labels with unread counts), virtualized thread list with two-line rows, reader.
    - **Command:** no sidebar. Tabs in the title bar, one-line rows over the full width, `Enter` opens the thread over the full width, `Esc` returns. `j/k` move the selection without opening. Key-hint bar at the bottom.
    - Drafts are shown read-only from the `DRAFT` label until Phase 3.
 3. **Reader:** safe HTML rendering (see below), plain-text fallback, attachments listed with download/open.
-4. **Actions:** archive, trash, star, read/unread, add/remove label, move. All optimistic, all undoable (Ctrl+Z, 5 s toast). All list actions apply to the **whole thread** (`threads.modify` / `threads.trash`). "Move to X" = add X + remove `INBOX` in one `threads.modify`.
+4. **Actions:** archive, trash, star, read/unread, add/remove label, move. All optimistic, all undoable (Ctrl+Z, 5 s toast; 10 s for an action on many threads). All list actions apply to the **whole thread** (`threads.modify` / `threads.trash`; equal label changes on many threads go out together with `messages.batchModify`). "Move to X" = add X + remove `INBOX` in one `threads.modify`.
 5. **Search:** FTS5 over sender, recipients, subject and body. Operators: `from:`, `to:`, `has:attachment`, `label:`, `is:unread`, `before:`, `after:`. Results update per keystroke. Results are **threads**, each showing the best-matching message snippet with highlights. Sort by date desc. Free text starts at 2 characters; operator-only queries run at once.
-6. **Keyboard first:** `j/k` next/prev, `Enter` open, `e` archive, `#` trash, `s` star, `l` label, `t` inbox group of the sender, `1` `2` `3` inbox tabs, `u` mark unread, `Shift+U` mark all read in the view, `F5` sync now, `/` search, `Ctrl+K` command palette, `g i` go to inbox. Show shortcuts in the palette.
+6. **Keyboard first:** `j/k` next/prev, `Enter` open, `e` archive, `#` trash, `s` star, `l` label, `t` inbox group of the sender, `1` `2` `3` inbox tabs, `u` mark unread, `Shift+U` mark all read in the view, `Shift+E` archive all in the inbox group, `F5` sync now, `/` search, `Ctrl+K` command palette, `g i` go to inbox, `g a` go to archive. Show shortcuts in the palette.
 7. **Theme:** dark + light for every preset (own palettes, not the `gpui-component` defaults). Follow the Windows setting; manual override in the Ctrl+K palette. The mail body is always on a light surface.
 8. **Compose / reply / forward (Phase 3):** plain text + simple rich text (Markdown, with a formatting button row and Ctrl+B / Ctrl+I), sent through a Gmail draft and `drafts.send` (raw RFC 822). Drafts saved locally first. Detailed design: `docs/adr/0004-compose-and-drafts.md`.
 9. **Inbox groups and projects (Phase 4).** Detailed design: `docs/adr/0005-projects-and-inbox-groups.md`.
    - The inbox has three tabs: Main, Updates, Bulk (`1` `2` `3`). The group comes from the user's choice for the sender or domain (`t`), then from whom the user has written to, then from Gmail's category. A star or an own reply puts a thread in Main. The Inbox count and the notifications cover Main only.
-   - "Archive all" for a view, with "Older than 30 days" and "All".
+   - "Archive all" for an inbox group (`Shift+E`), with "Older than 30 days" and "All". Starred threads stay.
+   - The Archive list shows received mail that is not in the inbox, Trash or Spam. There `e` moves a thread back to the inbox.
    - A project is a group of threads for one topic that can end, stored as the Gmail label `Projects/<name>` (`p`, `g p`). A thread is in zero or one project.
    - Confirmed rules put mail of a sender or domain in a project; everything else is a suggestion. Mail text never leaves the PC for this.
 

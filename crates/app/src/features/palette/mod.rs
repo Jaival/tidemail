@@ -77,6 +77,8 @@ pub struct Picker {
     state: Entity<AppState>,
     overlay: Overlay,
     input: Entity<InputState>,
+    /// What the choices do, under them.
+    note: Option<&'static str>,
     items: Vec<Item>,
     /// Indices into `items` that match the filter, best first.
     filtered: Vec<usize>,
@@ -89,7 +91,8 @@ pub struct Picker {
 impl Picker {
     fn new(
         overlay: Overlay,
-        placeholder: &'static str,
+        placeholder: SharedString,
+        note: Option<&'static str>,
         items: Vec<Item>,
         state: Entity<AppState>,
         window: &mut Window,
@@ -106,6 +109,7 @@ impl Picker {
             state,
             overlay,
             input,
+            note,
             items,
             filtered: Vec::new(),
             selected: 0,
@@ -253,7 +257,19 @@ impl Render for Picker {
                                 .child("No matches"),
                         )
                     }),
-            );
+            )
+            .when_some(self.note, |d, note| {
+                d.child(
+                    div()
+                        .px_4()
+                        .py_2()
+                        .border_t_1()
+                        .border_color(c.border)
+                        .text_size(px(ui::TEXT_SM))
+                        .text_color(c.muted_fg)
+                        .child(note),
+                )
+            });
         deferred(
             div()
                 .id("picker-backdrop")
@@ -291,12 +307,14 @@ fn shortcut_action(keys: &str) -> Option<Box<dyn Action>> {
         "s" => Box::new(ToggleStar),
         "u" => Box::new(ToggleRead),
         "Shift+U" => Box::new(MarkAllRead),
+        "Shift+E" => Box::new(ArchiveAll),
         "l" => Box::new(PickLabel),
         "v" => Box::new(PickMove),
         "/" => Box::new(FocusSearch),
         "Ctrl+K" => Box::new(CommandPalette),
         "t" => Box::new(PickGroup),
         "g i" => Box::new(GoInbox),
+        "g a" => Box::new(GoArchive),
         "1" => Box::new(GoMain),
         "2" => Box::new(GoUpdates),
         "3" => Box::new(GoBulk),
@@ -319,10 +337,12 @@ fn shortcut_action(keys: &str) -> Option<Box<dyn Action>> {
 
 fn palette_items(state: &Entity<AppState>, cx: &App) -> Vec<Item> {
     let settings = &state.read(cx).settings;
+    let in_archive = state.read(cx).in_archive();
     let mut items: Vec<Item> = actions::SHORTCUTS
         .iter()
         .filter_map(|&(keys, text)| {
             let action = shortcut_action(keys)?;
+            let text = if keys == "e" && in_archive { "Move to Inbox" } else { text };
             Some(
                 Item::new(text, move |window, cx| {
                     window.dispatch_action(action.boxed_clone(), cx)
@@ -453,6 +473,34 @@ fn sign_out_items(
             delete.update(cx, |s, cx| s.sign_out(account_id, false, cx))
         }),
     ]
+}
+
+/// "Archive all": the old threads first, then all. A choice with none is left out.
+fn archive_items(state: &Entity<AppState>, old: &[i64], all: &[i64]) -> Vec<Item> {
+    [("Older than 30 days", old), ("All", all)]
+        .into_iter()
+        .filter(|(_, ids)| !ids.is_empty())
+        .map(|(name, ids)| {
+            let (state, ids, n) = (state.clone(), ids.to_vec(), threads(ids.len()));
+            Item::new(format!("{name} · {n}"), move |_, cx| {
+                let text = format!("Archived {n}").into();
+                state.update(cx, |s, cx| s.archive_all(ids.clone(), text, cx))
+            })
+        })
+        .collect()
+}
+
+/// "1 thread", "4,980 threads".
+fn threads(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, d) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(d);
+    }
+    format!("{out} thread{}", if n == 1 { "" } else { "s" })
 }
 
 /// "Sign out and delete the mail on this PC", with the drafts, unsent
@@ -648,28 +696,37 @@ pub fn open(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Entity<Picker>> {
-    let (placeholder, items) = match overlay {
-        Overlay::Palette => ("Type a command…", palette_items(state, cx)),
+    let mut note = None;
+    let (placeholder, items): (SharedString, _) = match overlay {
+        Overlay::Palette => ("Type a command…".into(), palette_items(state, cx)),
         Overlay::LabelPicker {
             thread_id,
             account_id,
         } => (
-            "Label this thread…",
+            "Label this thread…".into(),
             label_items(state, *thread_id, *account_id, &HashSet::new(), cx),
         ),
         Overlay::MovePicker {
             thread_id,
             account_id,
-        } => ("Move to…", move_items(state, *thread_id, *account_id, cx)),
+        } => ("Move to…".into(), move_items(state, *thread_id, *account_id, cx)),
         Overlay::GroupPicker(sender) => {
-            ("Inbox group for mail from…", group_items(state, sender))
+            ("Inbox group for mail from…".into(), group_items(state, sender))
         }
-        Overlay::GoPicker => ("Go to label…", go_items(state, cx)),
-        Overlay::SpellLanguagePicker => ("Spell check language…", spell_items(state, cx)),
+        Overlay::GoPicker => ("Go to label…".into(), go_items(state, cx)),
+        Overlay::SpellLanguagePicker => ("Spell check language…".into(), spell_items(state, cx)),
         Overlay::SignOutConfirm { account_id, drafts, unsent, files, .. } => (
-            "Sign out?",
+            "Sign out?".into(),
             sign_out_items(state, *account_id, *drafts, *unsent, *files),
         ),
+        Overlay::ArchiveConfirm { title, starred, old, all } => {
+            note = Some(if *starred {
+                "They leave the inbox here and in Gmail. Nothing is deleted. Starred threads stay."
+            } else {
+                "They leave the inbox here and in Gmail. Nothing is deleted."
+            });
+            (title.clone().into(), archive_items(state, old, all))
+        }
         Overlay::Toast
         | Overlay::Appearance { .. }
         | Overlay::Accounts
@@ -679,6 +736,7 @@ pub fn open(
         Picker::new(
             overlay.clone(),
             placeholder,
+            note,
             items,
             state.clone(),
             window,
@@ -718,7 +776,7 @@ pub fn open(
 
 #[cfg(test)]
 mod tests {
-    use super::{delete_label, shortcut_action};
+    use super::{delete_label, shortcut_action, threads};
     use crate::actions::SHORTCUTS;
 
     #[test]
@@ -732,6 +790,13 @@ mod tests {
             delete_label(2, 1, 3),
             "Sign out and delete the mail on this PC, with 2 drafts, 1 unsent message and 3 downloaded attachments"
         );
+    }
+
+    #[test]
+    fn thread_counts_have_separators() {
+        let text = [1, 999, 1000, 12_345, 1_234_567].map(threads);
+        let want = ["1 thread", "999 threads", "1,000 threads", "12,345 threads", "1,234,567 threads"];
+        assert_eq!(text, want);
     }
 
     #[test]

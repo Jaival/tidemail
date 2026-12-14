@@ -346,6 +346,18 @@ async fn typed_calls_parse_fixtures() {
         "t1"
     );
 
+    Mock::given(method("POST"))
+        .and(path(format!("{api}/messages/batchModify")))
+        .and(wiremock::matchers::body_json(
+            json!({"ids": ["m1", "m2"], "addLabelIds": [], "removeLabelIds": ["INBOX"]}),
+        ))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&server)
+        .await;
+    c.batch_modify(&["m1".into(), "m2".into()], &[], &["INBOX".into()])
+        .await
+        .unwrap();
+
     for action in ["trash", "untrash"] {
         Mock::given(method("POST"))
             .and(path(format!("{api}/threads/t1/{action}")))

@@ -9,7 +9,7 @@ use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
 use tidemail_db::{
     read,
-    types::{Cursor, InboxGroup, ThreadRow, View},
+    types::{Cursor, InboxGroup, ThreadRow, View, ARCHIVE_KEY},
 };
 
 use crate::{
@@ -302,6 +302,7 @@ impl Render for ThreadList {
             let text = if s.first_sync_done(self.view.account_id) {
                 match InboxGroup::from_key(&self.view.label_key) {
                     Some(group) => format!("No mail in {}.", group.name()),
+                    None if self.view.label_key == ARCHIVE_KEY => "No archived mail.".into(),
                     None => format!("No mail in {}.", s.nav.title),
                 }
             } else {

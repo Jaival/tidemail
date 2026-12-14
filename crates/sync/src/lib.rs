@@ -100,7 +100,8 @@ pub enum SendOutcome {
 pub struct Config {
     /// `history.list` poll period per account.
     pub poll_interval: Duration,
-    /// Delay before an action's first send (the undo window).
+    /// Delay before an action's first send (the undo window). Twice as long
+    /// for an action on more than one thread ("Archive all").
     pub undo_delay: Duration,
     /// Delay before a queued message is sent ("Undo send", ADR 0004: 10 s).
     pub send_delay: Duration,

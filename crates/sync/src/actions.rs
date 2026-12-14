@@ -2,14 +2,14 @@
 //! exponential backoff, failure handling, reconciliation helper.
 
 use std::collections::BTreeSet;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tidemail_db::rusqlite::{params, Connection, OptionalExtension};
 use tidemail_db::types::{ActionKind, ActionRequest, ActionTicket};
 
-use crate::api::ApiError;
+use crate::api::{ApiError, ApiResult, GmailApi};
 use crate::queue::backoff;
 use crate::store::{self, MsgState, Op, Remote};
 use crate::{Error, Inner, Result};
@@ -24,7 +24,13 @@ pub struct Payload {
     pub before: Vec<MsgState>,
 }
 
+/// Undone actions kept in memory; a bigger ticket is kept whole until the next.
 const RECENT_MAX: usize = 500;
+/// Most message ids one `messages.batchModify` takes.
+const BATCH_MAX: usize = 1000;
+/// Gmail joins mail with the same subject to a thread for up to a week, also
+/// without reply headers.
+const THREAD_GAP_MS: i64 = 7 * 86_400_000;
 const OFFLINE_RETRY: Duration = Duration::from_secs(10);
 const AUTH_RETRY: Duration = Duration::from_secs(60);
 
@@ -138,12 +144,87 @@ pub fn reapply_pending(conn: &Connection, thread_id: i64) -> Result<()> {
     Ok(())
 }
 
+/// All of a thread's Gmail mail is stored here. Mail from before the sync
+/// window is not: the oldest stored message then answers an older one, or is
+/// from the first days of the window. Unknown (no headers stored) is `false`.
+fn stored_whole(conn: &Connection, thread_id: i64) -> Result<bool> {
+    let whole: Option<Option<bool>> = conn
+        .prepare_cached(
+            "SELECT s.backfill_cursor IS 'done' AND (s.sync_from IS NULL \
+               OR (m.internal_date >= s.sync_from + ?2 AND h.refs = '' AND h.in_reply_to = '')) \
+             FROM messages m JOIN sync_state s ON s.account_id = m.account_id \
+             LEFT JOIN message_headers h ON h.message_id = m.id \
+             WHERE m.thread_id = ?1 AND m.gmail_id NOT LIKE 'local-%' \
+             ORDER BY m.internal_date, m.id LIMIT 1",
+        )?
+        .query_row(params![thread_id, THREAD_GAP_MS], |r| r.get(0))
+        .optional()?;
+    Ok(whole.flatten().unwrap_or(false))
+}
+
+/// Actions that go to Gmail in one request.
+struct Batch {
+    account_id: i64,
+    op: Op,
+    rows: Vec<i64>,
+    message_ids: Vec<String>,
+}
+
+/// The due row `id` with every other due row of its account that makes the
+/// same label change. `None` when it goes alone: it is the only one, its batch
+/// was refused before (`attempts`), or its thread has mail that is not stored.
+fn batch_of(conn: &Connection, id: i64, now: i64) -> Result<Option<Batch>> {
+    let (account_id, thread_id, op_json, attempts): (i64, i64, String, u32) = conn
+        .prepare_cached(
+            "SELECT account_id, thread_id, json_extract(payload_json, '$.op'), attempts \
+             FROM action_queue WHERE id = ?1",
+        )?
+        .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+    let op: Op = serde_json::from_str(&op_json)?;
+    if attempts > 0 || op.remote != Remote::Modify || !stored_whole(conn, thread_id)? {
+        return Ok(None);
+    }
+    let mut due = conn.prepare_cached(
+        "SELECT q.id, q.thread_id FROM action_queue q WHERE q.failed = 0 AND q.attempts = 0 \
+         AND q.next_attempt_at <= ?2 AND q.account_id = ?3 AND q.id <> ?1 \
+         AND json_extract(q.payload_json, '$.op') = ?4 \
+         AND NOT EXISTS (SELECT 1 FROM action_queue e WHERE e.thread_id = q.thread_id \
+         AND e.failed = 0 AND e.id < q.id) ORDER BY q.id LIMIT 1000",
+    )?;
+    let others = due
+        .query_map(params![id, now, account_id, op_json], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<std::result::Result<Vec<(i64, i64)>, _>>()?;
+    let mut batch = Batch {
+        account_id,
+        op,
+        rows: vec![],
+        message_ids: vec![],
+    };
+    for (row, thread) in std::iter::once((id, thread_id)).chain(others) {
+        if row != id && !stored_whole(conn, thread)? {
+            continue;
+        }
+        let ids = conn
+            .prepare_cached(
+                "SELECT gmail_id FROM messages WHERE thread_id = ?1 AND gmail_id NOT LIKE 'local-%'",
+            )?
+            .query_map([thread], |r| r.get(0))?
+            .collect::<std::result::Result<Vec<String>, _>>()?;
+        if batch.message_ids.len() + ids.len() > BATCH_MAX {
+            break;
+        }
+        batch.rows.push(row);
+        batch.message_ids.extend(ids);
+    }
+    Ok((batch.rows.len() > 1).then_some(batch))
+}
+
 impl Inner {
     pub fn apply_action(&self, req: ActionRequest) -> Result<ActionTicket> {
-        let now = self.clock.now_ms();
-        let due = now + self.cfg.undo_delay.as_millis() as i64;
+        let windows = if req.thread_ids.len() > 1 { 2 } else { 1 };
         let mut keys = BTreeSet::new();
-        let mut ids = Vec::new();
+        let mut applied = Vec::new();
+        let mut done = Vec::new();
         {
             let mut conn = self.fg();
             let tx = conn.transaction()?;
@@ -163,12 +244,19 @@ impl Inner {
                 };
                 store::apply_op(&tx, account_id, tid, &p.op)?;
                 keys.extend(store::thread_label_keys(&tx, tid)?);
+                applied.push((account_id, tid, p));
+            }
+            // The undo window starts now: thousands of threads take seconds.
+            let now = self.clock.now_ms();
+            let due = now + windows * self.cfg.undo_delay.as_millis() as i64;
+            for (account_id, tid, p) in applied {
                 let id = insert_row(&tx, account_id, tid, &p, due, now)?;
-                self.remember(id, account_id, tid, p);
-                ids.push(id);
+                done.push((id, (account_id, tid, p)));
             }
             tx.commit()?;
         }
+        let ids = done.iter().map(|(id, _)| *id).collect();
+        self.remember(done);
         self.notifier
             .data_changed(req.thread_ids, keys.into_iter().collect());
         self.notifier.status_changed(self.status());
@@ -176,10 +264,12 @@ impl Inner {
         Ok(ActionTicket { action_ids: ids })
     }
 
-    fn remember(&self, id: i64, account_id: i64, thread_id: i64, p: Payload) {
+    /// Keep the actions of one ticket for undo.
+    fn remember(&self, ticket: Vec<(i64, (i64, i64, Payload))>) {
+        let max = RECENT_MAX.max(ticket.len());
         let mut recent = self.recent.lock().expect("lock");
-        recent.insert(id, (account_id, thread_id, p));
-        while recent.len() > RECENT_MAX {
+        recent.extend(ticket);
+        while recent.len() > max {
             recent.pop_first();
         }
     }
@@ -188,6 +278,7 @@ impl Inner {
         let now = self.clock.now_ms();
         let mut threads = Vec::new();
         let mut keys = BTreeSet::new();
+        let mut inverses = Vec::new();
         {
             let mut conn = self.fg();
             let tx = conn.transaction()?;
@@ -225,14 +316,20 @@ impl Inner {
                     };
                     store::apply_op(&tx, account_id, thread_id, &inv.op)?;
                     let new_id = insert_row(&tx, account_id, thread_id, &inv, now, now)?;
-                    self.remember(new_id, account_id, thread_id, inv);
+                    inverses.push((new_id, (account_id, thread_id, inv)));
                 }
                 keys.extend(store::thread_label_keys(&tx, thread_id)?);
                 threads.push(thread_id);
-                self.recent.lock().expect("lock").remove(&id);
             }
             tx.commit()?;
         }
+        {
+            let mut recent = self.recent.lock().expect("lock");
+            for id in action_ids {
+                recent.remove(id);
+            }
+        }
+        self.remember(inverses);
         self.notifier
             .data_changed(threads, keys.into_iter().collect());
         self.notifier.status_changed(self.status());
@@ -309,7 +406,64 @@ impl Inner {
         Ok(row)
     }
 
-    pub(crate) async fn send_one(&self, db: &Mutex<Connection>, id: i64) -> Result<()> {
+    /// Send the due row `id`, together with the due rows that make the same
+    /// change ("Archive all" is thousands of them).
+    pub(crate) async fn send_due(&self, db: &Mutex<Connection>, id: i64) -> Result<()> {
+        let batch = {
+            let conn = db.lock().expect("lock");
+            match batch_of(&conn, id, self.clock.now_ms())? {
+                Some(batch) => Some((self.api_for(&conn, batch.account_id), batch)),
+                None => None,
+            }
+        };
+        match batch {
+            Some((api, batch)) => self.send_batch(db, api, batch).await,
+            None => self.send_one(db, id).await,
+        }
+    }
+
+    async fn send_batch(
+        &self,
+        db: &Mutex<Connection>,
+        api: ApiResult<Arc<dyn GmailApi>>,
+        batch: Batch,
+    ) -> Result<()> {
+        let result = match api {
+            Ok(api) => {
+                api.messages_modify(&batch.message_ids, &batch.op.add, &batch.op.remove)
+                    .await
+            }
+            Err(e) => Err(e),
+        };
+        let now = self.clock.now_ms();
+        {
+            let mut conn = db.lock().expect("lock");
+            let tx = conn.transaction()?;
+            for row in &batch.rows {
+                let Err(e) = &result else {
+                    tx.prepare_cached("DELETE FROM action_queue WHERE id = ?1")?.execute([row])?;
+                    continue;
+                };
+                // `attempts = 1`: one bad id may refuse the whole request, so
+                // each row goes alone now.
+                let (attempts, wait) = match e {
+                    ApiError::Offline(_) => (0, OFFLINE_RETRY),
+                    ApiError::Auth(_) | ApiError::RateLimited => (0, AUTH_RETRY),
+                    _ => (1, Duration::ZERO),
+                };
+                tx.prepare_cached(
+                    "UPDATE action_queue SET attempts = ?2, next_attempt_at = ?3, last_error = ?4 \
+                     WHERE id = ?1",
+                )?
+                .execute(params![row, attempts, now + wait.as_millis() as i64, e.to_string()])?;
+            }
+            tx.commit()?;
+        }
+        self.notifier.status_changed(self.status());
+        Ok(())
+    }
+
+    async fn send_one(&self, db: &Mutex<Connection>, id: i64) -> Result<()> {
         let (account_id, thread_id, json, attempts, api) = {
             let conn = db.lock().expect("lock");
             let (account_id, thread_id, json, attempts): (i64, i64, String, u32) = conn

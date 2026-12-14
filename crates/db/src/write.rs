@@ -5,7 +5,7 @@ use rusqlite::{params, Connection, OptionalExtension, Result};
 
 use crate::{
     read,
-    types::{domain_pattern, BodyState, InboxGroup, MessageHeaders},
+    types::{domain_pattern, BodyState, InboxGroup, MessageHeaders, ARCHIVE_KEY},
 };
 
 pub struct NewAccount<'a> {
@@ -300,6 +300,7 @@ pub fn recompute_thread(conn: &Connection, thread_id: i64) -> Result<bool> {
          JOIN labels l ON l.id = ml.label_id WHERE m.thread_id = ?1",
     )?
     .execute(params![thread_id, last, account_id])?;
+    mark_archived(conn, thread_id)?;
 
     // Not the local copy of a message in the send queue: it can be undone.
     let sent_to: Vec<String> = conn
@@ -321,6 +322,32 @@ pub fn recompute_thread(conn: &Connection, thread_id: i64) -> Result<bool> {
     }
     regroup_thread(conn, thread_id)?;
     Ok(moved)
+}
+
+/// Write the `ARCHIVE` key of a thread that has none, if it belongs there.
+// `+label_key` keeps SQLite on the thread_id index.
+fn mark_archived(conn: &Connection, thread_id: i64) -> Result<()> {
+    conn.prepare_cached(
+        "INSERT INTO thread_labels (label_key, last_date, thread_id, account_id) \
+         SELECT ?2, last_date, id, account_id FROM threads WHERE id = ?1 \
+         AND NOT EXISTS (SELECT 1 FROM thread_labels \
+           WHERE thread_id = ?1 AND +label_key IN ('INBOX', 'TRASH', 'SPAM')) \
+         AND EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = ?1 AND NOT EXISTS \
+           (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id \
+            WHERE ml.message_id = m.id AND l.gmail_id IN ('SENT', 'DRAFT')))",
+    )?
+    .execute(params![thread_id, ARCHIVE_KEY])?;
+    Ok(())
+}
+
+/// Write the `ARCHIVE` key of every stored thread (migration 0019).
+pub(crate) fn mark_all_archived(conn: &Connection) -> Result<()> {
+    let threads: Vec<i64> =
+        conn.prepare("SELECT id FROM threads")?.query_map([], |r| r.get(0))?.collect::<Result<_>>()?;
+    for t in threads {
+        mark_archived(conn, t)?;
+    }
+    Ok(())
 }
 
 // ---- inbox groups (ADR 0005) ----
@@ -602,6 +629,58 @@ mod tests {
         assert_eq!(group(update), Some(Bulk));
         add("update", "me@x.io", "bot@y.io", &[sent]);
         assert_eq!(group(update), Some(Main));
+    }
+
+    #[test]
+    fn archive_key_is_for_received_mail_outside_inbox_trash_and_spam() {
+        let conn = crate::open_in_memory().unwrap();
+        let new = NewAccount { email: "me@x.io", display_name: None, color: "#f00", sort_order: 0 };
+        let acct = insert_account(&conn, &new).unwrap();
+        let t = ensure_thread(&conn, acct, "t1").unwrap();
+        let add = |gmail_id: &str| {
+            insert_message(
+                &conn,
+                &NewMessage {
+                    account_id: acct,
+                    gmail_id,
+                    thread_id: t,
+                    from_name: "",
+                    from_email: "ann@y.io",
+                    to_text: "",
+                    subject: "",
+                    snippet: "",
+                    internal_date: 1,
+                    is_unread: false,
+                    is_starred: false,
+                    has_attachment: false,
+                    body_state: BodyState::Missing,
+                },
+            )
+            .unwrap()
+        };
+        let archived = |message: i64, labels: &[&str]| {
+            let ids: Vec<i64> =
+                labels.iter().map(|l| upsert_label(&conn, acct, l, l, true, None).unwrap()).collect();
+            set_message_labels(&conn, message, &ids).unwrap();
+            recompute_thread(&conn, t).unwrap();
+            conn.query_row(
+                "SELECT count(*) FROM thread_labels WHERE label_key = 'ARCHIVE'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+                == 1
+        };
+        let m1 = add("m1");
+        assert!(archived(m1, &[]));
+        assert!(!archived(m1, &["INBOX"]));
+        assert!(archived(m1, &["CATEGORY_UPDATES", "UNREAD"]));
+        for label in ["TRASH", "SPAM", "SENT", "DRAFT"] {
+            assert!(!archived(m1, &[label]), "{label}");
+        }
+        // An answer to my mail, then archived.
+        archived(m1, &["SENT"]);
+        assert!(archived(add("m2"), &[]));
     }
 
     #[test]

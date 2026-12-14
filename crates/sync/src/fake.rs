@@ -40,6 +40,11 @@ pub struct FakeState {
     /// Go offline after this many more `get_messages` calls.
     pub offline_after_gets: Option<usize>,
     pub fail_modify: Option<ApiError>,
+    /// `threads_modify` fails for this thread only, `messages_modify` for any
+    /// call with one of its messages.
+    pub bad_thread: Option<String>,
+    /// `messages_modify` calls: number of ids, labels added, labels removed.
+    pub batch_calls: Vec<(usize, Vec<String>, Vec<String>)>,
     pub modify_calls: Vec<(Instant, String, Vec<String>, Vec<String>)>,
     pub other_calls: Vec<String>,
     pub max_batch: usize,
@@ -88,6 +93,8 @@ impl FakeGmail {
             offline: false,
             offline_after_gets: None,
             fail_modify: None,
+            bad_thread: None,
+            batch_calls: vec![],
             modify_calls: vec![],
             other_calls: vec![],
             max_batch: 0,
@@ -122,11 +129,15 @@ impl FakeGmail {
 
     /// Remote-side thread label change (as if done in another client).
     pub fn modify_thread(&self, thread: &str, add: &[&str], remove: &[&str]) {
+        self.modify_where(|m| m.thread_id == thread, add, remove);
+    }
+
+    fn modify_where(&self, which: impl Fn(&FakeMsg) -> bool, add: &[&str], remove: &[&str]) {
         let mut s = self.st();
         s.hid += 1;
         let hid = s.hid;
         let mut ids = vec![];
-        for m in s.msgs.iter_mut().filter(|m| m.thread_id == thread) {
+        for m in s.msgs.iter_mut().filter(|m| which(m)) {
             for a in add {
                 m.labels.insert((*a).to_owned());
             }
@@ -396,10 +407,39 @@ impl GmailApi for FakeGmail {
             if let Some(e) = s.fail_modify.clone() {
                 return Err(e);
             }
+            if s.bad_thread.as_deref() == Some(thread_id) {
+                return Err(ApiError::Other("bad thread".into()));
+            }
         }
         let a: Vec<&str> = add.iter().map(String::as_str).collect();
         let r: Vec<&str> = remove.iter().map(String::as_str).collect();
         self.modify_thread(thread_id, &a, &r);
+        Ok(())
+    }
+
+    async fn messages_modify(
+        &self,
+        ids: &[String],
+        add: &[String],
+        remove: &[String],
+    ) -> ApiResult<()> {
+        assert!(!ids.is_empty() && ids.len() <= 1000, "{} ids", ids.len());
+        let set: BTreeSet<&String> = ids.iter().collect();
+        {
+            let mut s = self.st();
+            Self::check_online(&s)?;
+            s.batch_calls.push((ids.len(), add.to_vec(), remove.to_vec()));
+            if let Some(e) = s.fail_modify.clone() {
+                return Err(e);
+            }
+            let bad = |m: &FakeMsg| Some(&m.thread_id) == s.bad_thread.as_ref();
+            if s.msgs.iter().any(|m| bad(m) && set.contains(&m.id)) {
+                return Err(ApiError::Other("bad id".into()));
+            }
+        }
+        let a: Vec<&str> = add.iter().map(String::as_str).collect();
+        let r: Vec<&str> = remove.iter().map(String::as_str).collect();
+        self.modify_where(|m| set.contains(&m.id), &a, &r);
         Ok(())
     }
 

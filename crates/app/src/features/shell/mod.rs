@@ -8,7 +8,9 @@ mod tabs;
 
 use gpui_kit::component::{input::Escape, ActiveTheme, TitleBar};
 use gpui_kit::{prelude::FluentBuilder, *};
-use tidemail_db::types::{ActionKind, InboxGroup, OutgoingMail, ReplyKind, ThreadPage};
+use tidemail_db::types::{
+    ActionKind, InboxGroup, OutgoingMail, ReplyKind, ThreadPage, ARCHIVE_KEY,
+};
 
 use crate::{
     actions::*,
@@ -33,7 +35,8 @@ use crate::{
     ui,
 };
 
-/// List width from which "Mark all read" fits beside the inbox tabs.
+/// List width from which "Mark all read" and "Archive all" fit beside the
+/// inbox tabs.
 const MARK_ALL_MIN: f32 = 380.0;
 
 pub struct Shell {
@@ -649,6 +652,10 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &GoInbox, _, cx| {
                 this.state.update(cx, |s, cx| s.navigate(Nav::inbox(), cx))
             }))
+            .on_action(cx.listener(|this, _: &GoArchive, _, cx| {
+                let nav = nav::nav(ARCHIVE_KEY, None, "Archive");
+                this.state.update(cx, |s, cx| s.navigate(nav, cx))
+            }))
             .on_action(cx.listener(|this, _: &GoMain, _, cx| {
                 this.state.update(cx, |s, cx| s.go_group(InboxGroup::Main, cx))
             }))
@@ -659,7 +666,14 @@ impl Render for Shell {
                 this.state.update(cx, |s, cx| s.go_group(InboxGroup::Bulk, cx))
             }))
             .on_action(cx.listener(|this, _: &Archive, _, cx| {
-                this.act(|_| (ActionKind::Archive, "Archived"), cx)
+                let in_archive = this.state.read(cx).in_archive();
+                this.act(
+                    |_| match in_archive {
+                        true => (ActionKind::Unarchive, "Moved to Inbox"),
+                        false => (ActionKind::Archive, "Archived"),
+                    },
+                    cx,
+                )
             }))
             .on_action(cx.listener(|this, _: &Trash, _, cx| {
                 this.act(|_| (ActionKind::Trash, "Moved to Trash"), cx)
@@ -684,6 +698,9 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &MarkAllRead, _, cx| {
                 this.state.update(cx, |s, cx| s.mark_all_read(cx))
+            }))
+            .on_action(cx.listener(|this, _: &ArchiveAll, _, cx| {
+                this.state.update(cx, |s, cx| s.confirm_archive_all(cx))
             }))
             .relative()
             .child(self.title_bar(cx))
@@ -758,7 +775,9 @@ impl Shell {
         let unread = if DraftList::active(s) { 0 } else { s.unread(&s.nav.view) };
         let groups = groups::render(&self.state, false, cx);
         // The three tabs with their counts need the whole of a narrow list.
-        let mark_all = unread > 0 && (groups.is_none() || width >= MARK_ALL_MIN);
+        let fits = groups.is_none() || width >= MARK_ALL_MIN;
+        let mark_all = unread > 0 && fits;
+        let archive_all = s.can_archive_all() && fits;
         div()
             .h(px(44.))
             .flex_none()
@@ -784,9 +803,9 @@ impl Shell {
                         )
                     }),
             })
+            .when(mark_all || archive_all, |d| d.child(div().flex_1()))
             .when(mark_all, |d| {
-                d.child(div().flex_1())
-                .child(
+                d.child(
                     div()
                         .id("mark-all-read")
                         .flex_none()
@@ -801,6 +820,12 @@ impl Shell {
                             window.dispatch_action(Box::new(MarkAllRead), cx)
                         })
                         .child("Mark all read"),
+                )
+            })
+            .when(archive_all, |d| {
+                d.child(
+                    ui::icon_button("archive-all", "icons/tide-archive.svg", "Archive all  Shift+E", cx)
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(ArchiveAll), cx)),
                 )
             })
     }
@@ -885,6 +910,7 @@ impl Shell {
     fn hint_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let s = self.state.read(cx);
         let c = colors(cx);
+        let archive = if s.in_archive() { "To Inbox" } else { "Archive" };
         let hints: &[(&[&str], &str, &dyn Action)] = if self.compose.is_some() {
             &[
                 (&["Ctrl", "Enter"], "Send", &SendMail),
@@ -898,7 +924,7 @@ impl Shell {
                 (&["r"], "Reply", &Reply),
                 (&["j"], "Next", &SelectNext),
                 (&["k"], "Previous", &SelectPrev),
-                (&["e"], "Archive", &Archive),
+                (&["e"], archive, &Archive),
                 (&["#"], "Trash", &Trash),
                 (&["s"], "Star", &ToggleStar),
                 (&["l"], "Label", &PickLabel),
@@ -909,7 +935,7 @@ impl Shell {
                 (&["j"], "Next", &SelectNext),
                 (&["k"], "Previous", &SelectPrev),
                 (&["Enter"], "Open", &OpenThread),
-                (&["e"], "Archive", &Archive),
+                (&["e"], archive, &Archive),
                 (&["#"], "Trash", &Trash),
                 (&["/"], "Search", &FocusSearch),
                 (&["g", "l"], "Labels", &GoLabel),

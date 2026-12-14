@@ -344,6 +344,18 @@ impl GmailApi for Api {
             .map_err(map_gone_err)
     }
 
+    async fn messages_modify(
+        &self,
+        ids: &[String],
+        add_labels: &[String],
+        remove_labels: &[String],
+    ) -> ApiResult<()> {
+        self.0
+            .batch_modify(ids, add_labels, remove_labels)
+            .await
+            .map_err(map_err)
+    }
+
     async fn threads_trash(&self, thread_id: &str) -> ApiResult<()> {
         self.0
             .trash_thread(thread_id)

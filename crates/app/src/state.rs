@@ -11,7 +11,7 @@ use tidemail_db::{
     read,
     types::{
         Account, AccountSyncState, ActionKind, ActionRequest, InboxGroup, Label, OutgoingMail,
-        ReplyKind, SyncStatus, ThreadRow, ThreadSender, UnreadCount, View,
+        ReplyKind, SyncStatus, ThreadRow, ThreadSender, UnreadCount, View, ARCHIVE_KEY,
     },
     write,
 };
@@ -24,6 +24,9 @@ use crate::{
     preset::{Preset, PresetSpec},
     settings::{Settings, ThemePref},
 };
+
+/// "Archive all" offers the threads older than this first (30 days).
+const ARCHIVE_AGE_MS: i64 = 30 * 86_400_000;
 
 /// A section of the Tide sidebar that can be collapsed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +78,15 @@ pub enum Overlay {
         drafts: i64,
         unsent: i64,
         files: i64,
+    },
+    /// "Archive in Updates?": the threads older than 30 days, or all. They are
+    /// the threads that were counted: mail that arrives meanwhile stays.
+    ArchiveConfirm {
+        title: String,
+        /// In Main, where the starred threads are. They stay.
+        starred: bool,
+        old: Vec<i64>,
+        all: Vec<i64>,
     },
     /// Theme, accent and fonts (`features::appearance`); `fonts` opens the Fonts tab.
     Appearance { fonts: bool },
@@ -416,6 +428,64 @@ impl AppState {
             });
         })
         .detach();
+    }
+
+    /// The Archive list is on screen: `e` moves a thread back to the inbox.
+    pub fn in_archive(&self) -> bool {
+        !self.searching && self.nav.view.label_key == ARCHIVE_KEY
+    }
+
+    /// "Archive all" works in the inbox groups. Not while search results hide
+    /// the view.
+    pub fn can_archive_all(&self) -> bool {
+        !self.searching && InboxGroup::from_key(&self.nav.view.label_key).is_some()
+    }
+
+    /// Count the threads of the current inbox group, then ask.
+    pub fn confirm_archive_all(&mut self, cx: &mut Context<Self>) {
+        let view = self.nav.view.clone();
+        let Some(group) = InboxGroup::from_key(&view.label_key).filter(|_| self.can_archive_all())
+        else {
+            return;
+        };
+        let title = match view.account_id.and_then(|id| self.account(id)) {
+            Some(a) => format!("Archive in {} of {}?", group.name(), a.email),
+            None => format!("Archive in {}?", group.name()),
+        };
+        let task = self.db.read(cx, move |c| read::unstarred_threads(c, &view));
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(_) if this.overlay_open() => {}
+                Ok(threads) if threads.is_empty() => cx.emit(StateEvent::Notice {
+                    text: format!("Nothing to archive in {}", group.name()).into(),
+                }),
+                Ok(threads) => {
+                    let before = tidemail_db::now_ms() - ARCHIVE_AGE_MS;
+                    let old = threads.iter().filter(|(_, date)| *date < before);
+                    let overlay = Overlay::ArchiveConfirm {
+                        title,
+                        starred: group == InboxGroup::Main,
+                        old: old.map(|(id, _)| *id).collect(),
+                        all: threads.iter().map(|(id, _)| *id).collect(),
+                    };
+                    this.push_overlay(overlay, cx)
+                }
+                Err(e) => cx.emit(StateEvent::ActionFailed {
+                    text: format!("Archive all failed. {e}").into(),
+                }),
+            });
+        })
+        .detach();
+    }
+
+    /// Archive the threads the user confirmed, with an undo toast.
+    pub fn archive_all(&mut self, ids: Vec<i64>, text: SharedString, cx: &mut Context<Self>) {
+        // Else the list opens the row that takes its place, and marks it read.
+        if self.selected.is_some_and(|id| ids.contains(&id)) {
+            self.clear_selection(cx);
+        }
+        self.apply(ActionKind::Archive, ids, Some(text), cx);
     }
 
     pub fn undo(&mut self, action_ids: Vec<i64>, cx: &mut Context<Self>) {
@@ -998,6 +1068,53 @@ mod tests {
         assert!(state.first_sync_done(Some(2)));
         assert!(!state.first_sync_done(Some(3)));
         assert!(!state.first_sync_done(None));
+    }
+
+    #[gpui_kit::test]
+    fn archive_all_offers_old_and_all_unstarred_threads(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (state, _dir) = for_test();
+        let now = tidemail_db::now_ms();
+        let day = 86_400_000;
+        state
+            .db
+            .with(|c| {
+                c.execute(
+                    "INSERT INTO accounts (id, email, color, sort_order) VALUES (1, 'a@x.io', '#1', 0)",
+                    [],
+                )?;
+                for (id, age, starred) in [(1, 1, false), (2, 29, false), (3, 31, false), (4, 90, true)] {
+                    c.execute(
+                        "INSERT INTO threads VALUES (?1, 1, ?1, ?2, '', '', '', 1, 0, 0, ?3)",
+                        (id, now - age * day, starred),
+                    )?;
+                    c.execute(
+                        "INSERT INTO thread_labels (label_key, last_date, thread_id, account_id) \
+                         VALUES ('INBOX/main', ?2, ?1, 1)",
+                        (id, now - age * day),
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let state = cx.new(|_| state);
+        let ask = |cx: &mut TestAppContext| {
+            state.update(cx, |s, cx| s.confirm_archive_all(cx));
+            cx.run_until_parked();
+            state.read_with(cx, |s, _| s.top_overlay().cloned())
+        };
+        state.update(cx, |s, _| s.searching = true);
+        assert_eq!(ask(cx), None);
+        state.update(cx, |s, _| s.searching = false);
+        let title = "Archive in Main?".to_string();
+        let want = Overlay::ArchiveConfirm { title, starred: true, old: vec![3], all: vec![1, 2, 3] };
+        assert_eq!(ask(cx), Some(want.clone()));
+        // Nothing in this group: no question.
+        state.update(cx, |s, cx| {
+            s.close_overlay(&want, cx);
+            s.go_group(InboxGroup::Bulk, cx)
+        });
+        assert_eq!(ask(cx), None);
     }
 
     #[gpui_kit::test]

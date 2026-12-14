@@ -30,10 +30,13 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0016_outbox_maybe_sent.sql"),
     include_str!("../migrations/0017_body_todo_per_account.sql"),
     include_str!("../migrations/0018_inbox_groups.sql"),
+    include_str!("../migrations/0019_archive_key.sql"),
 ];
 
 /// Databases older than this have no inbox groups yet.
 const GROUPS_VERSION: usize = 18;
+/// Databases older than this have no `ARCHIVE` key yet.
+const ARCHIVE_VERSION: usize = 19;
 
 /// Schema version this build expects.
 pub const SCHEMA_VERSION: usize = MIGRATIONS.len();
@@ -85,6 +88,9 @@ fn migrate(conn: &mut Connection) -> Result<()> {
         // With the last migration, so the code sees the schema it expects.
         if i + 1 == SCHEMA_VERSION && (current as usize) < GROUPS_VERSION {
             write::regroup_all(&tx)?;
+        }
+        if i + 1 == SCHEMA_VERSION && (current as usize) < ARCHIVE_VERSION {
+            write::mark_all_archived(&tx)?;
         }
         tx.pragma_update(None, "user_version", i as i64 + 1)?;
         tx.commit()?;
@@ -282,5 +288,14 @@ mod tests {
         let want = [(1, "main"), (2, "bulk"), (3, "main"), (4, "updates")]
             .map(|(id, g)| (id, format!("INBOX/{g}"), id));
         assert_eq!(got, want);
+        // 5 is archived; 6 is only sent mail.
+        let archived: Vec<(i64, i64)> = conn
+            .prepare("SELECT thread_id, last_date FROM thread_labels WHERE label_key = 'ARCHIVE'")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(archived, [(5, 5)]);
     }
 }

@@ -302,6 +302,24 @@ impl GmailClient {
         .await
     }
 
+    /// `messages.batchModify`: the same label change on up to 1,000 messages.
+    pub async fn batch_modify(
+        &self,
+        ids: &[String],
+        add_label_ids: &[String],
+        remove_label_ids: &[String],
+    ) -> Result<(), Error> {
+        let url = format!("{}/gmail/v1/users/me/messages/batchModify", self.base);
+        let body = serde_json::json!({
+            "ids": ids,
+            "addLabelIds": add_label_ids,
+            "removeLabelIds": remove_label_ids,
+        });
+        // The answer is empty.
+        self.send(cost::MESSAGES_BATCH_MODIFY, |h| h.post(&url).json(&body)).await?;
+        Ok(())
+    }
+
     pub async fn trash_thread(&self, thread_id: &str) -> Result<Thread, Error> {
         self.post(
             cost::THREADS_TRASH,

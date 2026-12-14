@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 use tidemail_db::rusqlite::{params, Connection, OptionalExtension};
-use tidemail_db::types::{BodyState, InboxGroup, MessageHeaders};
+use tidemail_db::types::{BodyState, InboxGroup, MessageHeaders, ARCHIVE_KEY};
 use tidemail_db::write::{self, NewAttachment, NewMessage};
 use tidemail_render::{html_to_text, sanitize};
 use tidemail_search::fts::{self, FtsRow};
@@ -304,9 +304,10 @@ pub fn delete_account_fts(conn: &Connection, account_id: i64) -> Result<()> {
     Ok(())
 }
 
-/// Keys of the inbox groups, for a change that can move threads between them.
+/// Keys without a Gmail label (inbox groups, Archive), for a change that can
+/// move threads between them.
 pub fn group_keys() -> impl Iterator<Item = String> {
-    InboxGroup::ALL.into_iter().map(|g| g.key().to_owned())
+    InboxGroup::ALL.into_iter().map(InboxGroup::key).chain([ARCHIVE_KEY]).map(str::to_owned)
 }
 
 pub fn thread_label_keys(conn: &Connection, thread_id: i64) -> Result<Vec<String>> {
@@ -348,7 +349,7 @@ impl Op {
 }
 
 /// Label set of one message before an action (for exact local undo).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MsgState {
     pub id: i64,
     pub labels: Vec<i64>,
@@ -427,7 +428,11 @@ pub fn apply_op(conn: &Connection, account_id: i64, thread_id: i64, op: &Op) -> 
         )?
         .execute(params![thread_id, l])?;
     }
-    sync_flags(conn, account_id, thread_id)?;
+    // Skipped when it cannot change anything: "Archive all" runs this
+    // thousands of times in one transaction.
+    if op.add.iter().chain(&op.remove).any(|g| g == "UNREAD" || g == "STARRED") {
+        sync_flags(conn, account_id, thread_id)?;
+    }
     write::recompute_thread(conn, thread_id)?;
     Ok(())
 }
@@ -439,8 +444,11 @@ pub fn restore_snapshot(
     thread_id: i64,
     before: &[MsgState],
 ) -> Result<()> {
+    let now = snapshot(conn, thread_id)?;
     for m in before {
-        write::set_message_labels(conn, m.id, &m.labels)?;
+        if !now.contains(m) {
+            write::set_message_labels(conn, m.id, &m.labels)?;
+        }
     }
     sync_flags(conn, account_id, thread_id)?;
     write::recompute_thread(conn, thread_id)?;

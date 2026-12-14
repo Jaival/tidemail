@@ -18,6 +18,7 @@ pub mod cost {
     /// `format=full`.
     pub const MESSAGES_GET_FULL: u32 = 60;
     pub const ATTACHMENTS_GET: u32 = 20;
+    pub const MESSAGES_BATCH_MODIFY: u32 = 50;
     pub const THREADS_MODIFY: u32 = 10;
     pub const THREADS_TRASH: u32 = 20;
     pub const THREADS_UNTRASH: u32 = 10;
