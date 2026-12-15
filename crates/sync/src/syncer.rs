@@ -85,6 +85,7 @@ struct AccountLoop {
     wake: Arc<tokio::sync::Notify>,
     initialized: bool,
     last_poll: Option<Instant>,
+    last_labels: Option<Instant>,
     /// Gmail drafts may have changed: run `drafts::import` (set at start,
     /// and when the sync sees a draft message change).
     drafts_stale: AtomicBool,
@@ -107,6 +108,7 @@ pub async fn run_account(inner: Arc<Inner>, account_id: i64) {
         db,
         initialized: false,
         last_poll: None,
+        last_labels: None,
         drafts_stale: AtomicBool::new(true),
         next_draft: None,
     };
@@ -190,9 +192,14 @@ impl AccountLoop {
         if !self.initialized {
             self.init(&*api).await?;
             self.initialized = true;
+            self.last_labels = Some(Instant::now());
         }
         self.restore(&*api).await?;
         let now = self.inner.poll_now.lock().expect("lock").remove(&self.id);
+        if now || self.last_labels.is_none_or(|t| t.elapsed() >= self.cfg().label_interval) {
+            self.sync_labels(&*api).await?;
+            self.last_labels = Some(Instant::now());
+        }
         if now || self
             .last_poll
             .is_none_or(|t| t.elapsed() >= self.cfg().poll_interval)
@@ -249,9 +256,20 @@ impl AccountLoop {
         self.sync_labels(api).await
     }
 
+    /// Gmail's history does not report label list changes: read the list.
     async fn sync_labels(&self, api: &dyn GmailApi) -> Result<()> {
         let labels = api.list_labels().await?;
-        store::sync_labels(&lock(&self.db), self.id, &labels)
+        let (threads, keys) = {
+            let mut conn = lock(&self.db);
+            let tx = conn.transaction()?;
+            let changed = store::sync_labels(&tx, self.id, &labels)?;
+            tx.commit()?;
+            changed
+        };
+        if !keys.is_empty() {
+            self.inner.notifier.data_changed(threads, keys);
+        }
+        Ok(())
     }
 
     /// Oldest mail to list (epoch ms); `None`: all mail.

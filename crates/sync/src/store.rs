@@ -43,9 +43,33 @@ pub fn label_map(conn: &Connection, account_id: i64) -> Result<LabelMap> {
     Ok(rows.collect::<std::result::Result<_, _>>()?)
 }
 
-pub fn sync_labels(conn: &Connection, account_id: i64, labels: &[RemoteLabel]) -> Result<()> {
+/// Make the stored labels match Gmail's list: new, renamed and hidden labels,
+/// and user labels Gmail no longer has (their mail stays). Writes only what
+/// changed. Returns the threads that lost a label and the changed keys.
+pub fn sync_labels(
+    conn: &Connection,
+    account_id: i64,
+    labels: &[RemoteLabel],
+) -> Result<(Vec<i64>, Vec<String>)> {
+    type Stored = (i64, String, String, Option<String>, bool, bool);
+    let stored: Vec<Stored> = conn
+        .prepare_cached(
+            "SELECT id, gmail_id, name, color, hidden, is_system FROM labels WHERE account_id = ?1",
+        )?
+        .query_map([account_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+        })?
+        .collect::<std::result::Result<_, _>>()?;
+    let mut threads = Vec::new();
+    let mut keys = Vec::new();
     for l in labels {
-        write::upsert_label(
+        let same = stored.iter().any(|(_, g, name, color, hidden, _)| {
+            (g, name, color, *hidden) == (&l.id, &l.name, &l.color, l.hidden)
+        });
+        if same {
+            continue;
+        }
+        let id = write::upsert_label(
             conn,
             account_id,
             &l.id,
@@ -53,8 +77,34 @@ pub fn sync_labels(conn: &Connection, account_id: i64, labels: &[RemoteLabel]) -
             l.is_system,
             l.color.as_deref(),
         )?;
+        conn.prepare_cached("UPDATE labels SET hidden = ?2 WHERE id = ?1")?
+            .execute(params![id, l.hidden])?;
+        keys.push(write::label_key(account_id, &l.id, l.is_system));
     }
-    Ok(())
+    // Gmail always lists its system labels: without them the answer is not
+    // the whole list, and nothing is deleted.
+    if !labels.iter().any(|l| l.id == "INBOX") {
+        return Ok((threads, keys));
+    }
+    for (id, gmail_id, ..) in stored.iter().filter(|s| !s.5) {
+        if labels.iter().any(|l| &l.id == gmail_id) {
+            continue;
+        }
+        let of_label: Vec<i64> = conn
+            .prepare_cached(
+                "SELECT DISTINCT m.thread_id FROM message_labels ml \
+                 JOIN messages m ON m.id = ml.message_id WHERE ml.label_id = ?1",
+            )?
+            .query_map([id], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        conn.prepare_cached("DELETE FROM labels WHERE id = ?1")?.execute([id])?;
+        for t in &of_label {
+            write::recompute_thread(conn, *t)?;
+        }
+        threads.extend(of_label);
+        keys.push(write::label_key(account_id, gmail_id, false));
+    }
+    Ok((threads, keys))
 }
 
 /// Row id of a label; creates known system labels that are missing.
@@ -410,10 +460,16 @@ pub fn change_labels(
     sync_flags(conn, account_id, thread_id)
 }
 
-/// Apply an op to every message of a thread, then recompute the thread.
+/// Apply an op to every message of a thread, then recompute the thread. A
+/// user label that is gone (deleted in Gmail) is skipped: a queued action or
+/// an undo may still name it.
 pub fn apply_op(conn: &Connection, account_id: i64, thread_id: i64, op: &Op) -> Result<()> {
+    let stored = |g: &str| match label_row(conn, account_id, g) {
+        Err(Error::NotFound(_)) => Ok(None),
+        r => r.map(Some),
+    };
     for g in &op.add {
-        let l = label_row(conn, account_id, g)?;
+        let Some(l) = stored(g)? else { continue };
         conn.prepare_cached(
             "INSERT OR IGNORE INTO message_labels (message_id, label_id) \
              SELECT id, ?2 FROM messages WHERE thread_id = ?1",
@@ -421,7 +477,7 @@ pub fn apply_op(conn: &Connection, account_id: i64, thread_id: i64, op: &Op) -> 
         .execute(params![thread_id, l])?;
     }
     for g in &op.remove {
-        let l = label_row(conn, account_id, g)?;
+        let Some(l) = stored(g)? else { continue };
         conn.prepare_cached(
             "DELETE FROM message_labels WHERE label_id = ?2 \
              AND message_id IN (SELECT id FROM messages WHERE thread_id = ?1)",

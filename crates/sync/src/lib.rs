@@ -106,6 +106,9 @@ pub struct Config {
     /// Delay before a queued message is sent ("Undo send", ADR 0004: 10 s).
     pub send_delay: Duration,
     pub max_attempts: u32,
+    /// Gmail's label list is read again after this long (it changes rarely,
+    /// and the answer is the whole list), and on "Sync now".
+    pub label_interval: Duration,
     /// An account counts as synced when its mail is listed and the bodies of
     /// this much recent mail are stored; older bodies follow in the background.
     pub recent_bodies: Duration,
@@ -129,6 +132,7 @@ impl Default for Config {
             undo_delay: Duration::from_secs(5),
             send_delay: Duration::from_secs(10),
             max_attempts: 8,
+            label_interval: Duration::from_secs(300),
             recent_bodies: Duration::from_secs(30 * 24 * 3600),
             body_policy_threshold: 0,
             body_window: Duration::from_secs(183 * 24 * 3600),

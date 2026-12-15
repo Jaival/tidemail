@@ -74,6 +74,9 @@ pub struct FakeState {
     /// `sign_out` fails (Credential Manager refused).
     pub fail_sign_out: bool,
     pub sign_outs: usize,
+    /// User labels `labels.list` returns; tests change them.
+    pub user_labels: Vec<RemoteLabel>,
+    pub label_lists: usize,
 }
 
 pub struct FakeGmail(pub Mutex<FakeState>);
@@ -112,6 +115,14 @@ impl FakeGmail {
             next_draft: 0,
             fail_sign_out: false,
             sign_outs: 0,
+            user_labels: vec![RemoteLabel {
+                id: "Label_1".into(),
+                name: "Work".into(),
+                is_system: false,
+                color: None,
+                hidden: false,
+            }],
+            label_lists: 0,
         })))
     }
 
@@ -363,15 +374,17 @@ impl GmailApi for FakeGmail {
     }
 
     async fn list_labels(&self) -> ApiResult<Vec<RemoteLabel>> {
-        let s = self.st();
+        let mut s = self.st();
         Self::check_online(&s)?;
+        s.label_lists += 1;
         let sys = |id: &str| RemoteLabel {
             id: id.into(),
             name: id.into(),
             is_system: true,
             color: None,
+            hidden: false,
         };
-        Ok(vec![
+        let mut out = vec![
             sys("INBOX"),
             sys("SENT"),
             sys("UNREAD"),
@@ -380,13 +393,9 @@ impl GmailApi for FakeGmail {
             sys("SPAM"),
             sys("CATEGORY_UPDATES"),
             sys("CATEGORY_PROMOTIONS"),
-            RemoteLabel {
-                id: "Label_1".into(),
-                name: "Work".into(),
-                is_system: false,
-                color: None,
-            },
-        ])
+        ];
+        out.extend(s.user_labels.iter().cloned());
+        Ok(out)
     }
 
     async fn threads_modify(

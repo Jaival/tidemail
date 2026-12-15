@@ -155,10 +155,11 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
             }
         }
     }
-    if !items.labels.is_empty() {
+    let labels: Vec<_> = items.labels.into_iter().filter(|i| !i.hidden).collect();
+    if !labels.is_empty() {
         list = list.child(heading("LABELS", Section::Labels, labels_collapsed, state, cx));
     }
-    for item in items.labels {
+    for item in labels {
         if !labels_collapsed || item.active {
             list = list.child(row(item, false, state, cx));
         }

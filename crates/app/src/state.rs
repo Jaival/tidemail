@@ -272,6 +272,23 @@ impl AppState {
         }
     }
 
+    /// The open label was renamed or deleted (in Gmail): show the new name,
+    /// or go to the inbox.
+    pub(crate) fn follow_label_list(&mut self, cx: &mut Context<Self>) {
+        let key = &self.nav.view.label_key;
+        if !key.starts_with("u:") {
+            return;
+        }
+        match self.labels.iter().find(|l| &l.label_key == key) {
+            None => self.navigate(Nav::inbox(), cx),
+            Some(l) if self.nav.title != l.name => {
+                self.nav.title = l.name.clone().into();
+                cx.notify();
+            }
+            Some(_) => {}
+        }
+    }
+
     /// Show an inbox group: of the account whose inbox is open, else of all.
     pub fn go_group(&mut self, group: InboxGroup, cx: &mut Context<Self>) {
         let mut nav = match InboxGroup::from_key(&self.nav.view.label_key) {
@@ -884,6 +901,7 @@ impl AppState {
                         this.labels = labels;
                         this.unread = unread;
                         cx.emit(StateEvent::AccountsChanged);
+                        this.follow_label_list(cx);
                     }
                 });
             }));

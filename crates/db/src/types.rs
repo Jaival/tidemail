@@ -32,6 +32,8 @@ pub struct Label {
     pub name: String,
     pub is_system: bool,
     pub color: Option<String>,
+    /// Hidden in Gmail's label list: not in the sidebar.
+    pub hidden: bool,
 }
 
 /// Unread threads of one account under one label (`read::unread_counts`).

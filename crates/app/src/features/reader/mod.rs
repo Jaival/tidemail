@@ -89,6 +89,8 @@ impl Reader {
             {
                 this.load(cx)
             }
+            // The label list reloaded: a label chip may have a new name.
+            StateEvent::AccountsChanged => cx.notify(),
             StateEvent::ReadingChanged
             | StateEvent::OverlaysChanged
             | StateEvent::ComposeChanged => {

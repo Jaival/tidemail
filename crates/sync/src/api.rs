@@ -165,6 +165,8 @@ pub struct RemoteLabel {
     pub name: String,
     pub is_system: bool,
     pub color: Option<String>,
+    /// Hidden from Gmail's label list (`labelHide`).
+    pub hidden: bool,
 }
 
 #[async_trait]

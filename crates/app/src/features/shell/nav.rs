@@ -36,6 +36,9 @@ pub struct Item {
     pub color: Option<Hsla>,
     pub unread: i64,
     pub active: bool,
+    /// A label hidden in Gmail's label list: not in the sidebar, but "Go to
+    /// label" still lists it.
+    pub hidden: bool,
 }
 
 pub struct AccountItem {
@@ -98,6 +101,7 @@ pub fn items(s: &AppState) -> Items {
             icon: icon.map(|[off, on]| if active { on } else { off }),
             color,
             unread,
+            hidden: false,
         }
     };
     let mailboxes = MAILBOXES
@@ -135,11 +139,10 @@ pub fn items(s: &AppState) -> Items {
             let color = s
                 .account(l.account_id)
                 .map(|a| format::parse_color(&a.color));
-            item(
-                nav(&l.label_key, Some(l.account_id), l.name.clone()),
-                None,
-                color,
-            )
+            Item {
+                hidden: l.hidden,
+                ..item(nav(&l.label_key, Some(l.account_id), l.name.clone()), None, color)
+            }
         })
         .collect();
     Items {
@@ -180,6 +183,37 @@ mod tests {
         assert_eq!(rows("INBOX", Some(1)), 4);
         assert_eq!(rows("u:1:L", Some(1)), 4);
         assert_eq!(rows("INBOX", None), 0);
+    }
+
+    #[gpui_kit::test]
+    fn labels_follow_gmail_hidden_renamed_and_deleted(cx: &mut TestAppContext) {
+        let label = |key: &str, name: &str, hidden| tidemail_db::types::Label {
+            id: 0,
+            account_id: 1,
+            gmail_id: key.into(),
+            label_key: format!("u:1:{key}"),
+            name: name.into(),
+            is_system: false,
+            color: None,
+            hidden,
+        };
+        let (mut state, _dir) = state::for_test();
+        state.labels = vec![label("L1", "Work", false), label("L2", "Old", true)];
+        let state = cx.new(|_| state);
+        state.update(cx, |s, cx| {
+            let names: Vec<_> =
+                items(s).labels.iter().map(|i| (i.nav.title.clone(), i.hidden)).collect();
+            assert_eq!(names, [("Work".into(), false), ("Old".into(), true)]);
+
+            s.navigate(nav("u:1:L1", Some(1), "Work"), cx);
+            s.labels = vec![label("L1", "Jobs", false)];
+            s.follow_label_list(cx);
+            assert_eq!(s.nav, nav("u:1:L1", Some(1), "Jobs"));
+
+            s.labels.clear();
+            s.follow_label_list(cx);
+            assert_eq!(s.nav, state::Nav::inbox());
+        });
     }
 
     #[gpui_kit::test]
