@@ -124,7 +124,7 @@ pub fn list_accounts(conn: &Connection) -> Result<Vec<Account>> {
 /// Labels of one account, or of all accounts when `account_id` is `None`.
 pub fn list_labels(conn: &Connection, account_id: Option<i64>) -> Result<Vec<Label>> {
     let mut st = conn.prepare_cached(
-        "SELECT id, account_id, gmail_id, label_key, name, is_system, color FROM labels \
+        "SELECT id, account_id, gmail_id, label_key, name, is_system, color, hidden FROM labels \
          WHERE ?1 IS NULL OR account_id = ?1 ORDER BY account_id, is_system DESC, name",
     )?;
     let rows = st.query_map([account_id], |r| {
@@ -136,6 +136,7 @@ pub fn list_labels(conn: &Connection, account_id: Option<i64>) -> Result<Vec<Lab
             name: r.get(4)?,
             is_system: r.get(5)?,
             color: r.get(6)?,
+            hidden: r.get(7)?,
         })
     })?;
     rows.collect()

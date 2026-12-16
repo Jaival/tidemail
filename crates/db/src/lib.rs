@@ -31,6 +31,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0017_body_todo_per_account.sql"),
     include_str!("../migrations/0018_inbox_groups.sql"),
     include_str!("../migrations/0019_archive_key.sql"),
+    include_str!("../migrations/0020_label_hidden.sql"),
 ];
 
 /// Databases older than this have no inbox groups yet.

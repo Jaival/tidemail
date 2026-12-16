@@ -190,6 +190,7 @@ fn to_history_page(h: gm::HistoryList) -> ApiResult<HistoryPage> {
 fn to_label(l: gm::Label) -> RemoteLabel {
     RemoteLabel {
         is_system: l.kind == "system",
+        hidden: l.label_list_visibility.as_deref() == Some("labelHide"),
         id: l.id,
         name: l.name,
         color: None,
@@ -327,6 +328,26 @@ impl GmailApi for Api {
     async fn list_labels(&self) -> ApiResult<Vec<RemoteLabel>> {
         let l = self.0.list_labels().await.map_err(map_err)?;
         Ok(l.labels.into_iter().map(to_label).collect())
+    }
+
+    async fn labels_create(&self, name: &str) -> ApiResult<RemoteLabel> {
+        self.0.create_label(name).await.map(to_label).map_err(map_err)
+    }
+
+    async fn labels_patch(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        hidden: Option<bool>,
+    ) -> ApiResult<RemoteLabel> {
+        self.0.patch_label(id, name, hidden).await.map(to_label).map_err(map_gone_err)
+    }
+
+    async fn labels_delete(&self, id: &str) -> ApiResult<()> {
+        match self.0.delete_label(id).await.map_err(map_gone_err) {
+            Err(ApiError::NotFound) => Ok(()),
+            other => other,
+        }
     }
 
     async fn threads_modify(
@@ -596,11 +617,13 @@ mod tests {
     fn maps_labels() {
         let l: gm::LabelList = serde_json::from_value(json!({"labels": [
             {"id": "INBOX", "name": "INBOX", "type": "system"},
-            {"id": "L1", "name": "Work", "type": "user"}
+            {"id": "L1", "name": "Work", "type": "user"},
+            {"id": "L2", "name": "Old", "type": "user", "labelListVisibility": "labelHide"}
         ]}))
         .unwrap();
         let v: Vec<_> = l.labels.into_iter().map(to_label).collect();
         assert!(v[0].is_system && !v[1].is_system);
+        assert!(!v[1].hidden && v[2].hidden);
     }
 
     #[test]

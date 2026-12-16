@@ -30,7 +30,10 @@ Phase 3 goes to `main` with PR #4 (2026-12-12). History of every phase (benches,
 
 - Sync after a label change on the whole mailbox (2026-12-14, in PR #15, found on the real mailbox): the poll fetched every message Gmail's history named, also mail outside the 6-month window, and new mail waited. Label changes are now applied from `history.list` without a fetch (`apply_label_changes` in `crates/sync/src/syncer.rs`), and changes on mail that is not stored are skipped. An action on a thread that is gone from Gmail (404) is dropped instead of retried 8 times. On the real mailbox a 39-hour gap then caught up in under 30 s.
 
-- Phase 4 slice 2, Archive all and the Archive list (2026-12-14, branch `archive-all`, plan 020, migration 0019): `Shift+E`, Ctrl+K and a header button archive an inbox group ("Older than 30 days" / "All", starred threads stay), undo for 10 s; `g a` opens the Archive list, where `e` moves a thread back to the inbox. Equal label changes go to Gmail together (`batch_of` in `crates/sync/src/actions.rs`); a thread that may have mail older than the sync window goes alone, because `batchModify` takes message ids and that mail is not stored. Checked by captures on fake mail in both presets, light and dark. 7,838 threads with 6 messages each: archive 2.0-2.2 s, undo 3.3 s; the window answers within 15 ms meanwhile. The PC has slow periods in which everything, `main` too, takes 4 times as long. Not tried on real Gmail yet. After the migration an older exe refuses the database.
+- Phase 4 slice 2, Archive all and the Archive list (2026-12-14, branch `archive-all`, plan 020, migration 0019): `Shift+E`, Ctrl+K and a header button archive an inbox group ("Older than 30 days" / "All", starred threads stay), undo for 10 s; `g a` opens the Archive list, where `e` moves a thread back to the inbox. Equal label changes go to Gmail together (`batch_of` in `crates/sync/src/actions.rs`); a thread that may have mail older than the sync window goes alone, because `batchModify` takes message ids and that mail is not stored. Checked by captures on fake mail in both presets, light and dark. 7,838 threads with 6 messages each: archive 2.0-2.2 s, undo 3.3 s; the window answers within 15 ms meanwhile. The PC has slow periods in which everything, `main` too, takes 4 times as long. Not tried on real Gmail yet. After the migration an older exe refuses the database. PR #16 (2026-12-15): a review by Gemini 4 Neon found three undo defects, fixed in `fce383c` (undo and the sender decide on a row under the write lock; a large ticket stays undoable after small actions; mail that arrived in the undo window gets Gmail's labels again after an undo).
+
+- Phase 4 slice 3 part A, labels from Gmail (2026-12-15, branch `labels-sync` on top of `archive-all`, plan 021, migration 0020; the user saw on the real mailbox that label changes in Gmail did not arrive): the label list is read at start, on "Sync now" (F5) and at a poll when the last read is 5 minutes old (`Config::label_interval`). Renamed and hidden labels follow; a label deleted in Gmail leaves Tidemail, its mail stays. Hidden labels (`labelHide`) leave the sidebar only. An answer without `INBOX` deletes nothing. Gmail filters are not read: that needs the scope `gmail.settings.basic` and a new sign-in (open decision).
+- Phase 4 slice 3 part B, labels from Tidemail (2026-12-16, branch `labels-sync`, plan 021): create a label from the `l` picker (it labels the thread too), rename, hide or show, delete from Ctrl+K in a label view or a right-click on a sidebar label. Online only, not queued; offline shows an error. Delete confirms with the thread count; mail stays. Nested labels: only the one label changes, its children keep their names.
 
 ## Plan 012 Phase A results (real account, 2026-12-11)
 
@@ -50,13 +53,14 @@ Reported by the user or read back from Gmail with the Gmail connector.
 
 Plans 015 and 016 are merged (PRs #13 and #14, 2026-12-13).
 
-1. Phase 4 (inbox groups, projects): designed 2026-12-13, `docs/adr/0005-projects-and-inbox-groups.md`. Slice 1 (inbox groups) is merged. Slice 2 (Archive all) is built on branch `archive-all`. Next: the user tries it on the real mailbox (`plans/020-archive-all.md`, step 6: back up `mail.db` first), then PR and merge. Then slice 3 (labels in sync); it has no plan file yet.
+1. Phase 4 (inbox groups, projects): designed 2026-12-13, `docs/adr/0005-projects-and-inbox-groups.md`. Slice 1 (inbox groups) is merged. Slice 2 (Archive all) is in PR #16. Next: the user tries it on the real mailbox (`plans/020-archive-all.md`, step 6: back up `mail.db` first), then merge. Slice 3 (labels in sync, both ways) is built on `labels-sync` (plan 021); its PR goes after #16. Then slice 4: projects.
 2. Plan 014: on or after 2026-12-19, sync must still work without a new sign-in (Testing tokens expired after 7 days). Then set plan 014 DONE. Does not block Phase 4.
 3. By eye, the user, on real mail: the UI of plans 015 and 016 was checked on fake mail only.
 
 ## Open decisions
 
 - Attachment downloads show "Downloading …" without a percentage.
+- Gmail filters in Tidemail (show or edit): need the scope `gmail.settings.basic` and a new sign-in. Recommended: decide after plan 014.
 - Missing in sync: the user named the progress bar for sending and other states (done). Downloading all mail was offered and declined (the window stays 6 months).
 - Sign-out does not revoke the Google grant.
 - By eye, at the next fresh sign-in (the user): first-sync tray icon, long sign-in notice.

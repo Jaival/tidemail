@@ -165,6 +165,8 @@ pub struct RemoteLabel {
     pub name: String,
     pub is_system: bool,
     pub color: Option<String>,
+    /// Hidden from Gmail's label list (`labelHide`).
+    pub hidden: bool,
 }
 
 #[async_trait]
@@ -186,6 +188,17 @@ pub trait GmailApi: Send + Sync {
         page_token: Option<&str>,
     ) -> ApiResult<HistoryPage>;
     async fn list_labels(&self) -> ApiResult<Vec<RemoteLabel>>;
+    async fn labels_create(&self, name: &str) -> ApiResult<RemoteLabel>;
+    /// Only the fields that are `Some` change.
+    async fn labels_patch(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        hidden: Option<bool>,
+    ) -> ApiResult<RemoteLabel>;
+    /// The label leaves every message; no mail is deleted. A label that is
+    /// already gone counts as deleted.
+    async fn labels_delete(&self, id: &str) -> ApiResult<()>;
     async fn threads_modify(
         &self,
         thread_id: &str,

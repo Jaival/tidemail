@@ -370,6 +370,50 @@ async fn typed_calls_parse_fixtures() {
 }
 
 #[tokio::test]
+async fn label_endpoints_send_the_changed_fields() {
+    let server = MockServer::start().await;
+    let c = client(&server).await;
+    let api = "/gmail/v1/users/me";
+    let label = |name: &str, vis: &str| {
+        json!({"id": "Label_9", "name": name, "type": "user", "labelListVisibility": vis})
+    };
+    Mock::given(method("POST"))
+        .and(path(format!("{api}/labels")))
+        .and(wiremock::matchers::body_json(
+            json!({"name": "Trips", "labelListVisibility": "labelShow", "messageListVisibility": "show"}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(label("Trips", "labelShow")))
+        .mount(&server)
+        .await;
+    assert_eq!(c.create_label("Trips").await.unwrap().id, "Label_9");
+
+    Mock::given(method("PATCH"))
+        .and(path(format!("{api}/labels/Label_9")))
+        .and(wiremock::matchers::body_json(json!({"name": "Travel"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(label("Travel", "labelShow")))
+        .mount(&server)
+        .await;
+    assert_eq!(c.patch_label("Label_9", Some("Travel"), None).await.unwrap().name, "Travel");
+
+    Mock::given(method("PATCH"))
+        .and(path(format!("{api}/labels/Label_9")))
+        .and(wiremock::matchers::body_json(json!({"labelListVisibility": "labelHide"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(label("Travel", "labelHide")))
+        .mount(&server)
+        .await;
+    let hidden = c.patch_label("Label_9", None, Some(true)).await.unwrap();
+    assert_eq!(hidden.label_list_visibility.as_deref(), Some("labelHide"));
+
+    Mock::given(method("DELETE"))
+        .and(path(format!("{api}/labels/Label_9")))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+    c.delete_label("Label_9").await.unwrap();
+}
+
+#[tokio::test]
 async fn drafts_endpoints_send_raw_and_thread() {
     let server = MockServer::start().await;
     let c = client(&server).await;

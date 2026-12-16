@@ -6,7 +6,7 @@ use bytes::Bytes;
 use serde::de::DeserializeOwned;
 
 use crate::{
-    cost, AttachmentBody, Draft, DraftList, Error, HistoryList, LabelList, Message, MessageList, Profile, Quota,
+    cost, AttachmentBody, Draft, DraftList, Error, HistoryList, Label, LabelList, Message, MessageList, Profile, Quota,
     Thread, TokenSource, Upload,
 };
 
@@ -282,6 +282,43 @@ impl GmailClient {
 
     pub async fn list_labels(&self) -> Result<LabelList, Error> {
         self.get(cost::LABELS_LIST, "labels", &[]).await
+    }
+
+    /// `labels.create`, shown in Gmail's label and message lists.
+    pub async fn create_label(&self, name: &str) -> Result<Label, Error> {
+        let body = serde_json::json!({
+            "name": name,
+            "labelListVisibility": "labelShow",
+            "messageListVisibility": "show",
+        });
+        self.post(cost::LABELS_CREATE, "labels", &body).await
+    }
+
+    /// `labels.patch`: only the fields that are `Some` change. `hidden`
+    /// sets `labelListVisibility` (`labelHide` or `labelShow`).
+    pub async fn patch_label(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        hidden: Option<bool>,
+    ) -> Result<Label, Error> {
+        let mut body = serde_json::json!({});
+        if let Some(n) = name {
+            body["name"] = n.into();
+        }
+        if let Some(h) = hidden {
+            body["labelListVisibility"] = if h { "labelHide" } else { "labelShow" }.into();
+        }
+        let url = format!("{}/gmail/v1/users/me/labels/{id}", self.base);
+        let resp = self.send(cost::LABELS_PATCH, |h| h.patch(&url).json(&body)).await?;
+        resp.json().await.map_err(|e| Error::Parse(e.to_string()))
+    }
+
+    /// `labels.delete`: the label leaves every message; no mail is deleted.
+    pub async fn delete_label(&self, id: &str) -> Result<(), Error> {
+        let url = format!("{}/gmail/v1/users/me/labels/{id}", self.base);
+        self.send(cost::LABELS_DELETE, |h| h.delete(&url)).await?;
+        Ok(())
     }
 
     pub async fn modify_thread(

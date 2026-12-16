@@ -169,6 +169,9 @@ pub struct Label {
     /// `system` or `user`.
     #[serde(rename = "type", default)]
     pub kind: String,
+    /// `labelShow`, `labelShowIfUnread` or `labelHide` (label list in Gmail).
+    #[serde(default)]
+    pub label_list_visibility: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

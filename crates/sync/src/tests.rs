@@ -1073,6 +1073,159 @@ async fn thread_with_mail_older_than_the_window_goes_alone() {
     assert_eq!(in_remote_inbox(&h), 0);
 }
 
+fn label_names(c: &Connection) -> Vec<(String, bool)> {
+    c.prepare("SELECT name, hidden FROM labels WHERE is_system = 0 ORDER BY name")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn user_label(id: &str, name: &str, hidden: bool) -> crate::api::RemoteLabel {
+    crate::api::RemoteLabel {
+        id: id.into(),
+        name: name.into(),
+        is_system: false,
+        color: None,
+        hidden,
+    }
+}
+
+/// Labels made, renamed, hidden or deleted in Gmail show after the label
+/// interval, or at once on "Sync now". A deleted label's mail stays.
+#[tokio::test(start_paused = true)]
+async fn label_list_follows_gmail() {
+    let g = FakeGmail::new();
+    let base = tidemail_db::now_ms();
+    g.add(msg(1, 1, &["INBOX", "Label_1"], 1, base));
+    g.add(msg(2, 2, &["Label_1"], 2, base));
+    g.st().user_labels.push(user_label("Label_2", "Travel", false));
+    let h = setup(cfg(), true, g);
+    until(|| backfill_done(&h.ro)).await;
+    let t1 = thread_id(&h.ro, "t1");
+    assert!(in_label(&h.ro, t1, "u:1:Label_1"));
+    assert_eq!(label_names(&h.ro), [("Travel".into(), false), ("Work".into(), false)]);
+
+    // Nothing changed: nothing written, no notice.
+    let notices = h.rec.data.lock().unwrap().len();
+    h.engine.sync_now();
+    until(|| h.gmail.st().label_lists >= 2).await;
+    secs(1).await;
+    assert_eq!(h.rec.data.lock().unwrap().len(), notices);
+
+    h.gmail.st().user_labels = vec![user_label("Label_2", "Trips", true), user_label("Label_3", "New", false)];
+    secs(60).await;
+    assert_eq!(label_names(&h.ro).len(), 2, "read again before the interval");
+    secs(300).await;
+    assert_eq!(
+        label_names(&h.ro),
+        [("New".into(), false), ("Trips".into(), true)]
+    );
+    // Work is gone: its threads lose the key, the mail stays.
+    assert!(!in_label(&h.ro, t1, "u:1:Label_1"));
+    assert!(in_label(&h.ro, t1, "INBOX"));
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM messages"), 2);
+    assert!(h.rec.data.lock().unwrap().iter().any(|(t, k)| t.contains(&t1) && k.contains(&"u:1:Label_1".to_owned())));
+    // System labels are never deleted.
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM labels WHERE gmail_id = 'INBOX'"), 1);
+
+    // "Sync now" reads at once.
+    h.gmail.st().user_labels.clear();
+    h.engine.sync_now();
+    until(|| label_names(&h.ro).is_empty()).await;
+}
+
+/// Labels made, renamed, hidden and deleted in Tidemail reach Gmail and the
+/// local list at once. Delete keeps the mail.
+#[tokio::test(start_paused = true)]
+async fn label_changes_from_tidemail_reach_gmail() {
+    let g = FakeGmail::new();
+    let base = tidemail_db::now_ms();
+    g.add(msg(1, 1, &["INBOX", "Label_1"], 1, base));
+    let h = setup(cfg(), true, g);
+    until(|| backfill_done(&h.ro)).await;
+    let t1 = thread_id(&h.ro, "t1");
+
+    let key = h.engine.create_label(1, " Travel ".into()).await.unwrap();
+    let id = h.gmail.st().user_labels.iter().find(|l| l.name == "Travel").unwrap().id.clone();
+    assert_eq!(key, format!("u:1:{id}"));
+    assert_eq!(label_names(&h.ro), [("Travel".into(), false), ("Work".into(), false)]);
+
+    h.engine.rename_label(1, "u:1:Label_1".into(), "Jobs".into()).await.unwrap();
+    h.engine.set_label_hidden(1, key.clone(), true).await.unwrap();
+    assert_eq!(label_names(&h.ro), [("Jobs".into(), false), ("Travel".into(), true)]);
+    let names: Vec<_> = h.gmail.st().user_labels.iter().map(|l| (l.name.clone(), l.hidden)).collect();
+    assert_eq!(names, [("Jobs".into(), false), ("Travel".into(), true)]);
+    assert!(in_label(&h.ro, t1, "u:1:Label_1"), "a rename keeps the key");
+
+    h.engine.delete_label(1, "u:1:Label_1".into()).await.unwrap();
+    assert_eq!(label_names(&h.ro), [("Travel".into(), true)]);
+    assert!(!in_label(&h.ro, t1, "u:1:Label_1"));
+    assert!(in_label(&h.ro, t1, "INBOX"));
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM messages"), 1);
+    assert!(h.gmail.st().msgs.iter().all(|m| !m.labels.iter().any(|l| l == "Label_1")));
+    let notices = h.rec.data.lock().unwrap();
+    assert!(notices.iter().any(|(t, k)| t.contains(&t1) && k.contains(&"u:1:Label_1".to_owned())));
+}
+
+/// A name that exists (case does not count) is refused before any request;
+/// offline changes nothing.
+#[tokio::test(start_paused = true)]
+async fn label_changes_refuse_taken_names_and_offline() {
+    let g = FakeGmail::new();
+    g.st().user_labels.push(user_label("Label_2", "Travel", false));
+    let h = setup(cfg(), true, g);
+    until(|| backfill_done(&h.ro)).await;
+    let calls = h.gmail.st().other_calls.len();
+
+    let err = h.engine.create_label(1, "work".into()).await.unwrap_err();
+    assert!(matches!(err, crate::Error::Invalid(_)), "{err}");
+    let err = h.engine.rename_label(1, "u:1:Label_2".into(), "WORK".into()).await.unwrap_err();
+    assert!(matches!(err, crate::Error::Invalid(_)), "{err}");
+    let err = h.engine.create_label(1, "  ".into()).await.unwrap_err();
+    assert!(matches!(err, crate::Error::Invalid(_)), "{err}");
+    // Only the case changes: allowed.
+    h.engine.rename_label(1, "u:1:Label_2".into(), "travel".into()).await.unwrap();
+    assert_eq!(h.gmail.st().other_calls.len(), calls + 1);
+    // System labels are not changed.
+    assert!(h.engine.delete_label(1, "INBOX".into()).await.is_err());
+
+    h.gmail.st().offline = true;
+    assert!(h.engine.delete_label(1, "u:1:Label_1".into()).await.is_err());
+    assert!(h.engine.create_label(1, "New".into()).await.is_err());
+    assert_eq!(label_names(&h.ro), [("Work".into(), false), ("travel".into(), false)]);
+
+    // A signed-out account (mail kept) is read-only: no request.
+    h.gmail.st().offline = false;
+    h.engine.sign_out(1, true).await.unwrap();
+    let calls = h.gmail.st().other_calls.len();
+    let err = h.engine.rename_label(1, "u:1:Label_1".into(), "Jobs".into()).await.unwrap_err();
+    assert!(matches!(err, crate::Error::SignedOut(_)), "{err}");
+    let err = h.engine.create_label(1, "New".into()).await.unwrap_err();
+    assert!(matches!(err, crate::Error::SignedOut(_)), "{err}");
+    assert_eq!(h.gmail.st().other_calls.len(), calls);
+}
+
+/// An action on a label that Gmail then deletes does not stop the sync.
+#[tokio::test(start_paused = true)]
+async fn queued_action_on_a_deleted_label_does_not_stop_the_sync() {
+    let g = FakeGmail::new();
+    let base = tidemail_db::now_ms();
+    g.add(msg(1, 1, &["INBOX"], 1, base));
+    let h = setup(Config { undo_delay: Duration::from_secs(600), ..cfg() }, true, g);
+    until(|| backfill_done(&h.ro)).await;
+    let t1 = thread_id(&h.ro, "t1");
+    act(&h, &[t1], ActionKind::AddLabel { label_key: "u:1:Label_1".into() });
+    h.gmail.st().user_labels.clear();
+    h.engine.sync_now();
+    until(|| label_names(&h.ro).is_empty()).await;
+    // A reply makes the poll put the queued action on top again.
+    h.gmail.add(msg(2, 1, &["INBOX"], 0, base));
+    until(|| count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id = 'm2'") == 1).await;
+    assert!(in_label(&h.ro, t1, "INBOX"));
+}
+
 #[tokio::test(start_paused = true)]
 async fn remote_change_keeps_pending_action_on_top() {
     let g = FakeGmail::new();

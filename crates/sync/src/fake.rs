@@ -74,6 +74,10 @@ pub struct FakeState {
     /// `sign_out` fails (Credential Manager refused).
     pub fail_sign_out: bool,
     pub sign_outs: usize,
+    /// User labels `labels.list` returns; tests change them.
+    pub user_labels: Vec<RemoteLabel>,
+    pub label_lists: usize,
+    pub next_label: u32,
 }
 
 pub struct FakeGmail(pub Mutex<FakeState>);
@@ -112,6 +116,15 @@ impl FakeGmail {
             next_draft: 0,
             fail_sign_out: false,
             sign_outs: 0,
+            user_labels: vec![RemoteLabel {
+                id: "Label_1".into(),
+                name: "Work".into(),
+                is_system: false,
+                color: None,
+                hidden: false,
+            }],
+            label_lists: 0,
+            next_label: 100,
         })))
     }
 
@@ -363,15 +376,17 @@ impl GmailApi for FakeGmail {
     }
 
     async fn list_labels(&self) -> ApiResult<Vec<RemoteLabel>> {
-        let s = self.st();
+        let mut s = self.st();
         Self::check_online(&s)?;
+        s.label_lists += 1;
         let sys = |id: &str| RemoteLabel {
             id: id.into(),
             name: id.into(),
             is_system: true,
             color: None,
+            hidden: false,
         };
-        Ok(vec![
+        let mut out = vec![
             sys("INBOX"),
             sys("SENT"),
             sys("UNREAD"),
@@ -380,13 +395,67 @@ impl GmailApi for FakeGmail {
             sys("SPAM"),
             sys("CATEGORY_UPDATES"),
             sys("CATEGORY_PROMOTIONS"),
-            RemoteLabel {
-                id: "Label_1".into(),
-                name: "Work".into(),
-                is_system: false,
-                color: None,
-            },
-        ])
+        ];
+        out.extend(s.user_labels.iter().cloned());
+        Ok(out)
+    }
+
+    async fn labels_create(&self, name: &str) -> ApiResult<RemoteLabel> {
+        let mut s = self.st();
+        Self::check_online(&s)?;
+        s.other_calls.push(format!("label create {name}"));
+        if s.user_labels.iter().any(|l| l.name.eq_ignore_ascii_case(name)) {
+            return Err(ApiError::Other("Label name exists or conflicts".into()));
+        }
+        s.next_label += 1;
+        let label = RemoteLabel {
+            id: format!("Label_{}", s.next_label),
+            name: name.into(),
+            is_system: false,
+            color: None,
+            hidden: false,
+        };
+        s.user_labels.push(label.clone());
+        Ok(label)
+    }
+
+    async fn labels_patch(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        hidden: Option<bool>,
+    ) -> ApiResult<RemoteLabel> {
+        let mut s = self.st();
+        Self::check_online(&s)?;
+        s.other_calls.push(format!("label patch {id}"));
+        if let Some(n) = name {
+            if s.user_labels.iter().any(|l| l.id != id && l.name.eq_ignore_ascii_case(n)) {
+                return Err(ApiError::Other("Label name exists or conflicts".into()));
+            }
+        }
+        let label = s
+            .user_labels
+            .iter_mut()
+            .find(|l| l.id == id)
+            .ok_or(ApiError::NotFound)?;
+        if let Some(n) = name {
+            label.name = n.into();
+        }
+        if let Some(h) = hidden {
+            label.hidden = h;
+        }
+        Ok(label.clone())
+    }
+
+    async fn labels_delete(&self, id: &str) -> ApiResult<()> {
+        let mut s = self.st();
+        Self::check_online(&s)?;
+        s.other_calls.push(format!("label delete {id}"));
+        s.user_labels.retain(|l| l.id != id);
+        for m in &mut s.msgs {
+            m.labels.retain(|l| l != id);
+        }
+        Ok(())
     }
 
     async fn threads_modify(
