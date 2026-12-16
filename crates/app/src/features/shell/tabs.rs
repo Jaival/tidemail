@@ -1,10 +1,12 @@
 //! Command navigation: mailbox tabs and account dots in the title bar.
 //! Labels are reached with "Go to label" (`g l`).
 
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{prelude::FluentBuilder, *};
+use tidemail_db::types::is_project_key;
 
 use super::nav;
-use crate::{format, state::AppState, theme::colors, ui};
+use crate::{actions::GoProject, format, state::AppState, theme::colors, ui};
 
 pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
     let c = colors(cx);
@@ -75,12 +77,36 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
             })
     });
 
+    let in_project = is_project_key(&s.nav.view.label_key);
+    let project_label: SharedString = if in_project {
+        s.nav.title.clone()
+    } else {
+        "Projects".into()
+    };
+    let projects_tab = div()
+        .id("tab-projects")
+        .h(px(26.))
+        .px_2p5()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .rounded(px(ui::RADIUS))
+        .cursor_pointer()
+        .when(in_project, |d| d.bg(c.selection).text_color(c.fg))
+        .when(!in_project, |d| {
+            d.text_color(c.muted_fg).hover(|d| d.bg(c.hover))
+        })
+        .child(project_label)
+        .tooltip(|window, cx| Tooltip::new("Go to project  g p").build(window, cx))
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(GoProject), cx));
+
     div()
         .flex()
         .flex_none()
         .items_center()
         .gap_1()
         .children(tabs)
+        .child(projects_tab)
         .child(div().w(px(12.)))
         .children(dots)
         .child(div().w(px(12.)))

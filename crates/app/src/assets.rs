@@ -31,6 +31,7 @@ const EXTRA: &[(&str, &[u8])] = &[
     ("icons/tide-link.svg", include_bytes!("../assets/icons/tide-link.svg")),
     ("icons/tide-move.svg", include_bytes!("../assets/icons/tide-move.svg")),
     ("icons/tide-numbers.svg", include_bytes!("../assets/icons/tide-numbers.svg")),
+    ("icons/tide-project.svg", include_bytes!("../assets/icons/tide-project.svg")),
     ("icons/tide-quote.svg", include_bytes!("../assets/icons/tide-quote.svg")),
     ("icons/tide-reply.svg", include_bytes!("../assets/icons/tide-reply.svg")),
     ("icons/tide-replyall.svg", include_bytes!("../assets/icons/tide-replyall.svg")),

@@ -61,6 +61,8 @@ pub struct Settings {
     pub spell_language: Option<String>,
     /// Tide sidebar: the ACCOUNTS section shows only its active row.
     pub accounts_collapsed: bool,
+    /// Tide sidebar: the PROJECTS section shows only its active row.
+    pub projects_collapsed: bool,
     /// Tide sidebar: the LABELS section shows only its active row.
     pub labels_collapsed: bool,
     /// A Windows notification for new unread inbox mail while the window
@@ -83,6 +85,7 @@ impl Default for Settings {
             plain_text_mono: true,
             spell_language: None,
             accounts_collapsed: false,
+            projects_collapsed: false,
             labels_collapsed: false,
             notifications: true,
         }
@@ -132,6 +135,7 @@ impl Settings {
             plain_text_mono: field(v, "plainTextMono").unwrap_or(d.plain_text_mono),
             spell_language: field::<String>(v, "spellLanguage").filter(|s| !s.is_empty()),
             accounts_collapsed: field(v, "accountsCollapsed").unwrap_or(d.accounts_collapsed),
+            projects_collapsed: field(v, "projectsCollapsed").unwrap_or(d.projects_collapsed),
             labels_collapsed: field(v, "labelsCollapsed").unwrap_or(d.labels_collapsed),
             notifications: field(v, "notifications").unwrap_or(d.notifications),
         }
@@ -216,11 +220,13 @@ mod tests {
                 chroma: Chroma::Muted,
                 tint: true,
             },
+            projects_collapsed: true,
             labels_collapsed: true,
             ..Settings::default()
         };
         let v = serde_json::to_value(&s).unwrap();
         assert_eq!(v["colorsDark"], json!({ "kind": "theme", "name": "high-contrast" }));
+        assert_eq!(v["projectsCollapsed"], json!(true));
         assert_eq!(v["labelsCollapsed"], json!(true));
         assert_eq!(v["accountsCollapsed"], json!(false));
         assert_eq!(Settings::from_json(&v), s);

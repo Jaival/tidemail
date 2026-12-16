@@ -624,6 +624,18 @@ impl Render for Shell {
                     cx,
                 )
             }))
+            .on_action(cx.listener(|this, _: &PickProject, _, cx| {
+                this.pick_for_thread(
+                    |thread_id, account_id| Overlay::ProjectPicker {
+                        thread_id,
+                        account_id,
+                    },
+                    cx,
+                )
+            }))
+            .on_action(cx.listener(|this, _: &GoProject, _, cx| {
+                this.push_overlay(Overlay::GoProjectPicker, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &GoLabel, _, cx| this.push_overlay(Overlay::GoPicker, cx)),
             )
@@ -778,6 +790,7 @@ impl Shell {
         let fits = groups.is_none() || width >= MARK_ALL_MIN;
         let mark_all = unread > 0 && fits;
         let archive_all = s.can_archive_all() && fits;
+        let ended_project = s.open_project().is_some_and(|p| p.ended);
         div()
             .h(px(44.))
             .flex_none()
@@ -794,6 +807,21 @@ impl Shell {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(s.nav.title.clone()),
                     )
+                    .when(ended_project, |d| {
+                        d.child(
+                            div()
+                                .px(px(6.))
+                                .h(px(18.))
+                                .flex()
+                                .items_center()
+                                .rounded(px(ui::RADIUS_SM))
+                                .border_1()
+                                .border_color(c.border)
+                                .text_size(px(ui::TEXT_XS))
+                                .text_color(c.muted_fg)
+                                .child("Ended"),
+                        )
+                    })
                     .when(unread > 0, |d| {
                         d.child(
                             div()
@@ -928,6 +956,7 @@ impl Shell {
                 (&["#"], "Trash", &Trash),
                 (&["s"], "Star", &ToggleStar),
                 (&["l"], "Label", &PickLabel),
+                (&["p"], "Project", &PickProject),
             ]
         } else {
             &[
@@ -938,6 +967,7 @@ impl Shell {
                 (&["e"], archive, &Archive),
                 (&["#"], "Trash", &Trash),
                 (&["/"], "Search", &FocusSearch),
+                (&["g", "p"], "Projects", &GoProject),
                 (&["g", "l"], "Labels", &GoLabel),
                 (&["Ctrl", "K"], "Commands", &CommandPalette),
             ]

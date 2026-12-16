@@ -149,6 +149,7 @@ impl DraftList {
             selected: self.selected == Some(d.id),
             account,
             snippet: None,
+            project: None,
         };
         let id = d.id;
         row::render(spec.row, spec.row_height, &r, cx)

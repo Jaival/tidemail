@@ -1,7 +1,7 @@
 //! Navigation model, drawn by `sidebar` and `tabs`.
 
 use gpui_kit::{Hsla, SharedString};
-use tidemail_db::types::{InboxGroup, View, ARCHIVE_KEY};
+use tidemail_db::types::{is_project_key, InboxGroup, View, ARCHIVE_KEY};
 
 use crate::{
     format,
@@ -22,7 +22,9 @@ pub const MAILBOXES: [(&str, &str, IconPair); 5] = [
 
 /// Only these show an unread count (as Gmail does). The inbox counts Main.
 fn counts_unread(label_key: &str) -> bool {
-    label_key == InboxGroup::Main.key() || label_key.starts_with("u:")
+    label_key == InboxGroup::Main.key()
+        || label_key.starts_with("u:")
+        || is_project_key(label_key)
 }
 
 /// Two label keys of the same mailbox: the inbox has one per group.
@@ -54,6 +56,7 @@ pub struct AccountItem {
 pub struct Items {
     pub mailboxes: Vec<Item>,
     pub accounts: Vec<AccountItem>,
+    pub projects: Vec<Item>,
     pub labels: Vec<Item>,
 }
 
@@ -131,10 +134,22 @@ pub fn items(s: &AppState) -> Items {
             }
         })
         .collect();
+    let projects = s
+        .projects()
+        .into_iter()
+        .map(|p| Item {
+            hidden: p.ended,
+            ..item(
+                nav(&p.key, None, p.name),
+                Some(["icons/tide-project.svg", "icons/tide-project.svg"]),
+                None,
+            )
+        })
+        .collect();
     let labels = s
         .labels
         .iter()
-        .filter(|l| !l.is_system)
+        .filter(|l| !l.is_system && l.project_name().is_none())
         .map(|l| {
             let color = s
                 .account(l.account_id)
@@ -148,6 +163,7 @@ pub fn items(s: &AppState) -> Items {
     Items {
         mailboxes,
         accounts,
+        projects,
         labels,
     }
 }
@@ -230,6 +246,54 @@ mod tests {
             assert_eq!(s.nav, nav("INBOX/updates", None, "Inbox"));
             let active: Vec<bool> = items(s).mailboxes.iter().map(|i| i.active).collect();
             assert_eq!(active, [true, false, false, false, false]);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn projects_join_accounts_leave_labels_and_follow_conversion(cx: &mut TestAppContext) {
+        let label = |acct: i64, gid: &str, name: &str, hidden| tidemail_db::types::Label {
+            id: 0,
+            account_id: acct,
+            gmail_id: gid.into(),
+            label_key: format!("u:{acct}:{gid}"),
+            name: name.into(),
+            is_system: false,
+            color: None,
+            hidden,
+        };
+        let (mut state, _dir) = state::for_test();
+        state.labels = vec![
+            label(1, "L1", "Projects/House", false),
+            label(2, "L2", "projects/house", true),
+            label(1, "L3", "Projects/Old", true),
+            label(1, "L4", "Work", false),
+        ];
+        state.unread = vec![
+            tidemail_db::types::UnreadCount { account_id: 1, label_key: "p:house".into(), count: 2 },
+            tidemail_db::types::UnreadCount { account_id: 2, label_key: "p:house".into(), count: 3 },
+        ];
+        let state = cx.new(|_| state);
+        state.update(cx, |s, cx| {
+            let all = items(s);
+            let projs: Vec<_> = all
+                .projects
+                .iter()
+                .map(|i| (i.nav.title.clone(), i.unread, i.hidden))
+                .collect();
+            assert_eq!(projs, [("House".into(), 5, false), ("Old".into(), 0, true)]);
+            let labels: Vec<_> = all.labels.iter().map(|i| i.nav.title.clone()).collect();
+            assert_eq!(labels, [gpui_kit::SharedString::from("Work")]);
+
+            // Open label "Work" becomes a project in Gmail: follows to p:work.
+            s.navigate(nav("u:1:L4", Some(1), "Work"), cx);
+            s.labels[3].name = "Projects/Work".into();
+            s.follow_label_list(cx);
+            assert_eq!(s.nav, nav("p:work", None, "Work"));
+
+            // Deleted project returns to inbox.
+            s.labels.remove(3);
+            s.follow_label_list(cx);
+            assert_eq!(s.nav, state::Nav::inbox());
         });
     }
 }
