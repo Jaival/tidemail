@@ -23,6 +23,8 @@ use crate::{
 };
 
 type Run = Rc<dyn Fn(&mut Window, &mut App)>;
+/// An entry made from the typed text ("Create label …"), after the matches.
+type Typed = Rc<dyn Fn(&str) -> Option<Item>>;
 
 const ROW_HEIGHT: f32 = 32.;
 /// Rows shown before the list scrolls; the half row shows there is more.
@@ -85,6 +87,9 @@ pub struct Picker {
     /// Index into `filtered`.
     selected: usize,
     scroll: ScrollHandle,
+    typed: Option<Typed>,
+    /// The last entry of `items` came from `typed`.
+    typed_on: bool,
     _subscription: Subscription,
 }
 
@@ -114,6 +119,8 @@ impl Picker {
             filtered: Vec::new(),
             selected: 0,
             scroll: ScrollHandle::new(),
+            typed: None,
+            typed_on: false,
             _subscription: sub,
         };
         picker.refilter(cx);
@@ -123,10 +130,15 @@ impl Picker {
     /// Replace the entries (the label picker learns the thread's labels late).
     fn set_items(&mut self, items: Vec<Item>, cx: &mut Context<Self>) {
         self.items = items;
+        self.typed_on = false;
         self.refilter(cx);
     }
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
+        if self.typed_on {
+            self.items.pop();
+            self.typed_on = false;
+        }
         let query = self.input.read(cx).value();
         let haystacks: Vec<String> = self
             .items
@@ -134,6 +146,11 @@ impl Picker {
             .map(|i| format!("{} {}", i.label, i.detail.as_deref().unwrap_or("")))
             .collect();
         self.filtered = filter::rank(&query, haystacks.iter().map(String::as_str));
+        if let Some(item) = self.typed.as_ref().and_then(|typed| typed(query.trim())) {
+            self.filtered.push(self.items.len());
+            self.items.push(item);
+            self.typed_on = true;
+        }
         self.selected = 0;
         self.scroll.scroll_to_item(0);
         cx.notify();
@@ -248,7 +265,7 @@ impl Render for Picker {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .children(rows)
-                    .when(self.filtered.is_empty(), |d| {
+                    .when(self.filtered.is_empty() && self.typed.is_none(), |d| {
                         d.child(
                             div()
                                 .px_4()
@@ -351,6 +368,9 @@ fn palette_items(state: &Entity<AppState>, cx: &App) -> Vec<Item> {
             )
         })
         .collect();
+    for (text, run) in label_commands(state, cx) {
+        items.push(Item { run, ..Item::new(text, |_, _| {}) });
+    }
     for (pref, name) in [
         (ThemePref::System, "System"),
         (ThemePref::Light, "Light"),
@@ -588,6 +608,110 @@ fn label_items(
         .collect()
 }
 
+/// `Create label "<name>"` when no label of the account has the typed name;
+/// it creates the label and puts the thread in it.
+fn create_label_item(state: &Entity<AppState>, thread_id: i64, account_id: i64, cx: &App) -> Typed {
+    let names = account_label_names(state, account_id, None, cx);
+    let state = state.clone();
+    Rc::new(move |typed: &str| {
+        if typed.is_empty() || names.contains(&typed.to_lowercase()) {
+            return None;
+        }
+        let (state, name) = (state.clone(), typed.to_owned());
+        Some(Item::new(format!("Create label \"{typed}\""), move |_, cx| {
+            let name = name.clone();
+            state.update(cx, |s, cx| s.create_label(thread_id, account_id, name, cx))
+        }))
+    })
+}
+
+/// Lower-case names of the account's labels, but `except`'s.
+fn account_label_names(state: &Entity<AppState>, account_id: i64, except: Option<&str>, cx: &App) -> Vec<String> {
+    state
+        .read(cx)
+        .labels
+        .iter()
+        .filter(|l| l.account_id == account_id && Some(l.label_key.as_str()) != except)
+        .map(|l| l.name.to_lowercase())
+        .collect()
+}
+
+/// `Rename to "<name>"`; a name another label has is marked (the engine
+/// refuses it).
+fn rename_item(state: &Entity<AppState>, account_id: i64, label_key: &str, cx: &App) -> Typed {
+    let names = account_label_names(state, account_id, Some(label_key), cx);
+    let (state, key) = (state.clone(), label_key.to_owned());
+    Rc::new(move |typed: &str| {
+        if typed.is_empty() {
+            return None;
+        }
+        let (state, key, name) = (state.clone(), key.clone(), typed.to_owned());
+        let item = Item::new(format!("Rename to \"{typed}\""), move |_, cx| {
+            let (key, name) = (key.clone(), name.clone());
+            state.update(cx, |s, cx| s.rename_label(account_id, key, name, cx))
+        });
+        Some(if names.contains(&typed.to_lowercase()) {
+            item.detail("A label has this name")
+        } else {
+            item
+        })
+    })
+}
+
+/// Cancel first (a double Enter keeps the label), then delete.
+fn delete_label_items(state: &Entity<AppState>, account_id: i64, label_key: &str, name: &str, n: usize) -> Vec<Item> {
+    let (state, key, name) = (state.clone(), label_key.to_owned(), name.to_owned());
+    vec![
+        Item::new("Cancel", |_, _| {}),
+        Item::new(format!("Delete label {name} · {}", threads(n)), move |_, cx| {
+            let (key, name) = (key.clone(), name.clone());
+            state.update(cx, |s, cx| s.delete_label(account_id, key, name, cx))
+        }),
+    ]
+}
+
+/// Rename, hide or show, delete: for the open label (Ctrl+K) and the
+/// sidebar's right-click menu.
+pub fn label_commands(state: &Entity<AppState>, cx: &App) -> Vec<(String, Run)> {
+    let s = state.read(cx);
+    let key = &s.nav.view.label_key;
+    let Some(l) = s.labels.iter().find(|l| &l.label_key == key && !l.is_system) else {
+        return Vec::new();
+    };
+    let (account_id, hidden) = (l.account_id, l.hidden);
+    let mut out: Vec<(String, Run)> = Vec::new();
+    let (st, k) = (state.clone(), l.label_key.clone());
+    let name = l.name.clone();
+    out.push((
+        format!("Rename label {name}…"),
+        Rc::new(move |_, cx| {
+            let overlay = Overlay::LabelRename { account_id, label_key: k.clone(), name: name.clone() };
+            st.update(cx, |s, cx| s.push_overlay(overlay, cx))
+        }),
+    ));
+    let (st, k, name) = (state.clone(), l.label_key.clone(), l.name.clone());
+    out.push((
+        if hidden {
+            format!("Show label {name} in the sidebar")
+        } else {
+            format!("Hide label {name} from the sidebar")
+        },
+        Rc::new(move |_, cx| {
+            let (k, name) = (k.clone(), name.clone());
+            st.update(cx, |s, cx| s.set_label_hidden(account_id, k, name, !hidden, cx))
+        }),
+    ));
+    let (st, k, name) = (state.clone(), l.label_key.clone(), l.name.clone());
+    out.push((
+        format!("Delete label {name}…"),
+        Rc::new(move |_, cx| {
+            let (k, name) = (k.clone(), name.clone());
+            st.update(cx, |s, cx| s.confirm_delete_label(account_id, k, name, cx))
+        }),
+    ));
+    out
+}
+
 fn move_items(state: &Entity<AppState>, thread_id: i64, account_id: i64, cx: &App) -> Vec<Item> {
     let s = state.read(cx);
     s.labels
@@ -697,15 +821,19 @@ pub fn open(
     cx: &mut App,
 ) -> Option<Entity<Picker>> {
     let mut note = None;
+    let mut typed = None;
     let (placeholder, items): (SharedString, _) = match overlay {
         Overlay::Palette => ("Type a command…".into(), palette_items(state, cx)),
         Overlay::LabelPicker {
             thread_id,
             account_id,
-        } => (
-            "Label this thread…".into(),
-            label_items(state, *thread_id, *account_id, &HashSet::new(), cx),
-        ),
+        } => {
+            typed = Some(create_label_item(state, *thread_id, *account_id, cx));
+            (
+                "Label this thread…".into(),
+                label_items(state, *thread_id, *account_id, &HashSet::new(), cx),
+            )
+        }
         Overlay::MovePicker {
             thread_id,
             account_id,
@@ -727,21 +855,31 @@ pub fn open(
             });
             (title.clone().into(), archive_items(state, old, all))
         }
+        Overlay::LabelRename { account_id, label_key, name } => {
+            note = Some("Gmail gets the new name too.");
+            typed = Some(rename_item(state, *account_id, label_key, cx));
+            (format!("New name for {name}…").into(), Vec::new())
+        }
+        Overlay::LabelDeleteConfirm { account_id, label_key, name, threads } => {
+            note = Some("Gmail deletes the label too. The mail stays: the threads lose only this label.");
+            (
+                format!("Delete label {name}?").into(),
+                delete_label_items(state, *account_id, label_key, name, *threads),
+            )
+        }
         Overlay::Toast
         | Overlay::Appearance { .. }
         | Overlay::Accounts
         | Overlay::SyncDetails => return None,
     };
     let picker = cx.new(|cx| {
-        Picker::new(
-            overlay.clone(),
-            placeholder,
-            note,
-            items,
-            state.clone(),
-            window,
-            cx,
-        )
+        let mut picker =
+            Picker::new(overlay.clone(), placeholder, note, items, state.clone(), window, cx);
+        if typed.is_some() {
+            picker.typed = typed;
+            picker.refilter(cx);
+        }
+        picker
     });
 
     if let Overlay::LabelPicker {
@@ -776,8 +914,62 @@ pub fn open(
 
 #[cfg(test)]
 mod tests {
-    use super::{delete_label, shortcut_action, threads};
-    use crate::actions::SHORTCUTS;
+    use super::{create_label_item, delete_label, label_commands, rename_item, shortcut_action, threads};
+    use crate::{actions::SHORTCUTS, features::shell::nav, state};
+    use gpui_kit::{AppContext, TestAppContext};
+
+    fn label(key: &str, name: &str, hidden: bool) -> tidemail_db::types::Label {
+        tidemail_db::types::Label {
+            id: 0,
+            account_id: 1,
+            gmail_id: key.into(),
+            label_key: format!("u:1:{key}"),
+            name: name.into(),
+            is_system: false,
+            color: None,
+            hidden,
+        }
+    }
+
+    /// The label picker offers to create only a name the account does not
+    /// have (case does not count); rename marks a name another label has.
+    #[gpui_kit::test]
+    fn typed_label_names(cx: &mut TestAppContext) {
+        let (mut s, _dir) = state::for_test();
+        s.labels = vec![label("L1", "Work", false), label("L2", "Travel", false)];
+        let state = cx.new(|_| s);
+        cx.update(|cx| {
+            let create = create_label_item(&state, 7, 1, cx);
+            assert!(create("").is_none());
+            assert!(create("work").is_none());
+            assert_eq!(create("Jobs").unwrap().label.as_ref(), "Create label \"Jobs\"");
+
+            let rename = rename_item(&state, 1, "u:1:L1", cx);
+            assert!(rename("").is_none());
+            assert!(rename("WORK").unwrap().detail.is_none(), "its own name, other case");
+            let taken = rename("travel").unwrap();
+            assert_eq!(taken.detail.as_deref(), Some("A label has this name"));
+        });
+    }
+
+    /// Rename, hide or show, delete: only in a user label's view.
+    #[gpui_kit::test]
+    fn label_commands_follow_the_open_label(cx: &mut TestAppContext) {
+        let (mut s, _dir) = state::for_test();
+        s.labels = vec![label("L1", "Work", false), label("L2", "Old", true)];
+        let state = cx.new(|_| s);
+        let texts = |cx: &mut TestAppContext| {
+            cx.update(|cx| label_commands(&state, cx).into_iter().map(|(t, _)| t).collect::<Vec<_>>())
+        };
+        assert!(texts(cx).is_empty());
+        state.update(cx, |s, cx| s.navigate(nav::nav("u:1:L1", Some(1), "Work"), cx));
+        assert_eq!(
+            texts(cx),
+            ["Rename label Work…", "Hide label Work from the sidebar", "Delete label Work…"]
+        );
+        state.update(cx, |s, cx| s.navigate(nav::nav("u:1:L2", Some(1), "Old"), cx));
+        assert_eq!(texts(cx)[1], "Show label Old in the sidebar");
+    }
 
     #[test]
     fn delete_label_names_only_what_is_lost() {

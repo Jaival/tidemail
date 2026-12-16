@@ -69,17 +69,7 @@ pub fn sync_labels(
         if same {
             continue;
         }
-        let id = write::upsert_label(
-            conn,
-            account_id,
-            &l.id,
-            &l.name,
-            l.is_system,
-            l.color.as_deref(),
-        )?;
-        conn.prepare_cached("UPDATE labels SET hidden = ?2 WHERE id = ?1")?
-            .execute(params![id, l.hidden])?;
-        keys.push(write::label_key(account_id, &l.id, l.is_system));
+        keys.push(put_label(conn, account_id, l)?);
     }
     // Gmail always lists its system labels: without them the answer is not
     // the whole list, and nothing is deleted.
@@ -90,21 +80,35 @@ pub fn sync_labels(
         if labels.iter().any(|l| &l.id == gmail_id) {
             continue;
         }
-        let of_label: Vec<i64> = conn
-            .prepare_cached(
-                "SELECT DISTINCT m.thread_id FROM message_labels ml \
-                 JOIN messages m ON m.id = ml.message_id WHERE ml.label_id = ?1",
-            )?
-            .query_map([id], |r| r.get(0))?
-            .collect::<std::result::Result<_, _>>()?;
-        conn.prepare_cached("DELETE FROM labels WHERE id = ?1")?.execute([id])?;
-        for t in &of_label {
-            write::recompute_thread(conn, *t)?;
-        }
-        threads.extend(of_label);
+        threads.extend(remove_label(conn, *id)?);
         keys.push(write::label_key(account_id, gmail_id, false));
     }
     Ok((threads, keys))
+}
+
+/// Insert or update one label as Gmail has it; returns its key.
+pub fn put_label(conn: &Connection, account_id: i64, l: &RemoteLabel) -> Result<String> {
+    let id = write::upsert_label(conn, account_id, &l.id, &l.name, l.is_system, l.color.as_deref())?;
+    conn.prepare_cached("UPDATE labels SET hidden = ?2 WHERE id = ?1")?
+        .execute(params![id, l.hidden])?;
+    Ok(write::label_key(account_id, &l.id, l.is_system))
+}
+
+/// Delete a label row (its mail stays) and recompute the threads that had
+/// it; returns them.
+pub fn remove_label(conn: &Connection, label_row: i64) -> Result<Vec<i64>> {
+    let threads: Vec<i64> = conn
+        .prepare_cached(
+            "SELECT DISTINCT m.thread_id FROM message_labels ml \
+             JOIN messages m ON m.id = ml.message_id WHERE ml.label_id = ?1",
+        )?
+        .query_map([label_row], |r| r.get(0))?
+        .collect::<std::result::Result<_, _>>()?;
+    conn.prepare_cached("DELETE FROM labels WHERE id = ?1")?.execute([label_row])?;
+    for t in &threads {
+        write::recompute_thread(conn, *t)?;
+    }
+    Ok(threads)
 }
 
 /// Row id of a label; creates known system labels that are missing.

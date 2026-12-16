@@ -6,7 +6,8 @@ use gpui_kit::{prelude::FluentBuilder, *};
 use super::nav::{self, Item};
 use crate::{
     actions::ComposeNew,
-    state::{AppState, Section},
+    features::palette,
+    state::{AppState, Nav, Section},
     theme::{colors, Colors},
     ui,
 };
@@ -50,6 +51,28 @@ fn row(item: Item, sub: bool, state: &Entity<AppState>, cx: &App) -> Stateful<Di
             let nav = nav.clone();
             state.update(cx, |s, cx| s.navigate(nav, cx));
         })
+}
+
+/// Right-click on a label: open it, then a menu to rename, hide or delete it.
+fn label_menu(state: &Entity<AppState>, nav: Nav, window: &Window, cx: &mut App) {
+    state.update(cx, |s, cx| s.navigate(nav, cx));
+    let commands = palette::label_commands(state, cx);
+    if commands.is_empty() {
+        return;
+    }
+    let owner = crate::win::hwnd(window);
+    // The menu runs a nested message loop: not inside this update.
+    window
+        .spawn(cx, async move |cx| {
+            // `&` marks a menu key in Windows menus.
+            let texts: Vec<String> = commands.iter().map(|(t, _)| t.replace('&', "&&")).collect();
+            let items: Vec<(&str, u32)> = texts.iter().map(String::as_str).zip(1..).collect();
+            if let Some(id) = crate::win::context_menu(owner, &items) {
+                let run = commands[id as usize - 1].1.clone();
+                let _ = cx.update(|window, cx| run(window, cx));
+            }
+        })
+        .detach();
 }
 
 /// Small "Sign in" button on a signed-out account's row.
@@ -161,7 +184,11 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
     }
     for item in labels {
         if !labels_collapsed || item.active {
-            list = list.child(row(item, false, state, cx));
+            let (nav, state) = (item.nav.clone(), state.clone());
+            list = list.child(row(item, false, &state, cx).on_mouse_down(
+                MouseButton::Right,
+                move |_, window, cx| label_menu(&state, nav.clone(), window, cx),
+            ));
         }
     }
 

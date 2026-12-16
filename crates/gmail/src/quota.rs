@@ -11,6 +11,9 @@ use tokio::sync::Mutex;
 pub mod cost {
     pub const GET_PROFILE: u32 = 1;
     pub const LABELS_LIST: u32 = 1;
+    pub const LABELS_CREATE: u32 = 5;
+    pub const LABELS_PATCH: u32 = 5;
+    pub const LABELS_DELETE: u32 = 5;
     pub const HISTORY_LIST: u32 = 2;
     pub const MESSAGES_LIST: u32 = 5;
     /// `format=metadata`.

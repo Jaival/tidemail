@@ -330,6 +330,26 @@ impl GmailApi for Api {
         Ok(l.labels.into_iter().map(to_label).collect())
     }
 
+    async fn labels_create(&self, name: &str) -> ApiResult<RemoteLabel> {
+        self.0.create_label(name).await.map(to_label).map_err(map_err)
+    }
+
+    async fn labels_patch(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        hidden: Option<bool>,
+    ) -> ApiResult<RemoteLabel> {
+        self.0.patch_label(id, name, hidden).await.map(to_label).map_err(map_gone_err)
+    }
+
+    async fn labels_delete(&self, id: &str) -> ApiResult<()> {
+        match self.0.delete_label(id).await.map_err(map_gone_err) {
+            Err(ApiError::NotFound) => Ok(()),
+            other => other,
+        }
+    }
+
     async fn threads_modify(
         &self,
         thread_id: &str,

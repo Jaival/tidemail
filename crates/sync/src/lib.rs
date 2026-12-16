@@ -16,6 +16,7 @@ pub use reply::reply_mail;
 mod fake;
 mod drafts;
 mod files;
+mod labels;
 mod outbox;
 mod queue;
 mod reply;
@@ -481,6 +482,45 @@ impl Engine {
             .handle
             .clone()
             .spawn(async move { inner.forward_attachments(message_id, &draft_key).await })
+            .await
+            .map_err(|e| Error::NotFound(e.to_string()))?
+    }
+
+    /// Create a user label in Gmail and here; returns its key. Online only.
+    pub async fn create_label(&self, account_id: i64, name: String) -> Result<String> {
+        let inner = self.inner.clone();
+        self.on_engine(async move { inner.create_label(account_id, &name).await }).await
+    }
+
+    /// Rename a user label in Gmail and here. A name that exists is refused.
+    pub async fn rename_label(&self, account_id: i64, label_key: String, name: String) -> Result<()> {
+        let inner = self.inner.clone();
+        self.on_engine(async move { inner.rename_label(account_id, &label_key, &name).await })
+            .await
+    }
+
+    /// Hide a user label from the label list, in Gmail too, or show it.
+    pub async fn set_label_hidden(&self, account_id: i64, label_key: String, hidden: bool) -> Result<()> {
+        let inner = self.inner.clone();
+        self.on_engine(async move { inner.set_label_hidden(account_id, &label_key, hidden).await })
+            .await
+    }
+
+    /// Delete a user label in Gmail and here. No mail is deleted.
+    pub async fn delete_label(&self, account_id: i64, label_key: String) -> Result<()> {
+        let inner = self.inner.clone();
+        self.on_engine(async move { inner.delete_label(account_id, &label_key).await }).await
+    }
+
+    /// Run on the engine's runtime (the caller may be on the UI's executor).
+    async fn on_engine<T: Send + 'static>(
+        &self,
+        f: impl std::future::Future<Output = Result<T>> + Send + 'static,
+    ) -> Result<T> {
+        self.inner
+            .handle
+            .clone()
+            .spawn(f)
             .await
             .map_err(|e| Error::NotFound(e.to_string()))?
     }
