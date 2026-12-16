@@ -2530,3 +2530,194 @@ async fn sign_in_after_a_sign_out_mid_backfill_finishes_the_backfill() {
     until(|| backfill_done(&h.ro)).await;
     assert_eq!(count(&h.ro, "SELECT count(*) FROM messages"), 130);
 }
+
+fn thread_project(ro: &Connection, tid: i64) -> Option<String> {
+    ro.query_row("SELECT project FROM threads WHERE id = ?1", [tid], |r| r.get(0))
+        .unwrap()
+}
+
+/// Creating a project offline queues the label creation with the action: both
+/// threads work at once locally, then on reconnect Gmail creates `Projects/House`
+/// once, promotes the local label, and applies the real label id to both threads.
+#[tokio::test(start_paused = true)]
+async fn offline_project_creation_syncs_and_promotes_multiple_threads() {
+    let g = FakeGmail::new();
+    let base = tidemail_db::now_ms();
+    g.add(msg(1, 1, &["INBOX"], 1, base));
+    g.add(msg(2, 2, &["INBOX"], 2, base));
+    let h = setup(cfg(), true, g);
+    until(|| backfill_done(&h.ro)).await;
+    let t1 = thread_id(&h.ro, "t1");
+    let t2 = thread_id(&h.ro, "t2");
+
+    h.gmail.st().offline = true;
+    let ticket1 = act(&h, &[t1], ActionKind::SetProject { name: Some("House".into()) });
+    act(&h, &[t2], ActionKind::SetProject { name: Some("House".into()) });
+
+    // Local state updates immediately, without archiving either thread.
+    assert!(in_label(&h.ro, t1, "p:house"));
+    assert!(in_label(&h.ro, t2, "p:house"));
+    assert!(in_label(&h.ro, t1, "INBOX"));
+    assert_eq!(thread_project(&h.ro, t1).as_deref(), Some("House"));
+    assert_eq!(thread_project(&h.ro, t2).as_deref(), Some("House"));
+    assert_eq!(
+        count(&h.ro, "SELECT count(*) FROM labels WHERE gmail_id LIKE 'local-%'"),
+        1
+    );
+
+    // Wait past the undo delay while offline: nothing sent yet, no failed actions.
+    secs(8).await;
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM action_queue WHERE failed = 0"), 2);
+
+    // Back online: Gmail creates Projects/House once and labels both threads.
+    h.gmail.st().offline = false;
+    until(|| count(&h.ro, "SELECT count(*) FROM action_queue") == 0).await;
+
+    let remote_id = h
+        .gmail
+        .st()
+        .user_labels
+        .iter()
+        .find(|l| l.name == "Projects/House")
+        .expect("project label created in Gmail")
+        .id
+        .clone();
+    let creates = h
+        .gmail
+        .st()
+        .other_calls
+        .iter()
+        .filter(|c| c.as_str() == "label create Projects/House")
+        .count();
+    assert_eq!(creates, 1, "created once for both offline threads");
+    assert_eq!(
+        count(&h.ro, "SELECT count(*) FROM labels WHERE gmail_id LIKE 'local-%'"),
+        0
+    );
+    assert!(in_label(&h.ro, t1, &format!("u:1:{remote_id}")));
+    assert!(in_label(&h.ro, t2, &format!("u:1:{remote_id}")));
+    assert!(h.gmail.st().msgs.iter().all(|m| m.labels.contains(&remote_id)));
+
+    // Post-window undo uses the promoted real label id to remove it from t1.
+    h.engine.undo_action(&ticket1).unwrap();
+    until(|| count(&h.ro, "SELECT count(*) FROM action_queue") == 0).await;
+    assert!(!in_label(&h.ro, t1, "p:house"));
+    assert_eq!(thread_project(&h.ro, t1), None);
+    assert!(!h.gmail.st().msgs.iter().find(|m| m.id == "m1").unwrap().labels.contains(&remote_id));
+}
+
+/// In-window undo removes an orphaned local-only project; switching projects
+/// replaces the previous one without archiving; a 409 conflict on reconnect
+/// adopts the label Gmail already has.
+#[tokio::test(start_paused = true)]
+async fn offline_project_undo_replace_and_conflict_adopt() {
+    let g = FakeGmail::new();
+    let base = tidemail_db::now_ms();
+    g.add(msg(1, 1, &["INBOX"], 1, base));
+    g.add(msg(2, 2, &["INBOX"], 2, base));
+    let h = setup(cfg(), true, g);
+    until(|| backfill_done(&h.ro)).await;
+    let t1 = thread_id(&h.ro, "t1");
+    let t2 = thread_id(&h.ro, "t2");
+
+    // In-window undo removes the uncreated local label row cleanly.
+    h.gmail.st().offline = true;
+    let ticket = act(&h, &[t1], ActionKind::SetProject { name: Some("Temp".into()) });
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM labels WHERE name = 'Projects/Temp'"), 1);
+    h.engine.undo_action(&ticket).unwrap();
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM labels WHERE name = 'Projects/Temp'"), 0);
+    assert_eq!(thread_project(&h.ro, t1), None);
+
+    // Offline create collides with a label created on another device: adopt it.
+    act(&h, &[t1], ActionKind::SetProject { name: Some("Clash".into()) });
+    h.gmail.st().user_labels.push(user_label("Label_77", "Projects/Clash", false));
+    h.gmail.st().offline = false;
+    until(|| count(&h.ro, "SELECT count(*) FROM action_queue") == 0).await;
+    assert!(in_label(&h.ro, t1, "u:1:Label_77"));
+    assert!(h.gmail.st().msgs.iter().find(|m| m.id == "m1").unwrap().labels.contains("Label_77"));
+
+    // Replacing a project removes the old one and adds the new one, keeping INBOX.
+    act(&h, &[t1], ActionKind::SetProject { name: Some("Next".into()) });
+    until(|| count(&h.ro, "SELECT count(*) FROM action_queue") == 0).await;
+    assert!(!in_label(&h.ro, t1, "p:clash"));
+    assert!(in_label(&h.ro, t1, "p:next"));
+    assert!(in_label(&h.ro, t1, "INBOX"));
+    assert_eq!(thread_project(&h.ro, t1).as_deref(), Some("Next"));
+    assert!(!h.gmail.st().msgs.iter().find(|m| m.id == "m1").unwrap().labels.contains("Label_77"));
+
+    // A pending local project survives `sync_labels` and can be deleted locally while offline.
+    h.gmail.st().offline = true;
+    act(&h, &[t2], ActionKind::SetProject { name: Some("LocalOnly".into()) });
+    // Even if Gmail does not have it yet, deleting locally cleans up label + queue.
+    h.engine.delete_project("p:localonly".into()).await.unwrap();
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM labels WHERE name = 'Projects/LocalOnly'"), 0);
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM action_queue"), 0);
+    assert_eq!(thread_project(&h.ro, t2), None);
+}
+
+/// Label -> project, rename (refusing taken names), end/reopen (new reply does
+/// not reopen), and delete (keeps mail).
+#[tokio::test(start_paused = true)]
+async fn project_lifecycle_and_label_to_project() {
+    let g = FakeGmail::new();
+    let base = tidemail_db::now_ms();
+    g.add(msg(1, 1, &["INBOX", "Label_1"], 1, base));
+    g.add(msg(2, 2, &["INBOX"], 2, base));
+    g.st().user_labels.push(user_label("Label_2", "Projects/Other", false));
+    let h = setup(cfg(), true, g);
+    until(|| backfill_done(&h.ro)).await;
+    let t1 = thread_id(&h.ro, "t1");
+    let t2 = thread_id(&h.ro, "t2");
+
+    // Turn existing label "Work" into a project: renamed in Gmail, mail stays.
+    let key = h.engine.make_label_project(1, "u:1:Label_1".into()).await.unwrap();
+    assert_eq!(key, "p:work");
+    assert!(in_label(&h.ro, t1, "p:work"));
+    assert_eq!(thread_project(&h.ro, t1).as_deref(), Some("Work"));
+    assert!(h.gmail.st().user_labels.iter().any(|l| l.id == "Label_1" && l.name == "Projects/Work"));
+
+    // Rename refuses an existing project name (case-insensitive).
+    let err = h.engine.rename_project("p:work".into(), "other".into()).await.unwrap_err();
+    assert!(matches!(err, crate::Error::Invalid(_)), "{err}");
+
+    // Rename succeeds and updates thread keys and threads.project.
+    let renamed = h.engine.rename_project("p:work".into(), "Jobs".into()).await.unwrap();
+    assert_eq!(renamed, "p:jobs");
+    assert!(!in_label(&h.ro, t1, "p:work"));
+    assert!(in_label(&h.ro, t1, "p:jobs"));
+    assert_eq!(thread_project(&h.ro, t1).as_deref(), Some("Jobs"));
+
+    // End project: hidden in Gmail, threads keep label, assigning new thread refused.
+    h.engine.set_project_ended("p:jobs".into(), true).await.unwrap();
+    assert!(h.gmail.st().user_labels.iter().find(|l| l.id == "Label_1").unwrap().hidden);
+    assert!(in_label(&h.ro, t1, "p:jobs"));
+    let err = h
+        .engine
+        .apply_action(ActionRequest {
+            thread_ids: vec![t2],
+            kind: ActionKind::SetProject { name: Some("Jobs".into()) },
+        })
+        .unwrap_err();
+    assert!(matches!(err, crate::Error::Invalid(_)), "{err}");
+
+    // A new reply in Gmail does not reopen an ended project.
+    h.gmail.add(msg(3, 1, &["INBOX", "Label_1"], 3, base + 10));
+    until(|| count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id = 'm3'") == 1).await;
+    let hidden: bool = h
+        .ro
+        .query_row("SELECT hidden FROM labels WHERE gmail_id = 'Label_1'", [], |r| r.get(0))
+        .unwrap();
+    assert!(hidden);
+
+    // Reopen project.
+    h.engine.set_project_ended("p:jobs".into(), false).await.unwrap();
+    assert!(!h.gmail.st().user_labels.iter().find(|l| l.id == "Label_1").unwrap().hidden);
+
+    // Delete project: removes Gmail label, threads lose only the project, mail stays.
+    h.engine.delete_project("p:jobs".into()).await.unwrap();
+    assert!(!in_label(&h.ro, t1, "p:jobs"));
+    assert!(in_label(&h.ro, t1, "INBOX"));
+    assert_eq!(thread_project(&h.ro, t1), None);
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM messages"), 3);
+    assert!(!h.gmail.st().user_labels.iter().any(|l| l.id == "Label_1"));
+}

@@ -1,15 +1,20 @@
 //! Action queue: optimistic local apply, 5 s undo window, sender loop with
 //! exponential backoff, failure handling, reconciliation helper.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tidemail_db::rusqlite::{params, Connection, OptionalExtension};
-use tidemail_db::types::{ActionKind, ActionRequest, ActionTicket};
+use tidemail_db::types::{
+    is_local_label, project_key, project_label_name, project_name, ActionKind, ActionRequest,
+    ActionTicket, LOCAL_LABEL_PREFIX,
+};
+use tidemail_db::write;
 
 use crate::api::{ApiError, ApiResult, GmailApi};
+use crate::labels::valid_project_name;
 use crate::queue::backoff;
 use crate::store::{self, MsgState, Op, Remote};
 use crate::{Error, Inner, Result};
@@ -55,6 +60,7 @@ fn inverse_kind(k: &ActionKind) -> ActionKind {
         RemoveLabel { label_key } | Move { label_key } => AddLabel {
             label_key: label_key.clone(),
         },
+        SetProject { .. } => SetProject { name: None },
     }
 }
 
@@ -69,7 +75,57 @@ fn s(v: &[&str]) -> Vec<String> {
     v.iter().map(|x| (*x).to_owned()).collect()
 }
 
-fn make_op(conn: &Connection, account_id: i64, kind: &ActionKind) -> Result<Op> {
+/// Ensure `Projects/<name>` exists in `account_id` (creating a `local-`
+/// placeholder row if needed, so project assignment works offline), and return
+/// its `gmail_id`. Refuses an ended project.
+fn ensure_project_label(conn: &Connection, account_id: i64, raw_name: &str) -> Result<String> {
+    let clean = valid_project_name(raw_name)?;
+    let target_key = project_key(clean);
+    let rows: Vec<(i64, String, String, bool)> = conn
+        .prepare_cached(
+            "SELECT account_id, gmail_id, name, hidden FROM labels \
+             WHERE is_system = 0 AND name LIKE 'Projects/%'",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<std::result::Result<_, _>>()?;
+    let matching: Vec<_> = rows
+        .into_iter()
+        .filter(|(_, _, name, _)| project_name(name).is_some_and(|p| project_key(p) == target_key))
+        .collect();
+    if let Some((_, gid, _, hidden)) = matching.iter().find(|(a, ..)| *a == account_id) {
+        if *hidden {
+            return Err(Error::Invalid(format!(
+                "Project \"{clean}\" is ended. Open it from Ctrl+K to reopen."
+            )));
+        }
+        return Ok(gid.clone());
+    }
+    if !matching.is_empty() && matching.iter().all(|(_, _, _, hidden)| *hidden) {
+        return Err(Error::Invalid(format!(
+            "Project \"{clean}\" is ended. Open it from Ctrl+K to reopen."
+        )));
+    }
+    // Reuse the canonical display casing if another account already has it.
+    let label_name = matching
+        .first()
+        .and_then(|(_, _, name, _)| project_name(name))
+        .map(project_label_name)
+        .unwrap_or_else(|| project_label_name(clean));
+    let base = format!("{LOCAL_LABEL_PREFIX}{target_key}");
+    let mut local_gid = base.clone();
+    let mut n = 2u32;
+    while conn
+        .prepare_cached("SELECT 1 FROM labels WHERE account_id = ?1 AND gmail_id = ?2")?
+        .exists(params![account_id, local_gid])?
+    {
+        local_gid = format!("{base}-{n}");
+        n += 1;
+    }
+    write::upsert_label(conn, account_id, &local_gid, &label_name, false, None)?;
+    Ok(local_gid)
+}
+
+fn make_op(conn: &Connection, account_id: i64, thread_id: i64, kind: &ActionKind) -> Result<Op> {
     use ActionKind::*;
     let modify = |add: Vec<String>, remove: Vec<String>| Op {
         add,
@@ -105,7 +161,110 @@ fn make_op(conn: &Connection, account_id: i64, kind: &ActionKind) -> Result<Op> 
             vec![store::gmail_label_id(conn, account_id, label_key)?],
             s(&["INBOX"]),
         ),
+        SetProject { name } => {
+            let current: Vec<String> = conn
+                .prepare_cached(
+                    "SELECT DISTINCT l.gmail_id, l.name FROM messages m \
+                     JOIN message_labels ml ON ml.message_id = m.id \
+                     JOIN labels l ON l.id = ml.label_id \
+                     WHERE m.thread_id = ?1 AND l.is_system = 0 AND l.name LIKE 'Projects/%'",
+                )?
+                .query_map([thread_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+                .into_iter()
+                .filter(|(_, raw)| project_name(raw).is_some())
+                .map(|(gid, _)| gid)
+                .collect();
+            match name {
+                None => modify(vec![], current),
+                Some(name) => {
+                    let target = ensure_project_label(conn, account_id, name)?;
+                    let add = if current.iter().any(|g| g == &target) {
+                        vec![]
+                    } else {
+                        vec![target.clone()]
+                    };
+                    let remove = current.into_iter().filter(|g| g != &target).collect();
+                    modify(add, remove)
+                }
+            }
+        }
     })
+}
+
+/// Replace `old_gmail_id` with `new_gmail_id` in every queued action of `account_id`.
+pub fn replace_queued_label(
+    conn: &Connection,
+    account_id: i64,
+    old_gmail_id: &str,
+    new_gmail_id: &str,
+) -> Result<()> {
+    let rows: Vec<(i64, String)> = conn
+        .prepare_cached("SELECT id, payload_json FROM action_queue WHERE account_id = ?1")?
+        .query_map([account_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<std::result::Result<_, _>>()?;
+    for (id, json) in rows {
+        let mut p: Payload = serde_json::from_str(&json)?;
+        let mut changed = false;
+        for g in p.op.add.iter_mut().chain(&mut p.op.remove) {
+            if g == old_gmail_id {
+                *g = new_gmail_id.to_owned();
+                changed = true;
+            }
+        }
+        if changed {
+            conn.prepare_cached("UPDATE action_queue SET payload_json = ?2 WHERE id = ?1")?
+                .execute(params![id, serde_json::to_string(&p)?])?;
+        }
+    }
+    Ok(())
+}
+
+/// Remove `gmail_id` from queued ops of `account_id` (when a local-only project
+/// is deleted before it reached Gmail); drops rows that become no-ops.
+pub fn strip_queued_label(conn: &Connection, account_id: i64, gmail_id: &str) -> Result<()> {
+    let rows: Vec<(i64, String)> = conn
+        .prepare_cached("SELECT id, payload_json FROM action_queue WHERE account_id = ?1")?
+        .query_map([account_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<std::result::Result<_, _>>()?;
+    for (id, json) in rows {
+        let mut p: Payload = serde_json::from_str(&json)?;
+        let before = (p.op.add.len(), p.op.remove.len());
+        p.op.add.retain(|g| g != gmail_id);
+        p.op.remove.retain(|g| g != gmail_id);
+        if (p.op.add.len(), p.op.remove.len()) == before {
+            continue;
+        }
+        if p.op.remote == Remote::Modify && p.op.add.is_empty() && p.op.remove.is_empty() {
+            conn.prepare_cached("DELETE FROM action_queue WHERE id = ?1")?
+                .execute([id])?;
+        } else {
+            conn.prepare_cached("UPDATE action_queue SET payload_json = ?2 WHERE id = ?1")?
+                .execute(params![id, serde_json::to_string(&p)?])?;
+        }
+    }
+    Ok(())
+}
+
+/// True when any queued action of `account_id` still references `gmail_id`.
+pub fn queue_references_label(
+    conn: &Connection,
+    account_id: i64,
+    gmail_id: &str,
+) -> Result<bool> {
+    let rows: Vec<String> = conn
+        .prepare_cached(
+            "SELECT payload_json FROM action_queue WHERE account_id = ?1 AND failed = 0",
+        )?
+        .query_map([account_id], |r| r.get(0))?
+        .collect::<std::result::Result<_, _>>()?;
+    for json in rows {
+        let p: Payload = serde_json::from_str(&json)?;
+        if p.op.add.iter().chain(&p.op.remove).any(|g| g == gmail_id) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn insert_row(
@@ -185,7 +344,11 @@ fn batch_of(conn: &Connection, id: i64, now: i64) -> Result<Option<Batch>> {
         )?
         .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
     let op: Op = serde_json::from_str(&op_json)?;
-    if attempts > 0 || op.remote != Remote::Modify || !stored_whole(conn, thread_id)? {
+    if attempts > 0
+        || op.remote != Remote::Modify
+        || op.add.iter().chain(&op.remove).any(|g| is_local_label(g))
+        || !stored_whole(conn, thread_id)?
+    {
         return Ok(None);
     }
     let mut due = conn.prepare_cached(
@@ -241,11 +404,14 @@ impl Inner {
                 Inner::check_signed_in(&tx, account_id)?;
                 keys.extend(store::thread_label_keys(&tx, tid)?);
                 let p = Payload {
-                    op: make_op(&tx, account_id, &req.kind)?,
+                    op: make_op(&tx, account_id, tid, &req.kind)?,
                     kind: req.kind.clone(),
                     thread_gmail_id: gmail_id,
                     before: store::snapshot(&tx, tid)?,
                 };
+                if p.op.remote == Remote::Modify && p.op.add.is_empty() && p.op.remove.is_empty() {
+                    continue;
+                }
                 store::apply_op(&tx, account_id, tid, &p.op)?;
                 keys.extend(store::thread_label_keys(&tx, tid)?);
                 applied.push((account_id, tid, p));
@@ -274,6 +440,23 @@ impl Inner {
         recent.push_back(ticket.into_iter().collect());
         while recent.iter().skip(1).map(Ticket::len).sum::<usize>() >= RECENT_MAX {
             recent.pop_front();
+        }
+    }
+
+    /// Update in-memory undo tickets after a local label is promoted to Gmail's id.
+    pub(crate) fn replace_recent_label(&self, account_id: i64, old_gid: &str, new_gid: &str) {
+        let mut recent = self.recent.lock().expect("lock");
+        for ticket in recent.iter_mut() {
+            for (acct, _, p) in ticket.values_mut() {
+                if *acct != account_id {
+                    continue;
+                }
+                for g in p.op.add.iter_mut().chain(&mut p.op.remove) {
+                    if g == old_gid {
+                        *g = new_gid.to_owned();
+                    }
+                }
+            }
         }
     }
 
@@ -317,6 +500,9 @@ impl Inner {
                     tx.execute("DELETE FROM action_queue WHERE id = ?1", [id])?;
                     if store::restore_snapshot(&tx, account_id, thread_id, &p.before)? {
                         refetch.push((account_id, thread_id));
+                    }
+                    for g in &p.op.add {
+                        keys.extend(store::cleanup_orphan_local_label(&tx, account_id, g)?);
                     }
                 } else {
                     let inv = Payload {
@@ -512,8 +698,13 @@ impl Inner {
             Err(e) => Err(e),
             Ok(api) => match p.op.remote {
                 Remote::Modify => {
-                    api.threads_modify(&p.thread_gmail_id, &p.op.add, &p.op.remove)
-                        .await
+                    match self.resolve_local_labels(db, account_id, &api, &p.op).await {
+                        Err(e) => Err(e),
+                        Ok((add, remove)) if add.is_empty() && remove.is_empty() => Ok(()),
+                        Ok((add, remove)) => {
+                            api.threads_modify(&p.thread_gmail_id, &add, &remove).await
+                        }
+                    }
                 }
                 Remote::Trash => api.threads_trash(&p.thread_gmail_id).await,
                 Remote::Untrash => api.threads_untrash(&p.thread_gmail_id).await,
@@ -562,5 +753,92 @@ impl Inner {
         drop(conn);
         self.notifier.status_changed(self.status());
         Ok(())
+    }
+
+    /// Create (or adopt) any `local-` project labels referenced by `op` in Gmail
+    /// and promote them locally, returning the resolved `(add, remove)` Gmail ids.
+    async fn resolve_local_labels(
+        &self,
+        db: &Mutex<Connection>,
+        account_id: i64,
+        api: &Arc<dyn GmailApi>,
+        op: &Op,
+    ) -> ApiResult<(Vec<String>, Vec<String>)> {
+        let locals: BTreeSet<&str> = op
+            .add
+            .iter()
+            .chain(&op.remove)
+            .map(String::as_str)
+            .filter(|g| is_local_label(g))
+            .collect();
+        if locals.is_empty() {
+            return Ok((op.add.clone(), op.remove.clone()));
+        }
+        let mut mapped: HashMap<&str, Option<String>> = HashMap::new();
+        for local_gid in locals {
+            let row: Option<(i64, String, bool)> = {
+                let conn = db.lock().expect("lock");
+                conn.prepare_cached(
+                    "SELECT id, name, hidden FROM labels WHERE account_id = ?1 AND gmail_id = ?2",
+                )
+                .and_then(|mut s| {
+                    s.query_row(params![account_id, local_gid], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                    })
+                    .optional()
+                })
+                .map_err(|e| ApiError::Other(e.to_string()))?
+            };
+            let Some((row_id, name, hidden)) = row else {
+                mapped.insert(local_gid, None);
+                continue;
+            };
+            let mut remote = match api.labels_create(&name).await {
+                Ok(l) => l,
+                Err(e @ (ApiError::Offline(_) | ApiError::Auth(_) | ApiError::RateLimited)) => {
+                    return Err(e);
+                }
+                Err(e) => {
+                    // Another device may have created it meanwhile (409): adopt it.
+                    let list = api.list_labels().await?;
+                    let lower = name.to_lowercase();
+                    list.into_iter()
+                        .find(|l| !l.is_system && l.name.to_lowercase() == lower)
+                        .ok_or(e)?
+                }
+            };
+            if hidden && !remote.hidden {
+                remote = api
+                    .labels_patch(&remote.id, None, Some(true))
+                    .await
+                    .map_err(|e| match e {
+                        ApiError::NotFound => ApiError::Other("label not found".into()),
+                        other => other,
+                    })?;
+            }
+            let (threads, keys) = {
+                let mut conn = db.lock().expect("lock");
+                let tx = conn
+                    .transaction()
+                    .map_err(|e| ApiError::Other(e.to_string()))?;
+                let res = store::promote_local_label(&tx, account_id, row_id, local_gid, &remote)
+                    .map_err(|e| ApiError::Other(e.to_string()))?;
+                tx.commit().map_err(|e| ApiError::Other(e.to_string()))?;
+                res
+            };
+            self.replace_recent_label(account_id, local_gid, &remote.id);
+            self.notifier.data_changed(threads, keys);
+            mapped.insert(local_gid, Some(remote.id));
+        }
+        let remap = |list: &[String]| -> Vec<String> {
+            list.iter()
+                .filter_map(|g| match mapped.get(g.as_str()) {
+                    Some(Some(real)) => Some(real.clone()),
+                    Some(None) => None,
+                    None => Some(g.clone()),
+                })
+                .collect()
+        };
+        Ok((remap(&op.add), remap(&op.remove)))
     }
 }

@@ -464,6 +464,12 @@ pub enum ActionKind {
     Move {
         label_key: String,
     },
+    /// Put the thread in project `name` (replacing any other project label,
+    /// creating `Projects/<name>` in the thread's account if needed, offline
+    /// too), or remove it from its project (`name: None`).
+    SetProject {
+        name: Option<String>,
+    },
 }
 
 /// Applies to whole threads.
