@@ -51,6 +51,10 @@ pub enum InboxGroup {
     Bulk,
 }
 
+/// Key in `thread_labels` of received mail that is not in the inbox, Trash or
+/// Spam. It has no row in `labels`.
+pub const ARCHIVE_KEY: &str = "ARCHIVE";
+
 impl InboxGroup {
     pub const ALL: [Self; 3] = [Self::Main, Self::Updates, Self::Bulk];
 

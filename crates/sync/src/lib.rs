@@ -24,7 +24,7 @@ mod syncer;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -100,7 +100,8 @@ pub enum SendOutcome {
 pub struct Config {
     /// `history.list` poll period per account.
     pub poll_interval: Duration,
-    /// Delay before an action's first send (the undo window).
+    /// Delay before an action's first send (the undo window). Twice as long
+    /// for an action on more than one thread ("Archive all").
     pub undo_delay: Duration,
     /// Delay before a queued message is sent ("Undo send", ADR 0004: 10 s).
     pub send_delay: Duration,
@@ -175,8 +176,8 @@ pub(crate) struct Inner {
     pub account_wake: Mutex<HashMap<i64, Arc<Notify>>>,
     /// Threads whose Gmail state must be re-fetched (failed / dismissed actions).
     pub restore: Mutex<HashMap<i64, HashSet<i64>>>,
-    /// Recently created actions, for undo after the row is gone.
-    pub recent: Mutex<BTreeMap<i64, (i64, i64, actions::Payload)>>,
+    /// Recently created actions by ticket, for undo after the row is gone.
+    pub recent: Mutex<VecDeque<actions::Ticket>>,
     pub prefetch_tx: mpsc::Sender<i64>,
     /// The opened message: its own worker, so it does not wait for prefetch.
     pub open_tx: mpsc::Sender<i64>,

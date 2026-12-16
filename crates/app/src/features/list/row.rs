@@ -34,12 +34,13 @@ pub fn menu(state: &Entity<AppState>, thread: &ThreadRow, window: &Window, cx: &
     state.update(cx, |s, cx| s.select(thread, cx));
     let star = if thread.is_starred { "Unstar\ts" } else { "Star\ts" };
     let read = if thread.unread_count > 0 { "Mark read\tu" } else { "Mark unread\tu" };
+    let archive = if state.read(cx).in_archive() { "Move to Inbox\te" } else { "Archive\te" };
     let entries: [Option<(&str, Box<dyn Action>)>; 13] = [
         Some(("Reply\tr", Box::new(Reply))),
         Some(("Reply all\ta", Box::new(ReplyAll))),
         Some(("Forward\tf", Box::new(Forward))),
         None,
-        Some(("Archive\te", Box::new(Archive))),
+        Some((archive, Box::new(Archive))),
         Some(("Trash\t#", Box::new(Trash))),
         None,
         Some((star, Box::new(ToggleStar))),

@@ -54,8 +54,14 @@ most 10,000 labels.
 - "Archive all" archives every thread of a view. Its confirmation shows the
   numbers and offers "Older than 30 days" (first) and "All". It can be undone.
   Like `e`, it archives in Gmail too, through the action queue; it deletes nothing.
+  It works in the three inbox groups and leaves starred threads alone (2026-12-14).
+- Equal label changes go to Gmail together (`messages.batchModify`, up to 1,000
+  messages). That call takes message ids, and mail older than the sync window is
+  not stored, so a thread that may have such mail still goes alone with
+  `threads.modify`: else its old messages would keep it in Gmail's inbox.
 - The navigation gets an "Archive" list: received mail that is not in the inbox,
   Trash or Spam. Without it, archived mail is only reachable by search and labels.
+  Like the groups, it is one more `thread_labels` key (`ARCHIVE`).
 
 ### Projects
 

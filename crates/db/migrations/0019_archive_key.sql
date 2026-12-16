@@ -1,0 +1,4 @@
+-- Phase 4 slice 2 (ADR 0005): the Archive list. An archived thread has the
+-- `thread_labels` key 'ARCHIVE', written by `write::recompute_thread`. No
+-- schema change; `write::mark_all_archived` fills it for stored threads after
+-- this migration.

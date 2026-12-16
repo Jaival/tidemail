@@ -544,11 +544,16 @@ impl Reader {
         } else {
             ("icons/tide-star.svg", c.muted_fg)
         };
+        let (archive_icon, archive) = if self.state.read(cx).in_archive() {
+            ("icons/tide-inbox.svg", "Move to Inbox  e")
+        } else {
+            ("icons/tide-archive.svg", "Archive  e")
+        };
         macro_rules! button {
-            ($id:literal, $icon:expr, $tip:literal, $action:expr) => {
+            ($id:literal, $icon:expr, $tip:expr, $action:expr) => {
                 button!($id, $icon, c.muted_fg, $tip, $action)
             };
-            ($id:literal, $icon:expr, $color:expr, $tip:literal, $action:expr) => {
+            ($id:literal, $icon:expr, $color:expr, $tip:expr, $action:expr) => {
                 ui::icon_button_in($id, $icon, $color, $tip, cx).on_click(cx.listener(
                     |_, _: &ClickEvent, window, cx| window.dispatch_action(Box::new($action), cx),
                 ))
@@ -583,7 +588,7 @@ impl Reader {
             .child(button!("reply-all", "icons/tide-replyall.svg", "Reply all  a", ReplyAll))
             .child(button!("forward", "icons/tide-forward.svg", "Forward  f", Forward))
             .child(div().w(px(12.)).flex_none())
-            .child(button!("archive", "icons/tide-archive.svg", "Archive  e", Archive))
+            .child(button!("archive", archive_icon, archive, Archive))
             .child(button!("trash", "icons/tide-trash.svg", "Trash  #", Trash))
             .child(button!("star", star, star_color, "Star  s", ToggleStar))
             .child(button!("label", "icons/tide-label.svg", "Label  l", PickLabel))

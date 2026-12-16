@@ -1,7 +1,7 @@
 //! Navigation model, drawn by `sidebar` and `tabs`.
 
 use gpui_kit::{Hsla, SharedString};
-use tidemail_db::types::{InboxGroup, View};
+use tidemail_db::types::{InboxGroup, View, ARCHIVE_KEY};
 
 use crate::{
     format,
@@ -12,11 +12,12 @@ use crate::{
 type IconPair = [&'static str; 2];
 
 /// Unified mailboxes, and each account's sub-mailboxes (first one is the inbox).
-pub const MAILBOXES: [(&str, &str, IconPair); 4] = [
+pub const MAILBOXES: [(&str, &str, IconPair); 5] = [
     (InboxGroup::Main.key(), "Inbox", ["icons/tide-inbox.svg", "icons/tide-inbox-on.svg"]),
     ("STARRED", "Starred", ["icons/tide-star.svg", "icons/tide-star-on.svg"]),
     ("SENT", "Sent", ["icons/tide-sent.svg", "icons/tide-sent-on.svg"]),
     ("DRAFT", "Drafts", ["icons/tide-drafts.svg", "icons/tide-drafts-on.svg"]),
+    (ARCHIVE_KEY, "Archive", ["icons/tide-archive.svg", "icons/tide-archive-on.svg"]),
 ];
 
 /// Only these show an unread count (as Gmail does). The inbox counts Main.
@@ -43,7 +44,7 @@ pub struct AccountItem {
     pub signed_out: bool,
     /// Signed out, or Google refused its token: show "Sign in".
     pub needs_sign_in: bool,
-    /// Starred, Sent, Drafts of this account; filled for `AppState::open_account`.
+    /// Starred, Sent, Drafts, Archive of this account; filled for `AppState::open_account`.
     pub sub: Vec<Item>,
 }
 
@@ -176,8 +177,8 @@ mod tests {
             })
         };
         assert_eq!(rows("u:1:L", Some(1)), 0);
-        assert_eq!(rows("INBOX", Some(1)), 3);
-        assert_eq!(rows("u:1:L", Some(1)), 3);
+        assert_eq!(rows("INBOX", Some(1)), 4);
+        assert_eq!(rows("u:1:L", Some(1)), 4);
         assert_eq!(rows("INBOX", None), 0);
     }
 
@@ -194,7 +195,7 @@ mod tests {
             s.go_group(InboxGroup::Updates, cx);
             assert_eq!(s.nav, nav("INBOX/updates", None, "Inbox"));
             let active: Vec<bool> = items(s).mailboxes.iter().map(|i| i.active).collect();
-            assert_eq!(active, [true, false, false, false]);
+            assert_eq!(active, [true, false, false, false, false]);
         });
     }
 }

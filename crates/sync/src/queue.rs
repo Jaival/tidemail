@@ -47,7 +47,7 @@ impl Queue {
 
     async fn run(self, inner: &Inner, db: &Mutex<Connection>, id: i64) -> Result<()> {
         match self {
-            Queue::Actions => inner.send_one(db, id).await,
+            Queue::Actions => inner.send_due(db, id).await,
             Queue::Outbox => inner.send_queued(db, id).await,
         }
     }

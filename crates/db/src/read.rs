@@ -200,6 +200,31 @@ pub fn unread_thread_ids(conn: &Connection, view: &View) -> Result<Vec<i64>> {
     }
 }
 
+pub const SQL_UNSTARRED_UNIFIED: &str = "SELECT t.id, t.last_date FROM thread_labels tl \
+     JOIN threads t ON t.id = tl.thread_id WHERE tl.label_key = ?1 AND t.is_starred = 0 \
+     AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id = t.account_id AND a.signed_out = 1)";
+
+pub const SQL_UNSTARRED_ACCOUNT: &str = "SELECT t.id, t.last_date FROM thread_labels tl \
+     JOIN threads t ON t.id = tl.thread_id \
+     WHERE tl.account_id = ?2 AND tl.label_key = ?1 AND t.is_starred = 0 \
+     AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id = t.account_id AND a.signed_out = 1)";
+
+/// Id and date of every thread in a view that "Archive all" takes: not the
+/// starred ones, and not those of signed-out accounts (read-only).
+pub fn unstarred_threads(conn: &Connection, view: &View) -> Result<Vec<(i64, i64)>> {
+    let row = |r: &Row| Ok((r.get(0)?, r.get(1)?));
+    match view.account_id {
+        None => conn
+            .prepare_cached(SQL_UNSTARRED_UNIFIED)?
+            .query_map(params![view.label_key], row)?
+            .collect(),
+        Some(acct) => conn
+            .prepare_cached(SQL_UNSTARRED_ACCOUNT)?
+            .query_map(params![view.label_key, acct], row)?
+            .collect(),
+    }
+}
+
 pub fn get_thread(conn: &Connection, thread_id: i64) -> Result<Option<ThreadDetail>> {
     let thread = conn
         .prepare_cached(&format!(
@@ -454,6 +479,17 @@ mod tests {
         assert_eq!(ids(None), [4, 1]);
         assert_eq!(ids(Some(1)), [1]);
         assert!(ids(Some(2)).is_empty());
+
+        // "Archive all": read ones too, but not a starred one.
+        conn.execute("UPDATE threads SET is_starred = 1, last_date = 7 WHERE id = 4", []).unwrap();
+        let unstarred = |account_id| {
+            let view = View { label_key: "INBOX".into(), account_id };
+            unstarred_threads(&conn, &view).unwrap()
+        };
+        assert_eq!(unstarred(None), [(2, 0), (1, 0)]);
+        assert!(unstarred(Some(2)).is_empty() && unstarred(Some(3)).is_empty());
+        conn.execute("UPDATE threads SET is_starred = 0 WHERE id = 4", []).unwrap();
+        assert_eq!(unstarred(Some(3)), [(4, 7)]);
     }
 
     fn plan(conn: &Connection, sql: &str) -> String {
@@ -483,6 +519,8 @@ mod tests {
         assert_no_scan(&conn, SQL_LIST_ACCOUNT);
         assert_no_scan(&conn, SQL_UNREAD_UNIFIED);
         assert_no_scan(&conn, SQL_UNREAD_ACCOUNT);
+        assert_no_scan(&conn, SQL_UNSTARRED_UNIFIED);
+        assert_no_scan(&conn, SQL_UNSTARRED_ACCOUNT);
     }
 
     /// Reads only unread threads (partial index), then their labels by index.

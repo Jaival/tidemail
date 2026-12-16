@@ -855,6 +855,224 @@ async fn offline_actions_wait_without_using_attempts() {
     assert!(h.gmail.labels_of("t1").contains("STARRED"));
 }
 
+/// `n` threads of one message each, all in the inbox. No polls: they write
+/// to the database at their own times.
+async fn many_threads(n: i64) -> (H, Vec<i64>) {
+    let g = FakeGmail::new();
+    let base = tidemail_db::now_ms();
+    for i in 0..n {
+        g.add(msg(i, i, &["INBOX"], i, base));
+    }
+    let h = setup(Config { poll_interval: Duration::from_secs(3600), ..cfg() }, true, g);
+    until(|| backfill_done(&h.ro)).await;
+    let ids = h
+        .ro
+        .prepare("SELECT id FROM threads ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<Vec<i64>, _>>()
+        .unwrap();
+    assert_eq!(ids.len() as i64, n);
+    (h, ids)
+}
+
+fn act(h: &H, thread_ids: &[i64], kind: ActionKind) -> Vec<i64> {
+    let req = ActionRequest { thread_ids: thread_ids.to_vec(), kind };
+    h.engine.apply_action(req).unwrap().action_ids
+}
+
+fn in_remote_inbox(h: &H) -> usize {
+    h.gmail.st().msgs.iter().filter(|m| m.labels.contains("INBOX")).count()
+}
+
+const IN_INBOX: &str = "SELECT count(*) FROM thread_labels WHERE label_key = 'INBOX'";
+
+#[tokio::test(start_paused = true)]
+async fn equal_actions_go_out_together_and_undo_takes_all_back() {
+    let (h, ids) = many_threads(2500).await;
+    let archive = (vec![], vec!["INBOX".to_owned()]);
+
+    // Undo inside the window sends nothing.
+    let ticket = act(&h, &ids, ActionKind::Archive);
+    assert_eq!(count(&h.ro, IN_INBOX), 0);
+    h.engine.undo_action(&ticket).unwrap();
+    assert_eq!(count(&h.ro, IN_INBOX), 2500);
+    secs(20).await;
+    assert!(h.gmail.st().batch_calls.is_empty());
+
+    let ticket = act(&h, &ids, ActionKind::Archive);
+    secs(12).await;
+    let sizes = |h: &H| h.gmail.st().batch_calls.iter().map(|c| c.0).collect::<Vec<_>>();
+    assert_eq!(sizes(&h), [1000, 1000, 500]);
+    assert!(h.gmail.st().batch_calls.iter().all(|c| (&c.1, &c.2) == (&archive.0, &archive.1)));
+    assert!(h.gmail.st().modify_calls.is_empty());
+    assert_eq!((h.engine.status().pending_actions, in_remote_inbox(&h)), (0, 0));
+
+    // After it: the inverse goes out the same way.
+    h.engine.undo_action(&ticket).unwrap();
+    assert_eq!(count(&h.ro, IN_INBOX), 2500);
+    secs(12).await;
+    assert_eq!(sizes(&h), [1000, 1000, 500, 1000, 1000, 500]);
+    assert_eq!((h.engine.status().pending_actions, in_remote_inbox(&h)), (0, 2500));
+}
+
+#[tokio::test(start_paused = true)]
+async fn refused_batch_goes_one_by_one_and_only_the_bad_thread_fails() {
+    let (h, ids) = many_threads(20).await;
+    h.gmail.st().bad_thread = Some("t7".into());
+    act(&h, &ids, ActionKind::Archive);
+    secs(12).await;
+    assert_eq!(h.gmail.st().batch_calls.len(), 1);
+    assert_eq!(in_remote_inbox(&h), 1);
+    until_long(|| !h.engine.status().failed_actions.is_empty()).await;
+    let status = h.engine.status();
+    assert_eq!((status.pending_actions, status.failed_actions.len()), (0, 1));
+    assert_eq!(status.failed_actions[0].thread_id, thread_id(&h.ro, "t7"));
+    assert_eq!(h.gmail.st().batch_calls.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn batch_waits_offline_and_for_the_quota_without_using_attempts() {
+    let (h, ids) = many_threads(20).await;
+    let unused = |h: &H| count(&h.ro, "SELECT count(*) FROM action_queue WHERE attempts = 0");
+    h.gmail.st().offline = true;
+    act(&h, &ids, ActionKind::Archive);
+    secs(120).await;
+    assert_eq!(unused(&h), 20);
+    {
+        let mut st = h.gmail.st();
+        st.offline = false;
+        st.fail_modify = Some(ApiError::RateLimited);
+    }
+    secs(70).await;
+    assert_eq!(unused(&h), 20);
+    h.gmail.st().fail_modify = None;
+    secs(70).await;
+    assert_eq!((unused(&h), in_remote_inbox(&h)), (0, 0));
+    assert!(h.gmail.st().modify_calls.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_batched_actions_on_the_same_threads_keep_their_order() {
+    let (h, ids) = many_threads(20).await;
+    act(&h, &ids, ActionKind::Archive);
+    act(&h, &ids, ActionKind::Unarchive);
+    act(&h, &ids[..10], ActionKind::Archive);
+    secs(12).await;
+    let calls = h.gmail.st().batch_calls.clone();
+    let inbox = || vec!["INBOX".to_owned()];
+    assert_eq!(calls, [(20, vec![], inbox()), (20, inbox(), vec![]), (10, vec![], inbox())]);
+    assert_eq!(in_remote_inbox(&h), 10);
+}
+
+/// An undo of thousands of threads takes seconds. One that starts in the
+/// window and commits after it must not meet a batch on its way to Gmail.
+#[tokio::test(start_paused = true)]
+async fn batch_waits_for_an_undo_that_commits_after_the_window() {
+    let (h, ids) = many_threads(20).await;
+    act(&h, &ids, ActionKind::Archive);
+    let path = h.path.clone();
+    let (started, undo_runs) = std::sync::mpsc::channel();
+    let undo = std::thread::spawn(move || {
+        let mut conn = tidemail_db::open(&path).unwrap();
+        let tx = conn.transaction().unwrap();
+        tx.execute("DELETE FROM action_queue", []).unwrap();
+        started.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        tx.commit().unwrap();
+    });
+    undo_runs.recv().unwrap();
+    secs(12).await;
+    undo.join().unwrap();
+    secs(12).await;
+    assert!(h.gmail.st().batch_calls.is_empty());
+    assert_eq!(in_remote_inbox(&h), 20);
+}
+
+#[tokio::test(start_paused = true)]
+async fn small_actions_do_not_drop_a_large_one_from_undo() {
+    let (h, ids) = many_threads(600).await;
+    let ticket = act(&h, &ids, ActionKind::Archive);
+    act(&h, &ids[..1], ActionKind::MarkRead);
+    secs(12).await;
+    assert_eq!(in_remote_inbox(&h), 0);
+    h.engine.undo_action(&ticket).unwrap();
+    assert_eq!(count(&h.ro, IN_INBOX), 600);
+}
+
+#[tokio::test(start_paused = true)]
+async fn undo_keeps_a_reply_from_inside_the_window_in_the_inbox() {
+    let h = {
+        let g = FakeGmail::new();
+        big_mailbox(&g);
+        setup(Config { undo_delay: Duration::from_secs(600), ..cfg() }, true, g)
+    };
+    until(|| backfill_done(&h.ro)).await;
+    let t = thread_id(&h.ro, "t2");
+    let ticket = act(&h, &[t], ActionKind::Archive);
+    h.gmail.add(msg(700, 2, &["INBOX", "UNREAD"], 0, tidemail_db::now_ms()));
+    until(|| count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id = 'm700'") == 1).await;
+    // A message only this PC has: Gmail does not know its id.
+    h.ro
+        .execute(
+            "INSERT INTO messages (account_id, gmail_id, thread_id, from_name, from_email, \
+             to_text, subject, snippet, internal_date, is_unread, is_starred, has_attachment, \
+             body_state) SELECT account_id, 'local-1', thread_id, from_name, from_email, to_text, \
+             subject, snippet, internal_date, 0, 0, 0, 1 FROM messages WHERE gmail_id = 'm700'",
+            [],
+        )
+        .unwrap();
+    h.engine.undo_action(&ticket).unwrap();
+    until(|| {
+        count(
+            &h.ro,
+            "SELECT count(*) FROM message_labels ml JOIN labels l ON l.id = ml.label_id \
+             JOIN messages m ON m.id = ml.message_id \
+             WHERE m.gmail_id = 'm700' AND l.gmail_id = 'INBOX'",
+        ) == 1
+    })
+    .await;
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id = 'local-1'"), 1);
+    assert!(h.gmail.st().modify_calls.is_empty());
+}
+
+/// `batchModify` takes message ids, and mail older than the window is not
+/// stored: `threads.modify` changes it too.
+#[tokio::test(start_paused = true)]
+async fn thread_with_mail_older_than_the_window_goes_alone() {
+    let g = FakeGmail::new();
+    let base = tidemail_db::now_ms();
+    for i in 0..6 {
+        g.add(msg(i, i, &["INBOX"], i * DAY_MIN, base));
+    }
+    // t4: an older message; the stored one answers it. t50: from the first
+    // days of the window.
+    g.add(msg(40, 4, &["INBOX"], 300 * DAY_MIN, base));
+    g.add(msg(50, 50, &["INBOX"], 180 * DAY_MIN, base));
+    g.add(msg(51, 50, &["INBOX"], 185 * DAY_MIN, base));
+    let h = setup(window_cfg(), true, g);
+    until(|| backfill_done(&h.ro)).await;
+    secs(30).await;
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM messages"), 7);
+    tidemail_db::open(&h.path)
+        .unwrap()
+        .execute(
+            "UPDATE message_headers SET in_reply_to = '<m40@fake>' \
+             WHERE message_id = (SELECT id FROM messages WHERE gmail_id = 'm4')",
+            [],
+        )
+        .unwrap();
+    let ids: Vec<i64> = [0, 1, 2, 3, 4, 5, 50].map(|t| thread_id(&h.ro, &format!("t{t}"))).to_vec();
+    act(&h, &ids, ActionKind::Archive);
+    secs(12).await;
+    let mut alone: Vec<String> = h.gmail.st().modify_calls.iter().map(|c| c.1.clone()).collect();
+    alone.sort();
+    assert_eq!(alone, ["t4", "t50"]);
+    assert_eq!(h.gmail.st().batch_calls.len(), 1);
+    assert_eq!(in_remote_inbox(&h), 0);
+}
+
 #[tokio::test(start_paused = true)]
 async fn remote_change_keeps_pending_action_on_top() {
     let g = FakeGmail::new();

@@ -192,6 +192,14 @@ pub trait GmailApi: Send + Sync {
         add_labels: &[String],
         remove_labels: &[String],
     ) -> ApiResult<()>;
+    /// The same label change on at most 1,000 messages, in one request. The
+    /// docs do not say what Gmail does with ids that do not exist.
+    async fn messages_modify(
+        &self,
+        ids: &[String],
+        add_labels: &[String],
+        remove_labels: &[String],
+    ) -> ApiResult<()>;
     async fn threads_trash(&self, thread_id: &str) -> ApiResult<()>;
     async fn threads_untrash(&self, thread_id: &str) -> ApiResult<()>;
     /// `drafts.list`, every page.

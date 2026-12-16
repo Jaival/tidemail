@@ -503,7 +503,9 @@ impl AccountLoop {
         Ok(())
     }
 
-    /// Re-fetch Gmail state for threads whose actions failed or were dismissed.
+    /// Re-fetch Gmail state for threads whose actions failed or were dismissed,
+    /// or that got mail before an undo. Mail Gmail does not have yet (`local-`)
+    /// stays out: it would count as deleted there.
     async fn restore(&self, api: &dyn GmailApi) -> Result<()> {
         let threads: Vec<i64> = match self.inner.restore.lock().expect("lock").remove(&self.id) {
             Some(t) => t.into_iter().collect(),
@@ -513,8 +515,9 @@ impl AccountLoop {
             let conn = lock(&self.db);
             let mut out = Vec::new();
             for t in &threads {
-                let mut st =
-                    conn.prepare_cached("SELECT gmail_id FROM messages WHERE thread_id = ?1")?;
+                let mut st = conn.prepare_cached(
+                    "SELECT gmail_id FROM messages WHERE thread_id = ?1 AND gmail_id NOT LIKE 'local-%'",
+                )?;
                 let rows = st.query_map([t], |r| r.get::<_, String>(0))?;
                 for r in rows {
                     out.push(r?);

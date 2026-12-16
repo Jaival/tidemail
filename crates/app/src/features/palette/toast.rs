@@ -11,7 +11,8 @@ use crate::{theme::colors, ui};
 
 /// How long a toast stays (also the undo window of the engine).
 pub const LIFETIME: Duration = Duration::from_secs(5);
-/// "Undo send" stays for the send queue's undo window (ADR 0004).
+/// "Undo send" stays for the send queue's undo window (ADR 0004), an action on
+/// many threads for its own (`Config::undo_delay`).
 pub const SEND_LIFETIME: Duration = Duration::from_secs(10);
 /// Notices and errors have no undo window; they stay long enough to read.
 pub const NOTICE_LIFETIME: Duration = Duration::from_secs(12);
@@ -51,7 +52,8 @@ pub enum Undo {
 
 impl Toast {
     pub fn lifetime(&self) -> Duration {
-        match self.undo {
+        match &self.undo {
+            Some(Undo::Actions(ids)) if ids.len() > 1 => SEND_LIFETIME,
             Some(Undo::Actions(_) | Undo::Draft { .. }) => LIFETIME,
             Some(Undo::Send(_) | Undo::Group { .. }) => SEND_LIFETIME,
             None => NOTICE_LIFETIME,
