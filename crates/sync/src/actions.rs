@@ -1,7 +1,7 @@
 //! Action queue: optimistic local apply, 5 s undo window, sender loop with
 //! exponential backoff, failure handling, reconciliation helper.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -92,18 +92,19 @@ fn ensure_project_label(conn: &Connection, account_id: i64, raw_name: &str) -> R
         .into_iter()
         .filter(|(_, _, name, _)| project_name(name).is_some_and(|p| project_key(p) == target_key))
         .collect();
-    if let Some((_, gid, _, hidden)) = matching.iter().find(|(a, ..)| *a == account_id) {
-        if *hidden {
-            return Err(Error::Invalid(format!(
-                "Project \"{clean}\" is ended. Open it from Ctrl+K to reopen."
-            )));
-        }
-        return Ok(gid.clone());
-    }
     if !matching.is_empty() && matching.iter().all(|(_, _, _, hidden)| *hidden) {
         return Err(Error::Invalid(format!(
             "Project \"{clean}\" is ended. Open it from Ctrl+K to reopen."
         )));
+    }
+    if let Some((_, gid, _, hidden)) = matching.iter().find(|(a, ..)| *a == account_id) {
+        if *hidden && is_local_label(gid) {
+            conn.execute(
+                "UPDATE labels SET hidden = 0 WHERE account_id = ?1 AND gmail_id = ?2",
+                params![account_id, gid],
+            )?;
+        }
+        return Ok(gid.clone());
     }
     // Reuse the canonical display casing if another account already has it.
     let label_name = matching
@@ -698,7 +699,7 @@ impl Inner {
             Err(e) => Err(e),
             Ok(api) => match p.op.remote {
                 Remote::Modify => {
-                    match self.resolve_local_labels(db, account_id, &api, &p.op).await {
+                    match self.resolve_local_labels(db, id, account_id, &api, &p.op).await {
                         Err(e) => Err(e),
                         Ok((add, remove)) if add.is_empty() && remove.is_empty() => Ok(()),
                         Ok((add, remove)) => {
@@ -757,41 +758,87 @@ impl Inner {
 
     /// Create (or adopt) any `local-` project labels referenced by `op` in Gmail
     /// and promote them locally, returning the resolved `(add, remove)` Gmail ids.
-    async fn resolve_local_labels(
+    pub(crate) async fn resolve_local_labels(
         &self,
         db: &Mutex<Connection>,
+        action_id: i64,
         account_id: i64,
         api: &Arc<dyn GmailApi>,
         op: &Op,
     ) -> ApiResult<(Vec<String>, Vec<String>)> {
-        let locals: BTreeSet<&str> = op
-            .add
-            .iter()
-            .chain(&op.remove)
-            .map(String::as_str)
-            .filter(|g| is_local_label(g))
-            .collect();
-        if locals.is_empty() {
-            return Ok((op.add.clone(), op.remove.clone()));
+        enum LocalLookup {
+            Row(i64, String, bool),
+            Missing(Option<Op>),
         }
-        let mut mapped: HashMap<&str, Option<String>> = HashMap::new();
-        for local_gid in locals {
-            let row: Option<(i64, String, bool)> = {
-                let conn = db.lock().expect("lock");
-                conn.prepare_cached(
-                    "SELECT id, name, hidden FROM labels WHERE account_id = ?1 AND gmail_id = ?2",
-                )
-                .and_then(|mut s| {
-                    s.query_row(params![account_id, local_gid], |r| {
-                        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                    })
-                    .optional()
-                })
-                .map_err(|e| ApiError::Other(e.to_string()))?
+        let mut op = op.clone();
+        loop {
+            let Some(local_gid) = op
+                .add
+                .iter()
+                .chain(&op.remove)
+                .find(|g| is_local_label(g))
+                .cloned()
+            else {
+                return Ok((op.add, op.remove));
             };
-            let Some((row_id, name, hidden)) = row else {
-                mapped.insert(local_gid, None);
-                continue;
+            let lookup: Result<LocalLookup> = {
+                let conn = db.lock().expect("lock");
+                let row = conn
+                    .prepare_cached(
+                        "SELECT id, name, hidden FROM labels WHERE account_id = ?1 AND gmail_id = ?2",
+                    )
+                    .and_then(|mut s| {
+                        s.query_row(params![account_id, &local_gid], |r| {
+                            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                        })
+                        .optional()
+                    })
+                    .map_err(Error::from);
+                match row {
+                    Ok(Some((id, name, hidden))) => Ok(LocalLookup::Row(id, name, hidden)),
+                    Ok(None) => {
+                        // The local row may have been promoted by `sync_labels` or
+                        // stripped by `delete_project` since `send_one` read the row.
+                        // Re-read the authoritative queue payload under the same lock.
+                        conn.prepare_cached(
+                            "SELECT payload_json FROM action_queue WHERE id = ?1",
+                        )
+                        .and_then(|mut s| {
+                            s.query_row([action_id], |r| r.get::<_, String>(0))
+                                .optional()
+                        })
+                        .map_err(Error::from)
+                        .and_then(|j| {
+                            j.map(|s| {
+                                serde_json::from_str::<Payload>(&s)
+                                    .map(|p| p.op)
+                                    .map_err(Error::from)
+                            })
+                            .transpose()
+                        })
+                        .map(LocalLookup::Missing)
+                    }
+                    Err(e) => Err(e),
+                }
+            };
+            let (row_id, name, hidden) = match lookup.map_err(|e| ApiError::Other(e.to_string()))? {
+                LocalLookup::Row(id, name, hidden) => (id, name, hidden),
+                LocalLookup::Missing(None) => return Ok((Vec::new(), Vec::new())),
+                LocalLookup::Missing(Some(fresh))
+                    if !fresh
+                        .add
+                        .iter()
+                        .chain(&fresh.remove)
+                        .any(|g| g == &local_gid) =>
+                {
+                    op = fresh;
+                    continue;
+                }
+                LocalLookup::Missing(Some(_)) => {
+                    op.add.retain(|g| g != &local_gid);
+                    op.remove.retain(|g| g != &local_gid);
+                    continue;
+                }
             };
             let mut remote = match api.labels_create(&name).await {
                 Ok(l) => l,
@@ -821,24 +868,18 @@ impl Inner {
                 let tx = conn
                     .transaction()
                     .map_err(|e| ApiError::Other(e.to_string()))?;
-                let res = store::promote_local_label(&tx, account_id, row_id, local_gid, &remote)
+                let res = store::promote_local_label(&tx, account_id, row_id, &local_gid, &remote)
                     .map_err(|e| ApiError::Other(e.to_string()))?;
                 tx.commit().map_err(|e| ApiError::Other(e.to_string()))?;
                 res
             };
-            self.replace_recent_label(account_id, local_gid, &remote.id);
+            self.replace_recent_label(account_id, &local_gid, &remote.id);
             self.notifier.data_changed(threads, keys);
-            mapped.insert(local_gid, Some(remote.id));
+            for g in op.add.iter_mut().chain(&mut op.remove) {
+                if *g == local_gid {
+                    *g = remote.id.clone();
+                }
+            }
         }
-        let remap = |list: &[String]| -> Vec<String> {
-            list.iter()
-                .filter_map(|g| match mapped.get(g.as_str()) {
-                    Some(Some(real)) => Some(real.clone()),
-                    Some(None) => None,
-                    None => Some(g.clone()),
-                })
-                .collect()
-        };
-        Ok((remap(&op.add), remap(&op.remove)))
     }
 }

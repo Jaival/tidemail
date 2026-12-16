@@ -845,8 +845,8 @@ fn project_items(
         .collect()
 }
 
-/// `Create project "<name>"` when no active project has the typed name.
-/// An ended project with that name is marked so the user knows to reopen it.
+/// `Create project "<name>"` when no project has the typed name, or
+/// `Reopen project "<name>"` when an ended project already has it.
 fn create_project_item(state: &Entity<AppState>, thread_id: i64, cx: &App) -> Typed {
     let projects = state.read(cx).projects();
     let state = state.clone();
@@ -863,13 +863,13 @@ fn create_project_item(state: &Entity<AppState>, thread_id: i64, cx: &App) -> Ty
             if !existing.ended {
                 return None;
             }
-            let (state, name) = (state.clone(), typed.to_owned());
+            let (state, key, name) = (state.clone(), existing.key.clone(), existing.name.clone());
             return Some(
-                Item::new(format!("Create project \"{typed}\""), move |_, cx| {
-                    let name = name.clone();
-                    state.update(cx, |s, cx| s.set_project(thread_id, Some(name), cx))
+                Item::new(format!("Reopen project \"{}\"", existing.name), move |_, cx| {
+                    let (key, name) = (key.clone(), name.clone());
+                    state.update(cx, |s, cx| s.set_project_ended(key, name, false, cx))
                 })
-                .detail("Ended project · open from Ctrl+K"),
+                .detail("Ended project"),
             );
         }
         let (state, name) = (state.clone(), typed.to_owned());
@@ -1281,13 +1281,15 @@ mod tests {
                 .collect();
             assert_eq!(ended_in_palette, [gpui_kit::SharedString::from("Project: Tax")]);
 
-            // Typed project names in `p`: new offered, active skipped, ended marked.
+            // Typed project names in `p`: new offered, active skipped, ended offers reopen.
             let create = create_project_item(&state, 7, cx);
             assert!(create("").is_none());
             assert!(create("house").is_none());
             assert!(create("/bad").is_none());
             assert_eq!(create("Trip").unwrap().label.as_ref(), "Create project \"Trip\"");
-            assert!(create("tax").unwrap().detail.as_deref().is_some());
+            let ended = create("tax").unwrap();
+            assert_eq!(ended.label.as_ref(), "Reopen project \"Tax\"");
+            assert_eq!(ended.detail.as_deref(), Some("Ended project"));
 
             // Rename marks taken names across active and ended projects, allows case change.
             let rename = rename_project_item(&state, "p:house", cx);

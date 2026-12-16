@@ -2721,3 +2721,146 @@ async fn project_lifecycle_and_label_to_project() {
     assert_eq!(count(&h.ro, "SELECT count(*) FROM messages"), 3);
     assert!(!h.gmail.st().user_labels.iter().any(|l| l.id == "Label_1"));
 }
+
+/// A project is ended only when every account hides its label, matching the
+/// picker: assigning a thread in an account whose label is hidden succeeds while
+/// another account still has the project active, and fails once every account hides it.
+#[tokio::test(start_paused = true)]
+async fn project_active_in_one_account_allows_hidden_account_and_refuses_all_hidden() {
+    let g = FakeGmail::new();
+    let base = tidemail_db::now_ms();
+    g.add(msg(1, 1, &["INBOX"], 1, base));
+    g.st().user_labels.push(user_label("Label_H1", "Projects/House", false));
+    let h = setup(cfg(), true, g);
+    until(|| backfill_done(&h.ro)).await;
+    let t1 = thread_id(&h.ro, "t1");
+
+    // Add a second account with a hidden `Projects/House` label and a thread `t2`.
+    let t2 = {
+        let conn = h.engine.inner.fg.lock().unwrap();
+        let acc2 = tidemail_db::write::insert_account(
+            &conn,
+            &tidemail_db::write::NewAccount {
+                email: "other@example.com",
+                display_name: Some("Other"),
+                color: "#2266aa",
+                sort_order: 1,
+            },
+        )
+        .unwrap();
+        tidemail_db::write::upsert_label(&conn, acc2, "Label_H2", "Projects/House", false, None).unwrap();
+        conn.execute(
+            "UPDATE labels SET hidden = 1 WHERE account_id = ?1 AND gmail_id = 'Label_H2'",
+            [acc2],
+        )
+        .unwrap();
+        let inbox = tidemail_db::write::upsert_label(&conn, acc2, "INBOX", "INBOX", true, None).unwrap();
+        let t2 = tidemail_db::write::ensure_thread(&conn, acc2, "t2").unwrap();
+        let m2 = tidemail_db::write::insert_message(
+            &conn,
+            &tidemail_db::write::NewMessage {
+                account_id: acc2,
+                thread_id: t2,
+                gmail_id: "m2",
+                from_name: "Ann",
+                from_email: "ann@example.com",
+                to_text: "other@example.com",
+                subject: "Hello",
+                snippet: "Hi",
+                internal_date: base,
+                is_unread: true,
+                is_starred: false,
+                has_attachment: false,
+                body_state: tidemail_db::types::BodyState::Missing,
+            },
+        )
+        .unwrap();
+        tidemail_db::write::set_message_labels(&conn, m2, &[inbox]).unwrap();
+        tidemail_db::write::recompute_thread(&conn, t2).unwrap();
+        t2
+    };
+
+    // Account 1 still has House active, so assigning in account 2 succeeds.
+    h.engine
+        .apply_action(ActionRequest {
+            thread_ids: vec![t2],
+            kind: ActionKind::SetProject {
+                name: Some("House".into()),
+            },
+        })
+        .unwrap();
+    assert!(in_label(&h.ro, t2, "p:house"));
+    assert_eq!(thread_project(&h.ro, t2).as_deref(), Some("House"));
+
+    // Once account 1 also hides House, every account is hidden -> refused.
+    h.engine
+        .inner
+        .fg
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE labels SET hidden = 1 WHERE account_id = 1 AND gmail_id = 'Label_H1'",
+            [],
+        )
+        .unwrap();
+    let err = h
+        .engine
+        .apply_action(ActionRequest {
+            thread_ids: vec![t1],
+            kind: ActionKind::SetProject {
+                name: Some("House".into()),
+            },
+        })
+        .unwrap_err();
+    assert!(matches!(err, crate::Error::Invalid(_)), "{err}");
+}
+
+/// If `sync_labels` promotes a `local-` project label between `send_one` reading
+/// the queue row and `resolve_local_labels` looking up the row, `resolve_local_labels`
+/// re-reads the updated queue payload and keeps the promoted Gmail id.
+#[tokio::test(start_paused = true)]
+async fn resolve_local_labels_recovers_id_after_concurrent_sync_promotion() {
+    let g = FakeGmail::new();
+    let base = tidemail_db::now_ms();
+    g.add(msg(1, 1, &["INBOX"], 1, base));
+    let h = setup(cfg(), true, g);
+    until(|| backfill_done(&h.ro)).await;
+    let t1 = thread_id(&h.ro, "t1");
+
+    h.gmail.st().offline = true;
+    let ids = act(&h, &[t1], ActionKind::SetProject { name: Some("Race".into()) });
+    let aid = ids[0];
+
+    // Snapshot the stale payload before `sync_labels` promotes `local-p:race`.
+    let stale_json: String = h
+        .ro
+        .query_row("SELECT payload_json FROM action_queue WHERE id = ?1", [aid], |r| r.get(0))
+        .unwrap();
+    let stale: crate::actions::Payload = serde_json::from_str(&stale_json).unwrap();
+    assert!(stale.op.add.iter().any(|g| tidemail_db::types::is_local_label(g)));
+
+    // Simulate `sync_labels` promoting `local-p:race` -> `Label_99` in DB & queue.
+    {
+        let mut conn = h.engine.inner.fg.lock().unwrap();
+        let tx = conn.transaction().unwrap();
+        let synced = crate::store::sync_labels(
+            &tx,
+            1,
+            &[user_label("Label_99", "Projects/Race", false)],
+        )
+        .unwrap();
+        assert_eq!(synced.promoted, vec![("local-p:race".into(), "Label_99".into())]);
+        tx.commit().unwrap();
+    }
+
+    // Now `resolve_local_labels` runs with the stale `op`: it must recover `Label_99`.
+    let api: Arc<dyn crate::api::GmailApi> = h.gmail.clone();
+    let (add, remove) = h
+        .engine
+        .inner
+        .resolve_local_labels(&h.engine.inner.fg, aid, 1, &api, &stale.op)
+        .await
+        .unwrap();
+    assert_eq!(add, vec!["Label_99".to_string()]);
+    assert!(remove.is_empty());
+}

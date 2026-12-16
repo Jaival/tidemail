@@ -54,7 +54,7 @@ Reported by the user or read back from Gmail with the Gmail connector.
 
 Plans 015 and 016 are merged (PRs #13 and #14, 2026-12-13).
 
-1. Phase 4 (inbox groups, projects): designed 2026-12-13, `docs/adr/0005-projects-and-inbox-groups.md`. Slices 1-3 are merged (PRs #15, #16, #17). Slice 4 (Projects) is built on `projects` (migration 0021). Next: cross-check once Claude Opus quota resets, test on the real mailbox (back up `mail.db` first), merge, then slice 5: project rules and suggestions.
+1. Phase 4 (inbox groups, projects): designed 2026-12-13, `docs/adr/0005-projects-and-inbox-groups.md`. Slices 1-3 are merged (PRs #15, #16, #17). Slice 4 (Projects) is built on `projects` (migration 0021) and cross-checked by Claude Opus (pass; 3 findings fixed). Next: test on the real mailbox (back up `mail.db` first), merge, then slice 5: project rules and suggestions.
 2. Plan 014: on or after 2026-12-19, sync must still work without a new sign-in (Testing tokens expired after 7 days). Then set plan 014 DONE. Does not block Phase 4.
 3. By eye, the user, on real mail: the UI of plans 015 and 016 was checked on fake mail only.
 
