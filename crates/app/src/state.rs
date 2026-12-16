@@ -1206,7 +1206,9 @@ mod tests {
                 )?;
                 for (id, age, starred) in [(1, 1, false), (2, 29, false), (3, 31, false), (4, 90, true)] {
                     c.execute(
-                        "INSERT INTO threads VALUES (?1, 1, ?1, ?2, '', '', '', 1, 0, 0, ?3)",
+                        "INSERT INTO threads (id, account_id, gmail_id, last_date, subject, snippet, \
+                         participants, message_count, unread_count, has_attachment, is_starred) \
+                         VALUES (?1, 1, ?1, ?2, '', '', '', 1, 0, 0, ?3)",
                         (id, now - age * day, starred),
                     )?;
                     c.execute(

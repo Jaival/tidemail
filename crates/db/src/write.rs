@@ -5,7 +5,10 @@ use rusqlite::{params, Connection, OptionalExtension, Result};
 
 use crate::{
     read,
-    types::{domain_pattern, BodyState, InboxGroup, MessageHeaders, ARCHIVE_KEY},
+    types::{
+        domain_pattern, project_key, project_name, BodyState, InboxGroup, MessageHeaders,
+        ARCHIVE_KEY,
+    },
 };
 
 pub struct NewAccount<'a> {
@@ -300,6 +303,7 @@ pub fn recompute_thread(conn: &Connection, thread_id: i64) -> Result<bool> {
          JOIN labels l ON l.id = ml.label_id WHERE m.thread_id = ?1",
     )?
     .execute(params![thread_id, last, account_id])?;
+    mark_projects(conn, thread_id, last, account_id)?;
     mark_archived(conn, thread_id)?;
 
     // Not the local copy of a message in the send queue: it can be undone.
@@ -322,6 +326,57 @@ pub fn recompute_thread(conn: &Connection, thread_id: i64) -> Result<bool> {
     }
     regroup_thread(conn, thread_id)?;
     Ok(moved)
+}
+
+/// Write `p:<lowercase name>` keys of a thread's projects into `thread_labels`
+/// and store the display name on `threads.project`.
+fn mark_projects(conn: &Connection, thread_id: i64, last_date: i64, account_id: i64) -> Result<()> {
+    let names: Vec<String> = conn
+        .prepare_cached(
+            "SELECT DISTINCT l.name, l.hidden FROM messages m \
+             JOIN message_labels ml ON ml.message_id = m.id \
+             JOIN labels l ON l.id = ml.label_id \
+             WHERE m.thread_id = ?1 AND l.is_system = 0 AND l.name LIKE 'Projects/%' \
+             ORDER BY l.hidden, l.name",
+        )?
+        .query_map([thread_id], |r| r.get(0))?
+        .collect::<Result<_>>()?;
+    let mut display: Option<&str> = None;
+    let mut st = conn.prepare_cached(
+        "INSERT OR IGNORE INTO thread_labels (label_key, last_date, thread_id, account_id) \
+         VALUES (?1, ?2, ?3, ?4)",
+    )?;
+    for raw in &names {
+        let Some(name) = project_name(raw) else {
+            continue;
+        };
+        if display.is_none() {
+            display = Some(name);
+        }
+        st.execute(params![project_key(name), last_date, thread_id, account_id])?;
+    }
+    conn.prepare_cached("UPDATE threads SET project = ?2 WHERE id = ?1")?
+        .execute(params![thread_id, display])?;
+    Ok(())
+}
+
+/// Write project keys and `threads.project` for every stored thread that has a
+/// `Projects/<name>` label (migration 0021).
+pub(crate) fn index_all_projects(conn: &Connection) -> Result<()> {
+    let threads: Vec<(i64, i64, i64)> = conn
+        .prepare(
+            "SELECT DISTINCT t.id, t.last_date, t.account_id FROM threads t \
+             JOIN messages m ON m.thread_id = t.id \
+             JOIN message_labels ml ON ml.message_id = m.id \
+             JOIN labels l ON l.id = ml.label_id \
+             WHERE l.is_system = 0 AND l.name LIKE 'Projects/%'",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_>>()?;
+    for (id, last, account_id) in threads {
+        mark_projects(conn, id, last, account_id)?;
+    }
+    Ok(())
 }
 
 /// Write the `ARCHIVE` key of a thread that has none, if it belongs there.
@@ -767,5 +822,85 @@ mod tests {
         )
         .unwrap();
         assert_eq!(per_acct.items.len(), 1);
+    }
+
+    #[test]
+    fn projects_join_accounts_allow_two_and_do_not_promote_to_main() {
+        let conn = crate::open_in_memory().unwrap();
+        let a1 = insert_account(
+            &conn,
+            &NewAccount { email: "a@x.io", display_name: None, color: "#1", sort_order: 0 },
+        )
+        .unwrap();
+        let a2 = insert_account(
+            &conn,
+            &NewAccount { email: "b@x.io", display_name: None, color: "#2", sort_order: 1 },
+        )
+        .unwrap();
+        let inbox1 = upsert_label(&conn, a1, "INBOX", "Inbox", true, None).unwrap();
+        let updates1 = upsert_label(&conn, a1, "CATEGORY_UPDATES", "Updates", true, None).unwrap();
+        let house1 = upsert_label(&conn, a1, "L1", "Projects/House", false, None).unwrap();
+        let tax1 = upsert_label(&conn, a1, "L2", "Projects/Tax", false, None).unwrap();
+        let house2 = upsert_label(&conn, a2, "L9", "projects/house", false, None).unwrap();
+        let parent1 = upsert_label(&conn, a1, "L0", "Projects", false, None).unwrap();
+
+        let add = |acct: i64, gid: &str, date: i64, labels: &[i64]| {
+            let t = ensure_thread(&conn, acct, gid).unwrap();
+            let m = insert_message(
+                &conn,
+                &NewMessage {
+                    account_id: acct,
+                    gmail_id: gid,
+                    thread_id: t,
+                    from_name: "Bot",
+                    from_email: "bot@y.io",
+                    to_text: "",
+                    subject: gid,
+                    snippet: "",
+                    internal_date: date,
+                    is_unread: true,
+                    is_starred: false,
+                    has_attachment: false,
+                    body_state: BodyState::Missing,
+                },
+            )
+            .unwrap();
+            set_message_labels(&conn, m, labels).unwrap();
+            recompute_thread(&conn, t).unwrap();
+            t
+        };
+
+        // Account 1 thread in Updates + Projects/House + Projects/Tax (Gmail put it in two).
+        let t1 = add(a1, "t1", 10, &[inbox1, updates1, house1, tax1]);
+        // Account 2 thread in projects/house (case-insensitive join across accounts).
+        let t2 = add(a2, "t2", 20, &[house2]);
+        // Plain "Projects" container label is not a project.
+        let t3 = add(a1, "t3", 30, &[inbox1, parent1]);
+
+        // Unified project view joins both accounts, newest first.
+        let house_view = View { label_key: project_key("House"), account_id: None };
+        let page = read::list_threads(&conn, &house_view, None, 50).unwrap();
+        let got: Vec<(i64, Option<String>)> =
+            page.items.iter().map(|r| (r.id, r.project.clone())).collect();
+        assert_eq!(got, [(t2, Some("house".into())), (t1, Some("House".into()))]);
+
+        // Thread in two projects shows in both.
+        let tax_view = View { label_key: project_key("Tax"), account_id: None };
+        let tax_page = read::list_threads(&conn, &tax_view, None, 50).unwrap();
+        assert_eq!(tax_page.items.len(), 1);
+        assert_eq!(tax_page.items[0].id, t1);
+
+        // Plain "Projects" label sets no project tag.
+        assert_eq!(read::get_thread(&conn, t3).unwrap().unwrap().thread.project, None);
+
+        // A project does not bring an Updates thread to Main.
+        let main_view = View { label_key: InboxGroup::Main.key().into(), account_id: None };
+        let main_ids: Vec<i64> =
+            read::list_threads(&conn, &main_view, None, 50).unwrap().items.into_iter().map(|r| r.id).collect();
+        assert!(!main_ids.contains(&t1));
+        let updates_view = View { label_key: InboxGroup::Updates.key().into(), account_id: None };
+        let updates_ids: Vec<i64> =
+            read::list_threads(&conn, &updates_view, None, 50).unwrap().items.into_iter().map(|r| r.id).collect();
+        assert_eq!(updates_ids, [t1]);
     }
 }

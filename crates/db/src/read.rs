@@ -25,7 +25,7 @@ macro_rules! thread_cols {
              t.message_count, t.unread_count, t.has_attachment, t.is_starred, \
              EXISTS (SELECT 1 FROM drafts d WHERE d.thread_id = t.id AND ",
             draft_visible!(),
-            ")"
+            "), t.project"
         )
     };
 }
@@ -101,6 +101,7 @@ pub fn thread_row(r: &Row) -> Result<ThreadRow> {
         has_attachment: r.get(8)?,
         is_starred: r.get(9)?,
         has_draft: r.get(10)?,
+        project: r.get(11)?,
     })
 }
 

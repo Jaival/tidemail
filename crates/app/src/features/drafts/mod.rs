@@ -139,6 +139,7 @@ impl DraftList {
             has_attachment: false,
             is_starred: false,
             has_draft: true,
+            project: None,
         };
         let account = dots
             .then(|| state.account(d.account_id).map(|a| format::parse_color(&a.color)))
