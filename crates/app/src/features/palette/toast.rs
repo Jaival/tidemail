@@ -25,6 +25,17 @@ pub struct Toast {
     /// What "Undo" reverts; `None` for errors and notices.
     pub undo: Option<Undo>,
     pub tone: Tone,
+    /// A second button: "Always for this sender" after `p` (ADR 0005).
+    pub offer: Option<RuleOffer>,
+}
+
+/// "Always for this sender": a project rule the user can confirm.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleOffer {
+    /// The sender ("ann@x.io").
+    pub pattern: String,
+    /// Display name of the project.
+    pub project: String,
 }
 
 /// Icon and edge colour of a toast.
@@ -52,6 +63,9 @@ pub enum Undo {
 
 impl Toast {
     pub fn lifetime(&self) -> Duration {
+        if self.offer.is_some() {
+            return SEND_LIFETIME;
+        }
         match &self.undo {
             Some(Undo::Actions(ids)) if ids.len() > 1 => SEND_LIFETIME,
             Some(Undo::Actions(_) | Undo::Draft { .. }) => LIFETIME,
@@ -96,10 +110,11 @@ fn tone_color(tone: Tone, cx: &App) -> Hsla {
     }
 }
 
-/// Icon, text, an "Undo" button with its key, and a close button.
-/// `on_undo` and `on_close` run on click.
+/// Icon, text, an offer button, an "Undo" button with its key, and a close
+/// button. `on_offer`, `on_undo` and `on_close` run on click.
 pub fn content(
     toast: &Toast,
+    on_offer: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_undo: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     cx: &App,
@@ -123,6 +138,21 @@ pub fn content(
                 .text_color(if toast.tone == Tone::Error { c.danger } else { c.fg })
                 .child(toast.text.clone()),
         )
+        .when(toast.offer.is_some(), |d| {
+            d.child(
+                div()
+                    .id("toast-offer")
+                    .flex_none()
+                    .px_1()
+                    .rounded(px(ui::RADIUS_SM))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(c.hover))
+                    .text_color(c.accent)
+                    .font_weight(FontWeight::MEDIUM)
+                    .child("Always for this sender")
+                    .on_click(on_offer),
+            )
+        })
         .when(toast.undo.is_some(), |d| {
             d.child(
                 div()
@@ -227,6 +257,7 @@ mod tests {
             text: "Signed in".into(),
             undo: None,
             tone: Tone::Info,
+            offer: None,
         };
         let done = run(notice, active.clone(), cx);
         wait(60., cx);
@@ -244,6 +275,7 @@ mod tests {
             text: "Archived".into(),
             undo: Some(Undo::Actions(vec![1])),
             tone: Tone::Info,
+            offer: None,
         };
         let done = run(undo, Rc::new(Cell::new(false)), cx);
         wait(4.9, cx);

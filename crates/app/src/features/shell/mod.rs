@@ -86,11 +86,12 @@ impl Shell {
             | StateEvent::ComposeChanged
             | StateEvent::SettingsChanged => cx.notify(),
             StateEvent::OverlaysChanged => this.sync_picker(window, cx),
-            StateEvent::ActionDone { text, action_ids } => this.show_toast(
+            StateEvent::ActionDone { text, action_ids, offer } => this.show_toast(
                 Toast {
                     text: text.clone(),
                     undo: Some(Undo::Actions(action_ids.clone())),
                     tone: Tone::Info,
+                    offer: offer.clone(),
                 },
                 window, cx,
             ),
@@ -106,6 +107,7 @@ impl Shell {
                         before: *before,
                     }),
                     tone: Tone::Info,
+                    offer: None,
                 },
                 window, cx,
             ),
@@ -114,6 +116,7 @@ impl Shell {
                     text: "Sending…".into(),
                     undo: Some(Undo::Send(*outbox_id)),
                     tone: Tone::Info,
+                    offer: None,
                 },
                 window, cx,
             ),
@@ -126,6 +129,7 @@ impl Shell {
                         reopen: *reopen,
                     }),
                     tone: Tone::Info,
+                    offer: None,
                 },
                 window, cx,
             ),
@@ -134,6 +138,7 @@ impl Shell {
                     text: text.clone(),
                     undo: None,
                     tone: Tone::Error,
+                    offer: None,
                 },
                 window, cx,
             ),
@@ -146,6 +151,7 @@ impl Shell {
                     },
                     undo: None,
                     tone: if *sent { Tone::Success } else { Tone::Error },
+                    offer: None,
                 },
                 window,
                 cx,
@@ -155,6 +161,7 @@ impl Shell {
                     text: text.clone(),
                     undo: None,
                     tone: Tone::Info,
+                    offer: None,
                 },
                 window, cx,
             ),
@@ -267,6 +274,7 @@ impl Shell {
             text: SharedString::default(),
             undo: toast.undo.clone(),
             tone: toast.tone,
+            offer: toast.offer.clone(),
         };
         self.toast = Some(toast);
         self.toast_timer = Some(cx.spawn_in(window, async move |this, cx| {
@@ -285,6 +293,15 @@ impl Shell {
         self.toast = None;
         self.toast_timer = None;
         cx.notify();
+    }
+
+    /// "Always for this sender" on the current toast.
+    fn accept_offer(&mut self, cx: &mut Context<Self>) {
+        if let Some(offer) = self.toast.take().and_then(|t| t.offer) {
+            self.toast_timer = None;
+            self.state.update(cx, |s, cx| s.offer_rule(offer.pattern, offer.project, cx));
+            cx.notify();
+        }
     }
 
     /// Undo the action of the current toast (Ctrl+Z or the button).
@@ -337,6 +354,7 @@ impl Shell {
                     },
                     undo: None,
                     tone: Tone::Info,
+                    offer: None,
                 },
                 window, cx,
             );
@@ -378,6 +396,7 @@ impl Shell {
                     text: "Draft saved".into(),
                     undo: None,
                     tone: Tone::Info,
+                    offer: None,
                 },
                 window, cx,
             );
@@ -730,6 +749,7 @@ impl Shell {
         let toast = self.toast.as_ref()?;
         Some(palette::toast::content(
             toast,
+            cx.listener(|this, _, _, cx| this.accept_offer(cx)),
             cx.listener(|this, _, _, cx| this.undo(cx)),
             cx.listener(|this, _, _, cx| this.close_toast(cx)),
             cx,
