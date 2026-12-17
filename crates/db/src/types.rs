@@ -168,6 +168,28 @@ pub fn domain_pattern(email: &str) -> &str {
     email.rfind('@').map_or("", |i| &email[i..])
 }
 
+/// Mail providers: a choice for all of one makes no sense.
+const PUBLIC_DOMAINS: &[&str] = &[
+    "@gmail.com", "@googlemail.com", "@outlook.com", "@hotmail.com", "@live.com", "@yahoo.com",
+    "@icloud.com", "@gmx.de", "@gmx.net", "@web.de", "@proton.me", "@protonmail.com",
+];
+
+/// The domain pattern ("@x.io") of `email` when a choice for the whole domain
+/// makes sense: not empty and not a mail provider.
+pub fn own_domain(email: &str) -> Option<&str> {
+    let d = domain_pattern(email);
+    (d.len() > 1 && !PUBLIC_DOMAINS.contains(&d)).then_some(d)
+}
+
+/// "Add to <project>?" for a thread (`rules::suggestion`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectSuggestion {
+    /// The sender; × stops suggestions for this address.
+    pub email: String,
+    /// Display name of the active project.
+    pub project: String,
+}
+
 /// A list: a label, either unified (all accounts) or for one account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
