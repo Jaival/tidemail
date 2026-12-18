@@ -745,10 +745,11 @@ impl Render for Shell {
 }
 
 impl Shell {
-    fn toast_content(&self, cx: &Context<Self>) -> Option<Div> {
+    fn toast_content(&self, stacked: bool, cx: &Context<Self>) -> Option<Div> {
         let toast = self.toast.as_ref()?;
         Some(palette::toast::content(
             toast,
+            stacked,
             cx.listener(|this, _, _, cx| this.accept_offer(cx)),
             cx.listener(|this, _, _, cx| this.undo(cx)),
             cx.listener(|this, _, _, cx| this.close_toast(cx)),
@@ -927,7 +928,7 @@ impl Shell {
                             true => self.search.read(cx).results.clone().into_any_element(),
                             false => self.list_view(cx).into_any_element(),
                         })
-                        .when_some(self.toast_content(cx), |d, t| {
+                        .when_some(self.toast_content(true, cx), |d, t| {
                             let tone = self.toast.as_ref().map_or(Tone::Info, |t| t.tone);
                             d.child(
                                 div()
@@ -1004,7 +1005,7 @@ impl Shell {
             .bg(c.chrome)
             .border_t_1()
             .border_color(c.border)
-            .map(|d| match self.toast_content(cx) {
+            .map(|d| match self.toast_content(false, cx) {
                 // Toasts take the place of the hints (never over the webview).
                 Some(t) => d.child(t),
                 // Hints that do not fit wrap to a second line, out of sight.
