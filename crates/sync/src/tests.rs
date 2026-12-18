@@ -2864,3 +2864,46 @@ async fn resolve_local_labels_recovers_id_after_concurrent_sync_promotion() {
     assert_eq!(add, vec!["Label_99".to_string()]);
     assert!(remove.is_empty());
 }
+
+/// A confirmed rule puts new mail from its sender in the project, through
+/// Gmail too. A thread in another project stays there; an ended project gets
+/// nothing (ADR 0005).
+#[tokio::test(start_paused = true)]
+async fn rules_put_new_mail_in_active_projects() {
+    let h = backfilled().await;
+    let (t1, t2) = (thread_id(&h.ro, "t1"), thread_id(&h.ro, "t2"));
+    act(&h, &[t1], ActionKind::SetProject { name: Some("House".into()) });
+    act(&h, &[t2], ActionKind::SetProject { name: Some("Tax".into()) });
+    until(|| count(&h.ro, "SELECT count(*) FROM action_queue") == 0).await;
+    h.engine.set_project_ended("p:tax".into(), true).await.unwrap();
+    tidemail_db::rules::set_rule(&h.ro, "ann@y.io", Some("House")).unwrap();
+    tidemail_db::rules::set_rule(&h.ro, "@z.io", Some("Tax")).unwrap();
+
+    let base = tidemail_db::now_ms();
+    let from = |who: &str, i, thread| FakeMsg {
+        from: format!("\"X\" <{who}>"),
+        ..msg(i, thread, &["INBOX", "UNREAD"], 0, base)
+    };
+    h.gmail.add(from("ann@y.io", 700, 920));
+    h.gmail.add(from("ann@y.io", 701, 2));
+    h.gmail.add(from("bob@z.io", 702, 921));
+    h.gmail.add(msg(703, 922, &["INBOX"], 0, base));
+    until(|| count(&h.ro, "SELECT count(*) FROM threads WHERE project = 'House'") == 2).await;
+    until(|| count(&h.ro, "SELECT count(*) FROM action_queue") == 0).await;
+
+    let project = |t: &str| thread_project(&h.ro, thread_id(&h.ro, t));
+    assert_eq!(project("t920").as_deref(), Some("House"));
+    assert_eq!(project("t2").as_deref(), Some("Tax"));
+    assert_eq!(project("t921"), None);
+    assert_eq!(project("t922"), None);
+    let house = h
+        .gmail
+        .st()
+        .user_labels
+        .iter()
+        .find(|l| l.name == "Projects/House")
+        .unwrap()
+        .id
+        .clone();
+    assert!(h.gmail.st().msgs.iter().any(|m| m.id == "m700" && m.labels.contains(&house)));
+}

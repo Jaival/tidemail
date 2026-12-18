@@ -231,7 +231,10 @@ impl Inner {
             .data_changed(threads.into_iter().collect(), keys.into_iter().collect());
         match err {
             Some(e) => Err(e),
-            None => Ok(new_key),
+            None => {
+                tidemail_db::rules::rename_project(&self.fg(), old_key, clean)?;
+                Ok(new_key)
+            }
         }
     }
 
@@ -346,7 +349,7 @@ impl Inner {
             .data_changed(threads.into_iter().collect(), keys.into_iter().collect());
         match err {
             Some(e) => Err(e),
-            None => Ok(()),
+            None => Ok(tidemail_db::rules::delete_project(&self.fg(), key)?),
         }
     }
 }

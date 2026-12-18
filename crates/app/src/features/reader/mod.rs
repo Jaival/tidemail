@@ -14,7 +14,7 @@ use futures::StreamExt;
 use gpui_kit::component::{tooltip::Tooltip, ActiveTheme};
 use gpui_kit::{prelude::FluentBuilder, *};
 use tidemail_db::{
-    read, types::Body, types::DraftRow, types::MessageMeta, types::SendState, types::ThreadDetail, write,
+    read, rules, types::Body, types::ProjectSuggestion, types::DraftRow, types::MessageMeta, types::SendState, types::ThreadDetail, write,
 };
 
 use crate::{
@@ -71,6 +71,8 @@ pub struct Reader {
     shown: Option<i64>,
     /// Attachment progress or error.
     notice: Option<SharedString>,
+    /// "Add to <project>?" for the shown thread (ADR 0005).
+    suggestion: Option<ProjectSuggestion>,
     loading: Option<Task<()>>,
     download: Option<Task<()>>,
     /// Reply / forward form and its thread; shown under that thread only.
@@ -91,7 +93,9 @@ impl Reader {
             {
                 this.load(cx)
             }
-            // The label list reloaded: a label chip may have a new name.
+            // The label list reloaded: a label chip may have a new name, and
+            // the suggested project may be ended, renamed or deleted.
+            StateEvent::AccountsChanged if this.suggestion.is_some() => this.load(cx),
             StateEvent::AccountsChanged => cx.notify(),
             StateEvent::ReadingChanged
             | StateEvent::OverlaysChanged
@@ -132,6 +136,7 @@ impl Reader {
             pending: None,
             shown: None,
             notice: None,
+            suggestion: None,
             loading: None,
             download: None,
             compose: None,
@@ -290,13 +295,19 @@ impl Reader {
                 Some(m) => Some(load_body(c, m, &engine)?),
                 None => None,
             };
-            Ok(Some((detail, message, body)))
+            let suggestion = rules::suggestion(c, id)?;
+            Ok(Some((detail, message, body, suggestion)))
         });
         self.loading = Some(cx.spawn(async move |this, cx| {
             let loaded = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.loading = None;
-                if let Ok(Some((detail, message, body))) = loaded {
+                if let Ok(Some((detail, message, body, suggestion))) = loaded {
+                    let suggested = suggestion
+                        .as_ref()
+                        .map(|s| (detail.thread.id, tidemail_db::types::project_key(&s.project)));
+                    this.state.update(cx, |s, _| s.suggested = suggested);
+                    this.suggestion = suggestion;
                     // A long thread: show the messages next to the open one.
                     if this.thread.as_ref().is_none_or(|t| t.thread.id != detail.thread.id) {
                         this.strip_scroll.scroll_to_bottom();
@@ -654,6 +665,74 @@ impl Reader {
             .when(!chips.is_empty(), |d| {
                 d.child(div().flex().flex_wrap().gap_1().children(chips))
             })
+            .when_some(self.suggestion.clone(), |d, s| {
+                d.child(self.suggestion_row(s, detail.thread.id, cx))
+            })
+    }
+
+    /// "Add to House?" with Add (`p` `Enter` does the same) and × (no more
+    /// suggestions for this sender).
+    fn suggestion_row(
+        &self,
+        s: ProjectSuggestion,
+        thread_id: i64,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let c = *colors(cx);
+        let (project, email) = (s.project.clone(), s.email.clone());
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_size(px(ui::TEXT_SM))
+            .child(ui::icon("icons/tide-project.svg", 14., c.muted_fg))
+            .child(div().text_color(c.muted_fg).child(format!("Add to {}?", s.project)))
+            .child(
+                div()
+                    .id("suggest-add")
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_1()
+                    .rounded(px(ui::RADIUS_SM))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(c.hover))
+                    .text_color(c.accent)
+                    .font_weight(FontWeight::MEDIUM)
+                    .child("Add")
+                    .child(ui::key_hint(&["p"], "", cx))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.suggestion = None;
+                        this.state.update(cx, |s, _| s.suggested = None);
+                        let project = project.clone();
+                        this.state
+                            .update(cx, |st, cx| st.set_project(thread_id, Some(project), cx));
+                    })),
+            )
+            .child(
+                div()
+                    .id("suggest-off")
+                    .size(px(20.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(ui::RADIUS_SM))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(c.hover))
+                    .tooltip(|window, cx| {
+                        Tooltip::new("No more suggestions for this sender").build(window, cx)
+                    })
+                    .child(ui::icon("icons/tide-close.svg", 12., c.muted_fg))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.suggestion = None;
+                        let email = email.clone();
+                        this.state.update(cx, |st, cx| {
+                            st.suggested = None;
+                            st.suggest_off(email, cx)
+                        });
+                        cx.notify();
+                    })),
+            )
     }
 
     /// One line per message other than the open one; click opens it.
