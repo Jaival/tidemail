@@ -139,6 +139,7 @@ impl DraftList {
             has_attachment: false,
             is_starred: false,
             has_draft: true,
+            project: None,
         };
         let account = dots
             .then(|| state.account(d.account_id).map(|a| format::parse_color(&a.color)))
@@ -148,6 +149,7 @@ impl DraftList {
             selected: self.selected == Some(d.id),
             account,
             snippet: None,
+            project: None,
         };
         let id = d.id;
         row::render(spec.row, spec.row_height, &r, cx)

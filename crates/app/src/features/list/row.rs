@@ -7,8 +7,8 @@ use tidemail_db::types::ThreadRow;
 
 use crate::{
     actions::{
-        Archive, Forward, PickGroup, PickLabel, PickMove, Reply, ReplyAll, ToggleRead, ToggleStar,
-        Trash,
+        Archive, Forward, PickGroup, PickLabel, PickMove, PickProject, Reply, ReplyAll,
+        ToggleRead, ToggleStar, Trash,
     },
     features::search::Snippet,
     format,
@@ -26,6 +26,8 @@ pub struct Row<'a> {
     /// Search results: the matched snippet replaces the thread snippet and
     /// its marked runs are highlighted.
     pub snippet: Option<&'a Snippet>,
+    /// Project name tag (hidden when viewing that project itself).
+    pub project: Option<&'a str>,
 }
 
 /// Right-click on a row: select it (it stays unread), then a menu with the
@@ -35,7 +37,7 @@ pub fn menu(state: &Entity<AppState>, thread: &ThreadRow, window: &Window, cx: &
     let star = if thread.is_starred { "Unstar\ts" } else { "Star\ts" };
     let read = if thread.unread_count > 0 { "Mark read\tu" } else { "Mark unread\tu" };
     let archive = if state.read(cx).in_archive() { "Move to Inbox\te" } else { "Archive\te" };
-    let entries: [Option<(&str, Box<dyn Action>)>; 13] = [
+    let entries: [Option<(&str, Box<dyn Action>)>; 14] = [
         Some(("Reply\tr", Box::new(Reply))),
         Some(("Reply all\ta", Box::new(ReplyAll))),
         Some(("Forward\tf", Box::new(Forward))),
@@ -48,6 +50,7 @@ pub fn menu(state: &Entity<AppState>, thread: &ThreadRow, window: &Window, cx: &
         None,
         Some(("Label…\tl", Box::new(PickLabel))),
         Some(("Move to…\tv", Box::new(PickMove))),
+        Some(("Project…\tp", Box::new(PickProject))),
         Some(("Inbox group…\tt", Box::new(PickGroup))),
     ];
     let owner = crate::win::hwnd(window);
@@ -144,6 +147,27 @@ fn draft(row: &Row, c: &Colors) -> Option<Div> {
     })
 }
 
+/// Project name tag: neutral text, no colour of its own (colour marks the account).
+fn project(row: &Row, c: &Colors) -> Option<Div> {
+    let name = row.project?;
+    Some(
+        div()
+            .flex_none()
+            .max_w(px(120.))
+            .truncate()
+            .px(px(5.))
+            .h(px(16.))
+            .flex()
+            .items_center()
+            .rounded(px(ui::RADIUS_SM))
+            .border_1()
+            .border_color(c.border)
+            .text_size(px(ui::TEXT_XS))
+            .text_color(c.muted_fg)
+            .child(name.to_owned()),
+    )
+}
+
 /// The snippet after `prefix`; marked runs (search results) in the accent colour.
 fn snippet_text(row: &Row, prefix: &str, c: &Colors) -> StyledText {
     let Some(s) = row.snippet else {
@@ -173,6 +197,7 @@ fn two_line(row: &Row, height: f32, c: &Colors) -> Div {
                 .font_weight(row.weight())
                 .child(row.sender()),
         )
+        .children(project(row, c))
         .children(draft(row, c))
         .children(count(row, c))
         .children(star(row, c))
@@ -245,6 +270,7 @@ fn one_line(row: &Row, height: f32, c: &Colors) -> Div {
                             .child(snippet_text(row, "  ", c)),
                     ),
             )
+            .children(project(row, c))
             .children(draft(row, c))
             .children(count(row, c))
             .children(star(row, c))

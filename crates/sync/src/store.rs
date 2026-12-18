@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 use tidemail_db::rusqlite::{params, Connection, OptionalExtension};
-use tidemail_db::types::{BodyState, InboxGroup, MessageHeaders, ARCHIVE_KEY};
+use tidemail_db::types::{
+    is_local_label, project_key, project_name, BodyState, InboxGroup, MessageHeaders, ARCHIVE_KEY,
+};
 use tidemail_db::write::{self, NewAttachment, NewMessage};
 use tidemail_render::{html_to_text, sanitize};
 use tidemail_search::fts::{self, FtsRow};
@@ -43,14 +45,29 @@ pub fn label_map(conn: &Connection, account_id: i64) -> Result<LabelMap> {
     Ok(rows.collect::<std::result::Result<_, _>>()?)
 }
 
+/// Result of inserting or updating one label row.
+pub struct PutLabel {
+    pub key: String,
+    pub threads: Vec<i64>,
+    pub keys: Vec<String>,
+}
+
+/// Result of syncing an account's label list with Gmail.
+pub struct SyncLabels {
+    pub threads: Vec<i64>,
+    pub keys: Vec<String>,
+    /// Local placeholder label ids promoted to real Gmail ids `(old_gmail_id, new_gmail_id)`.
+    pub promoted: Vec<(String, String)>,
+}
+
 /// Make the stored labels match Gmail's list: new, renamed and hidden labels,
 /// and user labels Gmail no longer has (their mail stays). Writes only what
-/// changed. Returns the threads that lost a label and the changed keys.
+/// changed.
 pub fn sync_labels(
     conn: &Connection,
     account_id: i64,
     labels: &[RemoteLabel],
-) -> Result<(Vec<i64>, Vec<String>)> {
+) -> Result<SyncLabels> {
     type Stored = (i64, String, String, Option<String>, bool, bool);
     let stored: Vec<Stored> = conn
         .prepare_cached(
@@ -62,53 +79,218 @@ pub fn sync_labels(
         .collect::<std::result::Result<_, _>>()?;
     let mut threads = Vec::new();
     let mut keys = Vec::new();
+    let mut promoted = Vec::new();
     for l in labels {
+        // An offline-created local project label whose name Gmail now has:
+        // promote it in place so local messages and queued actions keep it.
+        if !l.is_system {
+            let lower = l.name.to_lowercase();
+            if let Some((local_row, local_gid, ..)) = stored.iter().find(|(_, g, name, _, _, sys)| {
+                !*sys
+                    && is_local_label(g)
+                    && name.to_lowercase() == lower
+                    && !promoted.iter().any(|(old, _)| old == g)
+            }) {
+                let (t, k) = promote_local_label(conn, account_id, *local_row, local_gid, l)?;
+                threads.extend(t);
+                keys.extend(k);
+                promoted.push((local_gid.clone(), l.id.clone()));
+                continue;
+            }
+        }
         let same = stored.iter().any(|(_, g, name, color, hidden, _)| {
             (g, name, color, *hidden) == (&l.id, &l.name, &l.color, l.hidden)
         });
         if same {
             continue;
         }
-        keys.push(put_label(conn, account_id, l)?);
+        let put = put_label(conn, account_id, l)?;
+        threads.extend(put.threads);
+        keys.extend(put.keys);
     }
     // Gmail always lists its system labels: without them the answer is not
     // the whole list, and nothing is deleted.
     if !labels.iter().any(|l| l.id == "INBOX") {
-        return Ok((threads, keys));
+        return Ok(SyncLabels { threads, keys, promoted });
     }
     for (id, gmail_id, ..) in stored.iter().filter(|s| !s.5) {
-        if labels.iter().any(|l| &l.id == gmail_id) {
+        if is_local_label(gmail_id) || labels.iter().any(|l| &l.id == gmail_id) {
             continue;
         }
-        threads.extend(remove_label(conn, *id)?);
+        let (t, extra) = remove_label(conn, *id)?;
+        threads.extend(t);
         keys.push(write::label_key(account_id, gmail_id, false));
+        keys.extend(extra);
     }
-    Ok((threads, keys))
+    Ok(SyncLabels { threads, keys, promoted })
 }
 
-/// Insert or update one label as Gmail has it; returns its key.
-pub fn put_label(conn: &Connection, account_id: i64, l: &RemoteLabel) -> Result<String> {
-    let id = write::upsert_label(conn, account_id, &l.id, &l.name, l.is_system, l.color.as_deref())?;
-    conn.prepare_cached("UPDATE labels SET hidden = ?2 WHERE id = ?1")?
-        .execute(params![id, l.hidden])?;
-    Ok(write::label_key(account_id, &l.id, l.is_system))
-}
-
-/// Delete a label row (its mail stays) and recompute the threads that had
-/// it; returns them.
-pub fn remove_label(conn: &Connection, label_row: i64) -> Result<Vec<i64>> {
-    let threads: Vec<i64> = conn
+/// Threads that have at least one message with `label_row`.
+pub fn label_threads(conn: &Connection, label_row: i64) -> Result<Vec<i64>> {
+    Ok(conn
         .prepare_cached(
             "SELECT DISTINCT m.thread_id FROM message_labels ml \
              JOIN messages m ON m.id = ml.message_id WHERE ml.label_id = ?1",
         )?
         .query_map([label_row], |r| r.get(0))?
-        .collect::<std::result::Result<_, _>>()?;
+        .collect::<std::result::Result<_, _>>()?)
+}
+
+/// Insert or update one label as Gmail has it. Recomputes its threads when its
+/// project name or ended state changes.
+pub fn put_label(conn: &Connection, account_id: i64, l: &RemoteLabel) -> Result<PutLabel> {
+    let old: Option<(String, bool)> = conn
+        .prepare_cached("SELECT name, hidden FROM labels WHERE account_id = ?1 AND gmail_id = ?2")?
+        .query_row(params![account_id, l.id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let id = write::upsert_label(conn, account_id, &l.id, &l.name, l.is_system, l.color.as_deref())?;
+    conn.prepare_cached("UPDATE labels SET hidden = ?2 WHERE id = ?1")?
+        .execute(params![id, l.hidden])?;
+    let key = write::label_key(account_id, &l.id, l.is_system);
+    let old_proj = old
+        .as_ref()
+        .filter(|_| !l.is_system)
+        .and_then(|(n, _)| project_name(n).map(str::to_owned));
+    let new_proj = (!l.is_system)
+        .then(|| project_name(&l.name).map(str::to_owned))
+        .flatten();
+    let mut keys = vec![key.clone()];
+    if let Some(p) = &old_proj {
+        keys.push(project_key(p));
+    }
+    if let Some(p) = &new_proj {
+        let pk = project_key(p);
+        if !keys.contains(&pk) {
+            keys.push(pk);
+        }
+    }
+    let proj_changed = old.is_some()
+        && (old_proj != new_proj
+            || (new_proj.is_some() && old.as_ref().is_some_and(|(_, h)| *h != l.hidden)));
+    let threads = if proj_changed {
+        let threads = label_threads(conn, id)?;
+        for t in &threads {
+            write::recompute_thread(conn, *t)?;
+        }
+        threads
+    } else {
+        Vec::new()
+    };
+    Ok(PutLabel { key, threads, keys })
+}
+
+/// Delete a label row (its mail stays) and recompute the threads that had
+/// it; returns those threads and any project key the label belonged to.
+pub fn remove_label(conn: &Connection, label_row: i64) -> Result<(Vec<i64>, Vec<String>)> {
+    let info: Option<(String, bool)> = conn
+        .prepare_cached("SELECT name, is_system FROM labels WHERE id = ?1")?
+        .query_row([label_row], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let extra: Vec<String> = info
+        .filter(|(_, sys)| !*sys)
+        .and_then(|(name, _)| project_name(&name).map(project_key))
+        .into_iter()
+        .collect();
+    let threads = label_threads(conn, label_row)?;
     conn.prepare_cached("DELETE FROM labels WHERE id = ?1")?.execute([label_row])?;
     for t in &threads {
         write::recompute_thread(conn, *t)?;
     }
-    Ok(threads)
+    Ok((threads, extra))
+}
+
+/// Promote a local placeholder label (`local-...`) to Gmail's real `RemoteLabel`:
+/// keeps `message_labels`, updates pending `action_queue` payloads, and
+/// recomputes its threads.
+pub fn promote_local_label(
+    conn: &Connection,
+    account_id: i64,
+    local_row: i64,
+    old_gmail_id: &str,
+    remote: &RemoteLabel,
+) -> Result<(Vec<i64>, Vec<String>)> {
+    let old_key = write::label_key(account_id, old_gmail_id, false);
+    let new_key = write::label_key(account_id, &remote.id, remote.is_system);
+    let existing_real: Option<i64> = conn
+        .prepare_cached(
+            "SELECT id FROM labels WHERE account_id = ?1 AND gmail_id = ?2 AND id <> ?3",
+        )?
+        .query_row(params![account_id, remote.id, local_row], |r| r.get(0))
+        .optional()?;
+    let target_row = if let Some(real_row) = existing_real {
+        // Both rows exist (e.g. concurrent sync): merge messages into the real row.
+        conn.prepare_cached(
+            "INSERT OR IGNORE INTO message_labels (message_id, label_id) \
+             SELECT message_id, ?2 FROM message_labels WHERE label_id = ?1",
+        )?
+        .execute(params![local_row, real_row])?;
+        conn.prepare_cached("DELETE FROM labels WHERE id = ?1")?
+            .execute([local_row])?;
+        conn.prepare_cached(
+            "UPDATE labels SET name = ?2, color = ?3, hidden = ?4 WHERE id = ?1",
+        )?
+        .execute(params![real_row, remote.name, remote.color, remote.hidden])?;
+        real_row
+    } else {
+        conn.prepare_cached(
+            "UPDATE labels SET gmail_id = ?2, label_key = ?3, name = ?4, color = ?5, hidden = ?6 \
+             WHERE id = ?1",
+        )?
+        .execute(params![
+            local_row,
+            remote.id,
+            new_key,
+            remote.name,
+            remote.color,
+            remote.hidden,
+        ])?;
+        local_row
+    };
+    crate::actions::replace_queued_label(conn, account_id, old_gmail_id, &remote.id)?;
+    let threads = label_threads(conn, target_row)?;
+    for t in &threads {
+        write::recompute_thread(conn, *t)?;
+    }
+    let mut keys = vec![old_key, new_key];
+    if let Some(p) = project_name(&remote.name) {
+        keys.push(project_key(p));
+    }
+    Ok((threads, keys))
+}
+
+/// Delete a local placeholder label if no message and no queued action still
+/// references it (e.g. after an in-window undo of offline project creation).
+pub fn cleanup_orphan_local_label(
+    conn: &Connection,
+    account_id: i64,
+    gmail_id: &str,
+) -> Result<Vec<String>> {
+    if !is_local_label(gmail_id) {
+        return Ok(Vec::new());
+    }
+    let row: Option<(i64, String, String)> = conn
+        .prepare_cached(
+            "SELECT id, label_key, name FROM labels WHERE account_id = ?1 AND gmail_id = ?2",
+        )?
+        .query_row(params![account_id, gmail_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .optional()?;
+    let Some((id, key, name)) = row else {
+        return Ok(Vec::new());
+    };
+    let has_msgs: bool = conn
+        .prepare_cached("SELECT 1 FROM message_labels WHERE label_id = ?1 LIMIT 1")?
+        .exists([id])?;
+    if has_msgs || crate::actions::queue_references_label(conn, account_id, gmail_id)? {
+        return Ok(Vec::new());
+    }
+    conn.prepare_cached("DELETE FROM labels WHERE id = ?1")?.execute([id])?;
+    let mut keys = vec![key];
+    if let Some(p) = project_name(&name) {
+        keys.push(project_key(p));
+    }
+    Ok(keys)
 }
 
 /// Row id of a label; creates known system labels that are missing.

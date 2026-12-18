@@ -36,6 +36,58 @@ pub struct Label {
     pub hidden: bool,
 }
 
+/// Gmail label name prefix of a project (`Projects/<name>`, ADR 0005).
+pub const PROJECT_LABEL_PREFIX: &str = "Projects/";
+
+/// `thread_labels` key prefix of a project (`p:<lowercase name>`), shared across accounts.
+pub const PROJECT_KEY_PREFIX: &str = "p:";
+
+/// `labels.gmail_id` prefix of a project label created offline, before Gmail assigns its id.
+pub const LOCAL_LABEL_PREFIX: &str = "local-";
+
+/// Project name of a Gmail label name (`"Projects/House"` -> `Some("House")`).
+/// Matches the prefix case-insensitively; empty names return `None`.
+pub fn project_name(label_name: &str) -> Option<&str> {
+    let prefix = label_name.get(..PROJECT_LABEL_PREFIX.len())?;
+    if !prefix.eq_ignore_ascii_case(PROJECT_LABEL_PREFIX) {
+        return None;
+    }
+    let rest = label_name[PROJECT_LABEL_PREFIX.len()..].trim();
+    (!rest.is_empty()).then_some(rest)
+}
+
+/// Gmail label name of a project (`"House"` -> `"Projects/House"`).
+pub fn project_label_name(name: &str) -> String {
+    format!("{PROJECT_LABEL_PREFIX}{}", name.trim())
+}
+
+/// Cross-account `thread_labels` key of a project (`"House"` -> `"p:house"`).
+pub fn project_key(name: &str) -> String {
+    format!("{PROJECT_KEY_PREFIX}{}", name.trim().to_lowercase())
+}
+
+/// Whether `key` is a project view key (`p:<lowercase name>`).
+pub fn is_project_key(key: &str) -> bool {
+    key.starts_with(PROJECT_KEY_PREFIX)
+}
+
+/// Whether `gmail_id` is a local placeholder for an offline-created label.
+pub fn is_local_label(gmail_id: &str) -> bool {
+    gmail_id.starts_with(LOCAL_LABEL_PREFIX)
+}
+
+impl Label {
+    /// Project name when this is a user label under `Projects/`.
+    pub fn project_name(&self) -> Option<&str> {
+        (!self.is_system).then(|| project_name(&self.name)).flatten()
+    }
+
+    /// Cross-account `thread_labels` key when this is a project label.
+    pub fn project_key(&self) -> Option<String> {
+        self.project_name().map(project_key)
+    }
+}
+
 /// Unread threads of one account under one label (`read::unread_counts`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnreadCount {
@@ -148,6 +200,9 @@ pub struct ThreadRow {
     /// A local draft answers this thread (list "Draft" marker).
     #[serde(default)]
     pub has_draft: bool,
+    /// Project name when the thread is in a project (`Projects/<name>`).
+    #[serde(default)]
+    pub project: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -408,6 +463,12 @@ pub enum ActionKind {
     /// Add `label_key`, remove INBOX, in one `threads.modify`.
     Move {
         label_key: String,
+    },
+    /// Put the thread in project `name` (replacing any other project label,
+    /// creating `Projects/<name>` in the thread's account if needed, offline
+    /// too), or remove it from its project (`name: None`).
+    SetProject {
+        name: Option<String>,
     },
 }
 

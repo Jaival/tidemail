@@ -10,8 +10,9 @@ use gpui_kit::{App, AppContext, Context, EventEmitter, SharedString, Task, Windo
 use tidemail_db::{
     read,
     types::{
-        Account, AccountSyncState, ActionKind, ActionRequest, InboxGroup, Label, OutgoingMail,
-        ReplyKind, SyncStatus, ThreadRow, ThreadSender, UnreadCount, View, ARCHIVE_KEY,
+        is_project_key, project_key, Account, AccountSyncState, ActionKind, ActionRequest,
+        InboxGroup, Label, OutgoingMail, ReplyKind, SyncStatus, ThreadRow, ThreadSender,
+        UnreadCount, View, ARCHIVE_KEY,
     },
     write,
 };
@@ -32,7 +33,19 @@ const ARCHIVE_AGE_MS: i64 = 30 * 86_400_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
     Accounts,
+    Projects,
     Labels,
+}
+
+/// One project (`Projects/<name>`), joined across accounts by name (ADR 0005).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Project {
+    /// Cross-account `thread_labels` key (`p:<lowercase name>`).
+    pub key: String,
+    /// Display name without the `Projects/` prefix.
+    pub name: String,
+    /// Hidden (`labelListVisibility = labelHide`) in every account that has it.
+    pub ended: bool,
 }
 
 /// A list in the sidebar: a label, unified or for one account.
@@ -64,8 +77,15 @@ pub enum Overlay {
         thread_id: i64,
         account_id: i64,
     },
+    /// Put the thread in a project, or create one (`p`).
+    ProjectPicker {
+        thread_id: i64,
+        account_id: i64,
+    },
     /// Inbox group for a thread's sender or domain (`t`).
     GroupPicker(ThreadSender),
+    /// "Go to project": active projects (`g p`).
+    GoProjectPicker,
     /// "Go to label": every label, for the tabs (`g l`).
     GoPicker,
     /// Installed spell check languages.
@@ -98,6 +118,17 @@ pub enum Overlay {
     LabelDeleteConfirm {
         account_id: i64,
         label_key: String,
+        name: String,
+        threads: usize,
+    },
+    /// New name for a project (Ctrl+K in the project, or its sidebar menu).
+    ProjectRename {
+        project_key: String,
+        name: String,
+    },
+    /// "Delete project House?", with the threads that lose it.
+    ProjectDeleteConfirm {
+        project_key: String,
         name: String,
         threads: usize,
     },
@@ -247,6 +278,46 @@ impl AppState {
         self.accounts.iter().find(|a| a.id == id)
     }
 
+    /// Projects across every account, joined by name (case-insensitive) and
+    /// sorted alphabetically. Ended when every account's label is hidden.
+    pub fn projects(&self) -> Vec<Project> {
+        let mut out: Vec<Project> = Vec::new();
+        for l in &self.labels {
+            let Some(name) = l.project_name() else {
+                continue;
+            };
+            let key = project_key(name);
+            if let Some(existing) = out.iter_mut().find(|p| p.key == key) {
+                if existing.ended && !l.hidden {
+                    existing.name = name.to_owned();
+                }
+                existing.ended &= l.hidden;
+            } else {
+                out.push(Project {
+                    key,
+                    name: name.to_owned(),
+                    ended: l.hidden,
+                });
+            }
+        }
+        out.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        out
+    }
+
+    /// The project currently open in the thread list, if any.
+    pub fn open_project(&self) -> Option<Project> {
+        let key = &self.nav.view.label_key;
+        if !is_project_key(key) {
+            return None;
+        }
+        self.projects().into_iter().find(|p| p.key == *key)
+    }
+
     /// The account needs a new Google sign-in: signed out with its mail kept,
     /// or Google refused its token (expired or revoked).
     pub fn needs_sign_in(&self, account: &Account) -> bool {
@@ -274,7 +345,7 @@ impl AppState {
 
     pub fn navigate(&mut self, nav: Nav, cx: &mut Context<Self>) {
         if self.nav != nav {
-            if !nav.view.label_key.starts_with("u:") {
+            if !nav.view.label_key.starts_with("u:") && !is_project_key(&nav.view.label_key) {
                 self.open_account = nav.view.account_id;
             }
             self.nav = nav;
@@ -285,15 +356,40 @@ impl AppState {
         }
     }
 
-    /// The open label was renamed or deleted (in Gmail): show the new name,
-    /// or go to the inbox.
+    /// The open label or project was renamed, converted or deleted (in Gmail):
+    /// follow the new name/view, or go to the inbox.
     pub(crate) fn follow_label_list(&mut self, cx: &mut Context<Self>) {
-        let key = &self.nav.view.label_key;
+        let key = self.nav.view.label_key.clone();
+        if is_project_key(&key) {
+            match self.projects().into_iter().find(|p| p.key == key) {
+                None => self.navigate(Nav::inbox(), cx),
+                Some(p) if self.nav.title != p.name => {
+                    self.nav.title = p.name.into();
+                    cx.notify();
+                }
+                Some(_) => {}
+            }
+            return;
+        }
         if !key.starts_with("u:") {
             return;
         }
-        match self.labels.iter().find(|l| &l.label_key == key) {
+        match self.labels.iter().find(|l| l.label_key == key) {
             None => self.navigate(Nav::inbox(), cx),
+            Some(l) if l.project_name().is_some() => {
+                let name = l.project_name().unwrap().to_owned();
+                let pk = project_key(&name);
+                self.navigate(
+                    Nav {
+                        view: View {
+                            label_key: pk,
+                            account_id: None,
+                        },
+                        title: name.into(),
+                    },
+                    cx,
+                );
+            }
             Some(l) if self.nav.title != l.name => {
                 self.nav.title = l.name.clone().into();
                 cx.notify();
@@ -585,6 +681,160 @@ impl AppState {
         let engine = self.engine.clone();
         let change = async move { engine.delete_label(account_id, label_key).await };
         self.change_label(change, format!("Deleted label {name}. The mail stays"), "Delete label", cx);
+    }
+
+    /// Put a thread in a project (creating `Projects/<name>` in its account if
+    /// needed, offline too), or remove it from its project (`None`).
+    pub fn set_project(&mut self, thread_id: i64, name: Option<String>, cx: &mut Context<Self>) {
+        let text = match &name {
+            Some(n) => format!("Added to project {}", n.trim()),
+            None => "Removed from project".into(),
+        };
+        self.apply(ActionKind::SetProject { name }, vec![thread_id], Some(text.into()), cx);
+    }
+
+    /// Turn a regular label into a project by renaming it to `Projects/<name>`.
+    pub fn make_label_project(
+        &mut self,
+        account_id: i64,
+        label_key: String,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let engine = self.engine.clone();
+        let old_key = label_key.clone();
+        cx.spawn(async move |this, cx| {
+            let result = engine.make_label_project(account_id, label_key).await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(new_key) => {
+                    // Drop any stale in-flight reload before switching view.
+                    this.labels_reload = None;
+                    this.reload_accounts(cx);
+                    if this.nav.view.label_key == old_key {
+                        this.navigate(
+                            Nav {
+                                view: View {
+                                    label_key: new_key,
+                                    account_id: None,
+                                },
+                                title: name.clone().into(),
+                            },
+                            cx,
+                        );
+                    }
+                    cx.emit(StateEvent::Notice {
+                        text: format!("Made {name} a project").into(),
+                    });
+                }
+                Err(e) => cx.emit(StateEvent::ActionFailed {
+                    text: format!("Make project failed. {}", format::user_error(&e)).into(),
+                }),
+            });
+        })
+        .detach();
+    }
+
+    /// Rename a project across every account that has it.
+    pub fn rename_project(&mut self, old_key: String, name: String, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        let trimmed = name.trim().to_owned();
+        let prev_key = old_key.clone();
+        cx.spawn(async move |this, cx| {
+            let result = engine.rename_project(old_key, name).await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(new_key) => {
+                    // Drop any stale in-flight reload before switching view.
+                    this.labels_reload = None;
+                    this.reload_accounts(cx);
+                    if this.nav.view.label_key == prev_key {
+                        let account_id = this.nav.view.account_id;
+                        this.navigate(
+                            Nav {
+                                view: View {
+                                    label_key: new_key,
+                                    account_id,
+                                },
+                                title: trimmed.clone().into(),
+                            },
+                            cx,
+                        );
+                    }
+                    cx.emit(StateEvent::Notice {
+                        text: format!("Renamed project to {trimmed}").into(),
+                    });
+                }
+                Err(e) => cx.emit(StateEvent::ActionFailed {
+                    text: format!("Rename project failed. {}", format::user_error(&e)).into(),
+                }),
+            });
+        })
+        .detach();
+    }
+
+    /// End a project (hide from navigation and pickers, threads keep label) or reopen it.
+    pub fn set_project_ended(
+        &mut self,
+        project_key: String,
+        name: String,
+        ended: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let engine = self.engine.clone();
+        let done = if ended {
+            format!("Ended project {name}. Ctrl+K opens it again")
+        } else {
+            format!("Reopened project {name}")
+        };
+        let change = async move { engine.set_project_ended(project_key, ended).await };
+        self.change_label(
+            change,
+            done,
+            if ended { "End project" } else { "Reopen project" },
+            cx,
+        );
+    }
+
+    /// Count the threads of a project across all accounts, then ask.
+    pub fn confirm_delete_project(&mut self, project_key: String, name: String, cx: &mut Context<Self>) {
+        let key = project_key.clone();
+        let task = self.db.read(cx, move |c| {
+            c.query_row("SELECT count(*) FROM thread_labels WHERE label_key = ?1", [&key], |r| {
+                r.get::<_, i64>(0)
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(_) if this.overlay_open() => {}
+                Ok(n) => {
+                    let threads = n as usize;
+                    this.push_overlay(
+                        Overlay::ProjectDeleteConfirm {
+                            project_key,
+                            name,
+                            threads,
+                        },
+                        cx,
+                    )
+                }
+                Err(e) => cx.emit(StateEvent::ActionFailed {
+                    text: format!("Delete project failed. {e}").into(),
+                }),
+            });
+        })
+        .detach();
+    }
+
+    /// Delete a project the user confirmed, across every account. No mail is deleted.
+    pub fn delete_project(&mut self, project_key: String, name: String, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        let change = async move { engine.delete_project(project_key).await };
+        self.change_label(
+            change,
+            format!("Deleted project {name}. The mail stays"),
+            "Delete project",
+            cx,
+        );
     }
 
     /// Run a label change; a notice when it is done, the error when not.
@@ -946,6 +1196,7 @@ impl AppState {
     pub fn toggle_section(&mut self, section: Section, cx: &mut Context<Self>) {
         let collapsed = match section {
             Section::Accounts => &mut self.settings.accounts_collapsed,
+            Section::Projects => &mut self.settings.projects_collapsed,
             Section::Labels => &mut self.settings.labels_collapsed,
         };
         *collapsed = !*collapsed;
@@ -1206,7 +1457,9 @@ mod tests {
                 )?;
                 for (id, age, starred) in [(1, 1, false), (2, 29, false), (3, 31, false), (4, 90, true)] {
                     c.execute(
-                        "INSERT INTO threads VALUES (?1, 1, ?1, ?2, '', '', '', 1, 0, 0, ?3)",
+                        "INSERT INTO threads (id, account_id, gmail_id, last_date, subject, snippet, \
+                         participants, message_count, unread_count, has_attachment, is_starred) \
+                         VALUES (?1, 1, ?1, ?2, '', '', '', 1, 0, 0, ?3)",
                         (id, now - age * day, starred),
                     )?;
                     c.execute(

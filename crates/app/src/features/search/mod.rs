@@ -289,6 +289,7 @@ impl Results {
                     selected: state.selected == Some(hit.thread.id),
                     account,
                     snippet: Some(&hit.snippet),
+                    project: hit.thread.project.as_deref(),
                 };
                 let id = hit.thread.id;
                 row::render(spec.row, spec.row_height, &r, cx)

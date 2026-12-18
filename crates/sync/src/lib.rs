@@ -512,6 +512,36 @@ impl Engine {
         self.on_engine(async move { inner.delete_label(account_id, &label_key).await }).await
     }
 
+    /// Turn a regular user label into a project (`Projects/<name>`), keeping
+    /// its mail and Gmail filters. Returns the new project key (`p:<lower>`).
+    pub async fn make_label_project(&self, account_id: i64, label_key: String) -> Result<String> {
+        let inner = self.inner.clone();
+        self.on_engine(async move { inner.make_label_project(account_id, &label_key).await })
+            .await
+    }
+
+    /// Rename a project (`Projects/<name>`) across every account that has it.
+    /// Returns the new project key (`p:<lower>`).
+    pub async fn rename_project(&self, project_key: String, name: String) -> Result<String> {
+        let inner = self.inner.clone();
+        self.on_engine(async move { inner.rename_project(&project_key, &name).await })
+            .await
+    }
+
+    /// End a project (hide in Gmail and leave navigation/pickers) or reopen it.
+    pub async fn set_project_ended(&self, project_key: String, ended: bool) -> Result<()> {
+        let inner = self.inner.clone();
+        self.on_engine(async move { inner.set_project_ended(&project_key, ended).await })
+            .await
+    }
+
+    /// Delete a project's label in every account that has it. No mail is deleted.
+    pub async fn delete_project(&self, project_key: String) -> Result<()> {
+        let inner = self.inner.clone();
+        self.on_engine(async move { inner.delete_project(&project_key).await })
+            .await
+    }
+
     /// Run on the engine's runtime (the caller may be on the UI's executor).
     async fn on_engine<T: Send + 'static>(
         &self,

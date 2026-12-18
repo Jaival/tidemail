@@ -9,7 +9,7 @@ use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
 use tidemail_db::{
     read,
-    types::{Cursor, InboxGroup, ThreadRow, View, ARCHIVE_KEY},
+    types::{project_key, Cursor, InboxGroup, ThreadRow, View, ARCHIVE_KEY},
 };
 
 use crate::{
@@ -261,11 +261,16 @@ impl ThreadList {
                     .map(|a| format::parse_color(&a.color))
             })
             .flatten();
+        let project = row
+            .project
+            .as_deref()
+            .filter(|p| project_key(p) != self.view.label_key);
         let r = row::Row {
             thread: row,
             selected: state.selected == Some(row.id),
             account,
             snippet: None,
+            project,
         };
         let id = row.id;
         row::render(spec.row, spec.row_height, &r, cx)

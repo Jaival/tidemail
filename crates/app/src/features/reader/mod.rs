@@ -18,7 +18,9 @@ use tidemail_db::{
 };
 
 use crate::{
-    actions::{Archive, Forward, PickLabel, PickMove, Reply, ReplyAll, ToggleStar, Trash},
+    actions::{
+        Archive, Forward, PickLabel, PickMove, PickProject, Reply, ReplyAll, ToggleStar, Trash,
+    },
     features::compose::Compose,
     fonts::Fonts,
     format,
@@ -600,6 +602,12 @@ impl Reader {
                 "Move to  v",
                 PickMove
             ))
+            .child(button!(
+                "project",
+                "icons/tide-project.svg",
+                "Project  p",
+                PickProject
+            ))
     }
 
     fn header(&self, detail: &ThreadDetail, cx: &mut Context<Self>) -> impl IntoElement {
@@ -615,11 +623,15 @@ impl Reader {
             .filter_map(|k| state.labels.iter().find(|l| &l.label_key == k))
             .filter(|l| !l.is_system)
             .map(|l| {
-                let color = match &l.color {
-                    Some(c) => format::parse_color(c),
-                    None => colors(cx).muted_fg,
-                };
-                ui::chip(l.name.clone(), color)
+                if let Some(project) = l.project_name() {
+                    ui::chip(project.to_owned(), colors(cx).muted_fg)
+                } else {
+                    let color = match &l.color {
+                        Some(c) => format::parse_color(c),
+                        None => colors(cx).muted_fg,
+                    };
+                    ui::chip(l.name.clone(), color)
+                }
             })
             .collect();
         div()
