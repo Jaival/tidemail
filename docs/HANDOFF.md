@@ -5,16 +5,14 @@ Phase 4 (inbox groups, projects; ADR 0005) is built. History up to 2026-12-16 (P
 ## Done
 
 - Phase 4 slices 1-3 merged (PRs #15, #16, #17).
-- Slice 4, Projects: branch `projects` (`a4b96fb`..`67ecf61`, migration 0021). Cross-checked by Opus, 3 fixes. Not pushed, no PR yet.
-- Slice 5, project rules and suggestions: branch `project-rules` on top of `projects` (`0f2db0e`, `50e4630`, `00ce92b`, migration 0022, `plans/023-project-rules.md`). Rules live in `crates/db/src/rules.rs`. A poll puts new received mail from a rule's sender or domain in its active project (`apply_project_rules` in `crates/sync/src/syncer.rs`). After `p` the toast offers "Always for this sender"; Ctrl+K "Project rules for this sender…" sets and stops sender and domain rules; the reader shows "Add to <project>?" with Add and ×; the `p` picker lists the suggestion first. Cross-check (Gemini 4 Neon): 4 found, 4 fixed. Build, clippy, tests pass (db 21, sync 87, app 115).
-- Not checked by eye: neither slice 4 nor slice 5 UI was captured or tried on real mail.
+- Slice 4, Projects: branch `projects` (`a4b96fb`..`67ecf61`, migration 0021), PR #19 (`projects` → `main`). Cross-checked by Opus, 3 fixes.
+- Slice 5, project rules and suggestions: branch `project-rules` stacked on `projects` (`0f2db0e`, `50e4630`, `00ce92b`, migration 0022, `plans/023-project-rules.md`), PR #20 (`project-rules` → `projects`, stack #21). Rules live in `crates/db/src/rules.rs`. A poll puts new received mail from a rule's sender or domain in its active project (`apply_project_rules` in `crates/sync/src/syncer.rs`). After `p` the toast offers "Always for this sender"; Ctrl+K "Project rules for this sender…" sets and stops sender and domain rules; the reader shows "Add to <project>?" with Add and ×; the `p` picker lists the suggestion first. Cross-check (Gemini 4 Neon): 4 found, 4 fixed. Build, clippy, tests pass (db 21, sync 87, app 115).
+- Checked by eye on fake mail (`bench.db` copy, Tide & Command, dark & light): `PROJECTS` section, `Projects` tab, neutral project row tags, reader suggestion row, and toast offer. Found and fixed Tide's narrow floating toast wrapping `"Added to project …"` beside `"Always for this sender"` (stacked action row in `crates/app/src/features/palette/toast.rs`; cross-checked by Opus: pass). Not yet tried on real mail.
 
 ## Next
 
-1. Push `projects`, open its PR against `main`; then `project-rules` (base `projects`, or `main` after the merge).
-2. The user tries slices 4 and 5 on the real mailbox. Back up `mail.db` first: migrations 0021 and 0022 are one-way.
-3. Captures of the new UI on fake mail (both presets, light and dark): PROJECTS section, Projects tab, toast offer, reader suggestion row.
-4. Plan 014: on or after 2026-12-19, sync must still work without a new sign-in; then set plan 014 DONE.
+1. The user tries slices 4 and 5 on the real mailbox (back up `mail.db` first: migrations 0021 and 0022 are one-way), then merges PR #19 and PR #20.
+2. Plan 014: on or after 2026-12-19, sync must still work without a new sign-in; then set plan 014 DONE.
 
 ## Open decisions
 
