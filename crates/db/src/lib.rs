@@ -32,12 +32,15 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0018_inbox_groups.sql"),
     include_str!("../migrations/0019_archive_key.sql"),
     include_str!("../migrations/0020_label_hidden.sql"),
+    include_str!("../migrations/0021_projects.sql"),
 ];
 
 /// Databases older than this have no inbox groups yet.
 const GROUPS_VERSION: usize = 18;
 /// Databases older than this have no `ARCHIVE` key yet.
 const ARCHIVE_VERSION: usize = 19;
+/// Databases older than this have no project keys or `threads.project` yet.
+const PROJECTS_VERSION: usize = 21;
 
 /// Schema version this build expects.
 pub const SCHEMA_VERSION: usize = MIGRATIONS.len();
@@ -92,6 +95,9 @@ fn migrate(conn: &mut Connection) -> Result<()> {
         }
         if i + 1 == SCHEMA_VERSION && (current as usize) < ARCHIVE_VERSION {
             write::mark_all_archived(&tx)?;
+        }
+        if i + 1 == SCHEMA_VERSION && (current as usize) < PROJECTS_VERSION {
+            write::index_all_projects(&tx)?;
         }
         tx.pragma_update(None, "user_version", i as i64 + 1)?;
         tx.commit()?;
@@ -298,5 +304,45 @@ mod tests {
             .collect::<Result<_, _>>()
             .unwrap();
         assert_eq!(archived, [(5, 5)]);
+    }
+
+    #[test]
+    fn upgrade_indexes_stored_projects() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        super::configure(&conn).unwrap();
+        migrate_to(&mut conn, 20);
+        conn.execute_batch(
+            "INSERT INTO accounts (id, email, color, sort_order) VALUES (1, 'me@x.io', '#1', 0);
+             INSERT INTO labels (id, account_id, gmail_id, label_key, name, is_system, hidden)
+               VALUES (1, 1, 'L1', 'u:1:L1', 'Projects/House', 0, 0),
+                      (2, 1, 'L2', 'u:1:L2', 'Work', 0, 0);
+             INSERT INTO threads (id, account_id, gmail_id, last_date, subject, snippet, participants,
+                                  message_count, unread_count, has_attachment, is_starred)
+               VALUES (1, 1, 't1', 5, 's', '', '', 1, 0, 0, 0),
+                      (2, 1, 't2', 6, 's', '', '', 1, 0, 0, 0);
+             INSERT INTO messages (id, account_id, gmail_id, thread_id, from_name, from_email, to_text,
+                                   subject, snippet, internal_date, is_unread, is_starred,
+                                   has_attachment, body_state)
+               VALUES (1, 1, 'm1', 1, '', 'a@y.io', '', 's', '', 5, 0, 0, 0, 0),
+                      (2, 1, 'm2', 2, '', 'a@y.io', '', 's', '', 6, 0, 0, 0, 0);
+             INSERT INTO message_labels VALUES (1, 1), (2, 2);
+             INSERT INTO thread_labels (label_key, last_date, thread_id, account_id)
+               VALUES ('u:1:L1', 5, 1, 1), ('u:1:L2', 6, 2, 1);",
+        )
+        .unwrap();
+
+        super::migrate(&mut conn).unwrap();
+
+        let page = crate::read::list_threads(
+            &conn,
+            &crate::types::View { label_key: "p:house".into(), account_id: None },
+            None,
+            10,
+        )
+        .unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, 1);
+        assert_eq!(page.items[0].project.as_deref(), Some("House"));
+        assert_eq!(crate::read::get_thread(&conn, 2).unwrap().unwrap().thread.project, None);
     }
 }

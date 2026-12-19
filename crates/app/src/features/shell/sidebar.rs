@@ -53,10 +53,10 @@ fn row(item: Item, sub: bool, state: &Entity<AppState>, cx: &App) -> Stateful<Di
         })
 }
 
-/// Right-click on a label: open it, then a menu to rename, hide or delete it.
-fn label_menu(state: &Entity<AppState>, nav: Nav, window: &Window, cx: &mut App) {
+/// Right-click on a project or label: open it, then a menu with its commands.
+fn nav_menu(state: &Entity<AppState>, nav: Nav, window: &Window, cx: &mut App) {
     state.update(cx, |s, cx| s.navigate(nav, cx));
-    let commands = palette::label_commands(state, cx);
+    let commands = palette::nav_commands(state, cx);
     if commands.is_empty() {
         return;
     }
@@ -150,8 +150,11 @@ fn heading(
 pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
     let c = colors(cx);
     let s = state.read(cx);
-    let (accounts_collapsed, labels_collapsed) =
-        (s.settings.accounts_collapsed, s.settings.labels_collapsed);
+    let (accounts_collapsed, projects_collapsed, labels_collapsed) = (
+        s.settings.accounts_collapsed,
+        s.settings.projects_collapsed,
+        s.settings.labels_collapsed,
+    );
     let items = nav::items(s);
 
     let mut list = div().flex().flex_col().gap_px().px_2().pt_2();
@@ -178,6 +181,19 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
             }
         }
     }
+    let projects: Vec<_> = items.projects.into_iter().filter(|i| !i.hidden).collect();
+    if !projects.is_empty() {
+        list = list.child(heading("PROJECTS", Section::Projects, projects_collapsed, state, cx));
+    }
+    for item in projects {
+        if !projects_collapsed || item.active {
+            let (nav, state) = (item.nav.clone(), state.clone());
+            list = list.child(row(item, false, &state, cx).on_mouse_down(
+                MouseButton::Right,
+                move |_, window, cx| nav_menu(&state, nav.clone(), window, cx),
+            ));
+        }
+    }
     let labels: Vec<_> = items.labels.into_iter().filter(|i| !i.hidden).collect();
     if !labels.is_empty() {
         list = list.child(heading("LABELS", Section::Labels, labels_collapsed, state, cx));
@@ -187,7 +203,7 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
             let (nav, state) = (item.nav.clone(), state.clone());
             list = list.child(row(item, false, &state, cx).on_mouse_down(
                 MouseButton::Right,
-                move |_, window, cx| label_menu(&state, nav.clone(), window, cx),
+                move |_, window, cx| nav_menu(&state, nav.clone(), window, cx),
             ));
         }
     }

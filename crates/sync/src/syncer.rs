@@ -259,15 +259,18 @@ impl AccountLoop {
     /// Gmail's history does not report label list changes: read the list.
     async fn sync_labels(&self, api: &dyn GmailApi) -> Result<()> {
         let labels = api.list_labels().await?;
-        let (threads, keys) = {
+        let changed = {
             let mut conn = lock(&self.db);
             let tx = conn.transaction()?;
             let changed = store::sync_labels(&tx, self.id, &labels)?;
             tx.commit()?;
             changed
         };
-        if !keys.is_empty() {
-            self.inner.notifier.data_changed(threads, keys);
+        for (old_gid, new_gid) in changed.promoted {
+            self.inner.replace_recent_label(self.id, &old_gid, &new_gid);
+        }
+        if !changed.keys.is_empty() {
+            self.inner.notifier.data_changed(changed.threads, changed.keys);
         }
         Ok(())
     }
