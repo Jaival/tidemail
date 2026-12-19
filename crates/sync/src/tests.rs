@@ -2907,3 +2907,27 @@ async fn rules_put_new_mail_in_active_projects() {
         .clone();
     assert!(h.gmail.st().msgs.iter().any(|m| m.id == "m700" && m.labels.contains(&house)));
 }
+
+/// Closed too long, so Gmail dropped the history: the full diff applies rules
+/// to mail since the last sync. Older mail it finds stays where it is.
+#[tokio::test(start_paused = true)]
+async fn rules_apply_after_a_full_diff_to_new_mail_only() {
+    let h = backfilled().await;
+    let t1 = thread_id(&h.ro, "t1");
+    act(&h, &[t1], ActionKind::SetProject { name: Some("House".into()) });
+    until(|| count(&h.ro, "SELECT count(*) FROM action_queue") == 0).await;
+    tidemail_db::rules::set_rule(&h.ro, "ann@y.io", Some("House")).unwrap();
+
+    let last: i64 =
+        h.ro.query_row("SELECT last_sync_at FROM sync_state", [], |r| r.get(0)).unwrap();
+    let ann = |i, thread, age_min| FakeMsg {
+        from: "\"Ann\" <ann@y.io>".into(),
+        ..msg(i, thread, &["INBOX", "UNREAD"], age_min, last)
+    };
+    h.gmail.add(ann(700, 920, -60));
+    h.gmail.add(ann(701, 921, 7 * DAY_MIN));
+    h.gmail.expire_history();
+    until(|| count(&h.ro, "SELECT count(*) FROM threads WHERE project = 'House'") == 2).await;
+    assert_eq!(thread_project(&h.ro, thread_id(&h.ro, "t920")).as_deref(), Some("House"));
+    assert_eq!(thread_project(&h.ro, thread_id(&h.ro, "t921")), None);
+}

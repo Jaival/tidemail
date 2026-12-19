@@ -621,7 +621,6 @@ impl AccountLoop {
         self.mark_synced()
     }
 
-    /// Gmail ids not in the local store.
     /// Put new received mail in the project its sender's rule names (ADR
     /// 0005), through the action queue like `p`. A thread already in a
     /// project stays; an ended project gets nothing.
@@ -637,6 +636,7 @@ impl AccountLoop {
         Ok(())
     }
 
+    /// Gmail ids not in the local store.
     fn unknown<'a>(&self, ids: impl Iterator<Item = &'a String>) -> Result<Vec<String>> {
         let conn = lock(&self.db);
         let mut st = conn
@@ -781,6 +781,19 @@ impl AccountLoop {
         }
         let fetch: Vec<String> = fetch.into_iter().collect();
         self.apply_remote(api, &fetch, &removed).await?;
+        // Project rules: mail since the last good sync. By date, not by what
+        // this run stored: a failed try may have stored a part, and the diff
+        // can also list old mail that the backfill has not reached.
+        let fresh: Vec<String> = {
+            let conn = lock(&self.db);
+            let mut st = conn.prepare_cached(
+                "SELECT m.gmail_id FROM messages m JOIN sync_state s ON s.account_id = m.account_id \
+                 WHERE m.account_id = ?1 AND m.internal_date > s.last_sync_at ORDER BY m.internal_date",
+            )?;
+            let ids = st.query_map([self.id], |r| r.get(0))?;
+            ids.collect::<std::result::Result<_, _>>()?
+        };
+        self.apply_project_rules(&fresh)?;
         self.set_history(&history_id)?;
         self.mark_synced()
     }
