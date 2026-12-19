@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tidemail_db::rusqlite::{params, Connection, OptionalExtension};
-use tidemail_db::types::{AccountSyncState, SyncError};
-use tidemail_db::write;
+use tidemail_db::types::{AccountSyncState, ActionKind, ActionRequest, SyncError};
+use tidemail_db::{rules, write};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
@@ -592,13 +592,11 @@ impl AccountLoop {
                 }
             }
         }
-        // Mail for a notification: added and not stored before. The first
-        // poll after start or sign-in only catches up.
-        let unseen = if self.last_poll.is_some() {
-            self.unknown(added.difference(&deleted))?
-        } else {
-            Vec::new()
-        };
+        // Added and not stored before: project rules apply to it. A
+        // notification too, but the first poll after start or sign-in only
+        // catches up.
+        let fresh = self.unknown(added.difference(&deleted))?;
+        let unseen = if self.last_poll.is_some() { fresh.clone() } else { Vec::new() };
         // Newest first.
         let mut fetch: Vec<String> =
             added.iter().rev().filter(|id| !deleted.contains(*id)).cloned().collect();
@@ -613,6 +611,7 @@ impl AccountLoop {
             self.apply_remote(api, chunk, &[]).await?;
         }
         self.set_history(&newest)?;
+        self.apply_project_rules(&fresh)?;
         if !unseen.is_empty() {
             let mail = self.new_inbox_mail(&unseen)?;
             if !mail.is_empty() {
@@ -623,6 +622,21 @@ impl AccountLoop {
     }
 
     /// Gmail ids not in the local store.
+    /// Put new received mail in the project its sender's rule names (ADR
+    /// 0005), through the action queue like `p`. A thread already in a
+    /// project stays; an ended project gets nothing.
+    fn apply_project_rules(&self, gmail_ids: &[String]) -> Result<()> {
+        if gmail_ids.is_empty() {
+            return Ok(());
+        }
+        let targets = rules::new_mail_targets(&lock(&self.db), self.id, gmail_ids)?;
+        for (name, thread_ids) in targets {
+            let kind = ActionKind::SetProject { name: Some(name) };
+            self.inner.apply_action(ActionRequest { thread_ids, kind })?;
+        }
+        Ok(())
+    }
+
     fn unknown<'a>(&self, ids: impl Iterator<Item = &'a String>) -> Result<Vec<String>> {
         let conn = lock(&self.db);
         let mut st = conn

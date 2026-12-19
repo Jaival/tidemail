@@ -2,6 +2,7 @@
 //! and the shared row types that cross the IPC boundary.
 
 pub mod read;
+pub mod rules;
 pub mod types;
 pub mod write;
 
@@ -33,6 +34,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0019_archive_key.sql"),
     include_str!("../migrations/0020_label_hidden.sql"),
     include_str!("../migrations/0021_projects.sql"),
+    include_str!("../migrations/0022_project_rules.sql"),
 ];
 
 /// Databases older than this have no inbox groups yet.

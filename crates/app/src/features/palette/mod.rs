@@ -9,7 +9,7 @@ use std::{collections::HashSet, rc::Rc};
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{prelude::FluentBuilder, *};
-use tidemail_db::types::{project_key, ActionKind, InboxGroup, ThreadSender};
+use tidemail_db::types::{own_domain, project_key, ActionKind, InboxGroup, ThreadSender};
 
 use crate::{
     actions::{self, *},
@@ -17,7 +17,7 @@ use crate::{
     format,
     preset::Preset,
     settings::{ThemePref, PREFETCH_CHOICES},
-    state::{AppState, Nav, Overlay},
+    state::{rule_who, AppState, Nav, Overlay, RuleInfo},
     theme::colors,
     ui,
 };
@@ -373,6 +373,12 @@ fn palette_items(state: &Entity<AppState>, cx: &App) -> Vec<Item> {
     for (text, run) in nav_commands(state, cx) {
         items.push(Item { run, ..Item::new(text, |_, _| {}) });
     }
+    if let Some(thread_id) = state.read(cx).selected {
+        let state = state.clone();
+        items.push(Item::new("Project rules for this sender…", move |_, cx| {
+            state.update(cx, |s, cx| s.pick_rule(thread_id, cx))
+        }));
+    }
     // Ended projects leave the sidebar and pickers; Ctrl+K opens them again.
     let st = state.read(cx);
     for p in st.projects().into_iter().filter(|p| p.ended) {
@@ -528,7 +534,7 @@ fn archive_items(state: &Entity<AppState>, old: &[i64], all: &[i64]) -> Vec<Item
 }
 
 /// "1 thread", "4,980 threads".
-fn threads(n: usize) -> String {
+pub(crate) fn threads(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, d) in digits.chars().enumerate() {
@@ -793,15 +799,23 @@ pub fn project_commands(state: &Entity<AppState>, cx: &App) -> Vec<(String, Run)
 
 /// Active projects (plus any project currently on the thread, so it can be
 /// removed) for the `p` picker.
+/// `suggested` (a project key, `rules::suggestion`) comes first, so `p`
+/// `Enter` accepts it.
 fn project_items(
     state: &Entity<AppState>,
     thread_id: i64,
     account_id: i64,
     on: &HashSet<String>,
+    suggested: Option<&str>,
     cx: &App,
 ) -> Vec<Item> {
     let s = state.read(cx);
-    s.projects()
+    let mut projects = s.projects();
+    if let Some(i) = projects.iter().position(|p| Some(p.key.as_str()) == suggested) {
+        let p = projects.remove(i);
+        projects.insert(0, p);
+    }
+    projects
         .into_iter()
         .filter(|p| !p.ended || on.contains(&p.key))
         .map(|p| {
@@ -838,6 +852,8 @@ fn project_items(
             .checked(has);
             if p.ended {
                 item.detail("Ended")
+            } else if Some(p.key.as_str()) == suggested {
+                item.detail("Suggested")
             } else {
                 item
             }
@@ -979,19 +995,12 @@ fn move_items(state: &Entity<AppState>, thread_id: i64, account_id: i64, cx: &Ap
         .collect()
 }
 
-/// Mail providers: a choice for all of one makes no sense.
-const PUBLIC_DOMAINS: &[&str] = &[
-    "@gmail.com", "@googlemail.com", "@outlook.com", "@hotmail.com", "@live.com", "@yahoo.com",
-    "@icloud.com", "@gmx.de", "@gmx.net", "@web.de", "@proton.me", "@protonmail.com",
-];
-
 /// The inbox groups for a sender, then for everyone at their domain. A choice
 /// in force is checked and can be cleared.
 fn group_items(state: &Entity<AppState>, sender: &ThreadSender) -> Vec<Item> {
-    let domain = sender.domain();
     let mut patterns = vec![(sender.email.as_str(), sender.email.clone(), sender.sender_choice)];
-    if !domain.is_empty() && !PUBLIC_DOMAINS.contains(&domain) {
-        patterns.push((domain, format!("everyone at {}", &domain[1..]), sender.domain_choice));
+    if let Some(domain) = own_domain(&sender.email) {
+        patterns.push((domain, rule_who(domain), sender.domain_choice));
     }
     let mut items = Vec::new();
     for (pattern, who, choice) in patterns {
@@ -1009,6 +1018,64 @@ fn group_items(state: &Entity<AppState>, sender: &ThreadSender) -> Vec<Item> {
         }
     }
     items
+}
+
+/// "Always add mail from …" to the thread's project, for the sender and the
+/// domain, and "Stop adding …" for the rules in force.
+fn rule_items(state: &Entity<AppState>, info: &RuleInfo) -> Vec<Item> {
+    let mut patterns = vec![(info.email.clone(), info.sender_rule.clone())];
+    if let Some(d) = &info.domain {
+        patterns.push((d.clone(), info.domain_rule.clone()));
+    }
+    let mut items = Vec::new();
+    for (pattern, rule) in patterns {
+        let who = rule_who(&pattern);
+        let same = |p: &String| rule.as_ref().is_some_and(|r| project_key(r) == project_key(p));
+        if let Some(project) = info.project.clone().filter(|p| !same(p)) {
+            let (state, pattern) = (state.clone(), pattern.clone());
+            items.push(Item::new(format!("Always add mail from {who} to {project}"), move |_, cx| {
+                let (pattern, project) = (pattern.clone(), project.clone());
+                state.update(cx, |s, cx| s.offer_rule(pattern, project, cx))
+            }));
+        }
+        if let Some(r) = rule {
+            let state = state.clone();
+            items.push(
+                Item::new(format!("Stop adding mail from {who} to {r}"), move |_, cx| {
+                    let pattern = pattern.clone();
+                    state.update(cx, |s, cx| s.stop_rule(pattern, cx))
+                })
+                .checked(true),
+            );
+        }
+    }
+    if items.is_empty() {
+        items.push(Item::new("Put this thread in a project first (p)", |_, _| {}));
+    }
+    items
+}
+
+/// Save the rule and add the counted threads, or cancel.
+fn rule_confirm_items(
+    state: &Entity<AppState>,
+    pattern: &str,
+    project: &str,
+    thread_ids: &[i64],
+) -> Vec<Item> {
+    let text = format!(
+        "Always add mail from {} to {project} · adds {}",
+        rule_who(pattern),
+        threads(thread_ids.len())
+    );
+    let (state, pattern, project, ids) =
+        (state.clone(), pattern.to_owned(), project.to_owned(), thread_ids.to_vec());
+    vec![
+        Item::new(text, move |_, cx| {
+            let (pattern, project, ids) = (pattern.clone(), project.clone(), ids.clone());
+            state.update(cx, |s, cx| s.save_rule(pattern, project, ids, cx))
+        }),
+        Item::new("Cancel", |_, _| {}),
+    ]
 }
 
 /// Every mailbox and label, unified entries first as in the navigation.
@@ -1089,13 +1156,26 @@ pub fn open(
             account_id,
         } => {
             typed = Some(create_project_item(state, *thread_id, cx));
+            let suggested = state.read(cx).suggested.clone();
+            let suggested = suggested.filter(|(t, _)| t == thread_id).map(|(_, k)| k);
             (
                 "Project for this thread…".into(),
-                project_items(state, *thread_id, *account_id, &HashSet::new(), cx),
+                project_items(state, *thread_id, *account_id, &HashSet::new(), suggested.as_deref(), cx),
             )
         }
         Overlay::GroupPicker(sender) => {
             ("Inbox group for mail from…".into(), group_items(state, sender))
+        }
+        Overlay::RulePicker(info) => {
+            note = Some("A rule puts new mail in the project. A thread already in a project stays.");
+            ("Project rules for mail from…".into(), rule_items(state, info))
+        }
+        Overlay::RuleConfirm { pattern, project, threads: ids } => {
+            note = Some("Stored threads in no project join it now. New mail follows.");
+            (
+                format!("Always add mail from {} to {project}?", rule_who(pattern)).into(),
+                rule_confirm_items(state, pattern, project, ids),
+            )
         }
         Overlay::GoProjectPicker => ("Go to project…".into(), go_project_items(state, cx)),
         Overlay::GoPicker => ("Go to label…".into(), go_items(state, cx)),
@@ -1161,7 +1241,8 @@ pub fn open(
             account_id,
         } => {
             let is_project = matches!(overlay, Overlay::ProjectPicker { .. });
-            // Which labels/projects are on the thread now: marks them, makes a pick remove.
+            // Which labels/projects are on the thread now: marks them, makes a
+            // pick remove. Projects: the suggestion goes first.
             let task = state.read(cx).db.read(cx, move |conn| {
                 let mut st =
                     conn.prepare_cached("SELECT label_key FROM thread_labels WHERE thread_id = ?1")?;
@@ -1169,14 +1250,19 @@ pub fn open(
                 for key in st.query_map([thread_id], |r| r.get::<_, String>(0))? {
                     keys.insert(key?);
                 }
-                Ok(keys)
+                let suggested = match is_project {
+                    true => tidemail_db::rules::suggestion(conn, thread_id)?
+                        .map(|s| project_key(&s.project)),
+                    false => None,
+                };
+                Ok((keys, suggested))
             });
             let (state, picker) = (state.clone(), picker.clone());
             cx.spawn(async move |cx| match task.await {
-                Ok(on) => {
+                Ok((on, suggested)) => {
                     picker.update(cx, |p, cx| {
                         let items = if is_project {
-                            project_items(&state, thread_id, account_id, &on, cx)
+                            project_items(&state, thread_id, account_id, &on, suggested.as_deref(), cx)
                         } else {
                             label_items(&state, thread_id, account_id, &on, cx)
                         };
@@ -1196,8 +1282,8 @@ pub fn open(
 mod tests {
     use super::{
         create_label_item, create_project_item, delete_label, go_project_items, label_commands,
-        palette_items, project_commands, rename_item, rename_project_item, shortcut_action,
-        threads,
+        palette_items, project_commands, project_items, rename_item, rename_project_item,
+        rule_confirm_items, rule_items, shortcut_action, threads, HashSet, RuleInfo,
     };
     use crate::{actions::SHORTCUTS, features::shell::nav, state};
     use gpui_kit::{AppContext, TestAppContext};
@@ -1308,6 +1394,52 @@ mod tests {
         );
         state.update(cx, |s, cx| s.navigate(nav::nav("p:tax", None, "Tax"), cx));
         assert_eq!(p_texts(cx)[1], "Reopen project Tax");
+    }
+
+    /// Rules offer the thread's project for the sender and the domain, stop
+    /// the rules in force, and the `p` picker lists the suggestion first.
+    #[gpui_kit::test]
+    fn rule_items_and_suggested_project(cx: &mut TestAppContext) {
+        let (mut s, _dir) = state::for_test();
+        s.labels = vec![
+            label("L1", "Projects/House", false),
+            label("L4", "Projects/Trip", false),
+        ];
+        let state = cx.new(|_| s);
+        cx.update(|cx| {
+            let texts = |info: &RuleInfo| -> Vec<String> {
+                rule_items(&state, info).into_iter().map(|i| i.label.to_string()).collect()
+            };
+            let info = RuleInfo {
+                email: "ann@y.io".into(),
+                domain: Some("@y.io".into()),
+                project: Some("House".into()),
+                sender_rule: Some("house".into()),
+                domain_rule: Some("Trip".into()),
+            };
+            assert_eq!(
+                texts(&info),
+                [
+                    "Stop adding mail from ann@y.io to house",
+                    "Always add mail from everyone at y.io to House",
+                    "Stop adding mail from everyone at y.io to Trip",
+                ]
+            );
+            let none = RuleInfo { project: None, sender_rule: None, domain_rule: None, ..info };
+            assert_eq!(texts(&none), ["Put this thread in a project first (p)"]);
+
+            let confirm = rule_confirm_items(&state, "@y.io", "House", &[1, 2]);
+            assert_eq!(
+                confirm[0].label.as_ref(),
+                "Always add mail from everyone at y.io to House · adds 2 threads"
+            );
+
+            let on = HashSet::new();
+            let picked = project_items(&state, 7, 1, &on, Some("p:trip"), cx);
+            assert_eq!(picked[0].label.as_ref(), "Trip");
+            assert_eq!(picked[0].detail.as_deref(), Some("Suggested"));
+            assert_eq!(project_items(&state, 7, 1, &on, None, cx)[0].label.as_ref(), "House");
+        });
     }
 
     #[test]

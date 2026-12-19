@@ -8,9 +8,9 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use gpui_kit::{App, AppContext, Context, EventEmitter, SharedString, Task, Window};
 use tidemail_db::{
-    read,
+    read, rules,
     types::{
-        is_project_key, project_key, Account, AccountSyncState, ActionKind, ActionRequest,
+        is_project_key, own_domain, project_key, Account, AccountSyncState, ActionKind, ActionRequest,
         InboxGroup, Label, OutgoingMail, ReplyKind, SyncStatus, ThreadRow, ThreadSender,
         UnreadCount, View, ARCHIVE_KEY,
     },
@@ -20,7 +20,10 @@ use tidemail_sync::Engine;
 
 use crate::{
     data::{self, Db},
-    features::status::Peaks,
+    features::{
+        palette::{threads, toast::RuleOffer},
+        status::Peaks,
+    },
     format,
     preset::{Preset, PresetSpec},
     settings::{Settings, ThemePref},
@@ -35,6 +38,27 @@ pub enum Section {
     Accounts,
     Projects,
     Labels,
+}
+
+/// What the rule picker offers for a thread (`AppState::pick_rule`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleInfo {
+    /// Sender of the newest received message.
+    pub email: String,
+    /// "@x.io", unless a mail provider.
+    pub domain: Option<String>,
+    /// The thread's project, if active: what a new rule sends mail to.
+    pub project: Option<String>,
+    pub sender_rule: Option<String>,
+    pub domain_rule: Option<String>,
+}
+
+/// "ann@x.io", or "everyone at x.io" for a domain pattern.
+pub fn rule_who(pattern: &str) -> String {
+    match pattern.strip_prefix('@') {
+        Some(domain) => format!("everyone at {domain}"),
+        None => pattern.to_owned(),
+    }
 }
 
 /// One project (`Projects/<name>`), joined across accounts by name (ADR 0005).
@@ -84,6 +108,15 @@ pub enum Overlay {
     },
     /// Inbox group for a thread's sender or domain (`t`).
     GroupPicker(ThreadSender),
+    /// Project rules for a thread's sender or domain (Ctrl+K).
+    RulePicker(RuleInfo),
+    /// "Always add mail from ann@x.io to House?", with the stored threads in
+    /// no project that it adds now.
+    RuleConfirm {
+        pattern: String,
+        project: String,
+        threads: Vec<i64>,
+    },
     /// "Go to project": active projects (`g p`).
     GoProjectPicker,
     /// "Go to label": every label, for the tabs (`g l`).
@@ -162,10 +195,12 @@ pub enum StateEvent {
     StatusChanged,
     OverlaysChanged,
     SettingsChanged,
-    /// A user action was applied locally. `action_ids` undo it.
+    /// A user action was applied locally. `action_ids` undo it. `offer`:
+    /// the toast also offers a project rule.
     ActionDone {
         text: SharedString,
         action_ids: Vec<i64>,
+        offer: Option<RuleOffer>,
     },
     /// A sender or domain got another inbox group; `before` undoes it.
     GroupSet {
@@ -214,6 +249,9 @@ pub struct AppState {
     pub open_account: Option<i64>,
     /// Current thread: selected in the list, shown by the reader.
     pub selected: Option<i64>,
+    /// The project the reader suggests for its thread: (thread, project key).
+    /// The `p` picker lists it first at once, so `p` `Enter` accepts it.
+    pub suggested: Option<(i64, String)>,
     /// The reader is on screen. With `ReaderPlacement::Replace` it replaces the list.
     pub reading: bool,
     /// A search query is active: its results replace the thread list.
@@ -260,6 +298,7 @@ impl AppState {
             nav: Nav::inbox(),
             open_account: None,
             selected: None,
+            suggested: None,
             reading: false,
             searching: false,
             composing: false,
@@ -517,6 +556,7 @@ impl AppState {
                 (Ok(ticket), Some(text)) => cx.emit(StateEvent::ActionDone {
                     text,
                     action_ids: ticket.action_ids,
+                    offer: None,
                 }),
                 (Ok(_), None) => {}
                 (Err(e), text) => cx.emit(StateEvent::ActionFailed {
@@ -685,12 +725,178 @@ impl AppState {
 
     /// Put a thread in a project (creating `Projects/<name>` in its account if
     /// needed, offline too), or remove it from its project (`None`).
+    /// Adding offers "Always for this sender" in the toast, unless the
+    /// sender's rule already names this project.
     pub fn set_project(&mut self, thread_id: i64, name: Option<String>, cx: &mut Context<Self>) {
-        let text = match &name {
-            Some(n) => format!("Added to project {}", n.trim()),
-            None => "Removed from project".into(),
+        let Some(project) = name.map(|n| n.trim().to_owned()) else {
+            let text = "Removed from project".into();
+            self.apply(ActionKind::SetProject { name: None }, vec![thread_id], Some(text), cx);
+            return;
         };
-        self.apply(ActionKind::SetProject { name }, vec![thread_id], Some(text.into()), cx);
+        let p = project.clone();
+        let sender = self.db.read(cx, move |c| {
+            let Some(email) = read::thread_sender(c, thread_id)?.map(|s| s.email) else {
+                return Ok(None);
+            };
+            let same = rules::rule_for(c, &email)?.is_some_and(|r| project_key(&r) == project_key(&p));
+            Ok((!same).then_some(email))
+        });
+        let engine = self.engine.clone();
+        let req = ActionRequest {
+            thread_ids: vec![thread_id],
+            kind: ActionKind::SetProject { name: Some(project.clone()) },
+        };
+        let applied = cx.background_spawn(async move { engine.apply_action(req) });
+        cx.spawn(async move |this, cx| {
+            let (result, sender) = (applied.await, sender.await);
+            let offer = match sender {
+                Ok(email) => email.map(|pattern| RuleOffer { pattern, project: project.clone() }),
+                Err(e) => {
+                    eprintln!("tidemail: reading the sender failed: {e}");
+                    None
+                }
+            };
+            let _ = this.update(cx, |_, cx| match result {
+                Ok(ticket) => cx.emit(StateEvent::ActionDone {
+                    text: format!("Added to project {project}").into(),
+                    action_ids: ticket.action_ids,
+                    offer,
+                }),
+                Err(e) => cx.emit(StateEvent::ActionFailed {
+                    text: format!("Added to project {project} failed. {}", format::user_error(&e))
+                        .into(),
+                }),
+            });
+        })
+        .detach();
+    }
+
+    /// "Always for this sender" (or domain): count the stored threads in no
+    /// project that the rule adds, and ask when there are any.
+    pub fn offer_rule(&mut self, pattern: String, project: String, cx: &mut Context<Self>) {
+        let p = pattern.clone();
+        let task = self.db.read(cx, move |c| rules::stored_threads(c, &p));
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(threads) if threads.is_empty() => this.save_rule(pattern, project, threads, cx),
+                Ok(_) if this.overlay_open() => {}
+                Ok(threads) => {
+                    this.push_overlay(Overlay::RuleConfirm { pattern, project, threads }, cx)
+                }
+                Err(e) => cx.emit(StateEvent::ActionFailed {
+                    text: format!("Reading the sender's mail failed: {e}").into(),
+                }),
+            });
+        })
+        .detach();
+    }
+
+    /// Save a confirmed rule and put `threads` (stored mail of the sender) in
+    /// the project, with undo for the threads.
+    pub fn save_rule(
+        &mut self,
+        pattern: String,
+        project: String,
+        thread_ids: Vec<i64>,
+        cx: &mut Context<Self>,
+    ) {
+        let (p, name) = (pattern.clone(), project.clone());
+        let task = self.db.read(cx, move |c| rules::set_rule(c, &p, Some(&name)));
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let done = format!("New mail from {} goes to {project}", rule_who(&pattern));
+                match result {
+                    Err(e) => cx.emit(StateEvent::ActionFailed {
+                        text: format!("Saving the rule failed: {e}").into(),
+                    }),
+                    Ok(_) if thread_ids.is_empty() => cx.emit(StateEvent::Notice { text: done.into() }),
+                    Ok(_) => {
+                        let text = format!("{done}. Added {}", threads(thread_ids.len()));
+                        let kind = ActionKind::SetProject { name: Some(project) };
+                        this.apply(kind, thread_ids, Some(text.into()), cx)
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Remove the rule for a sender or domain. Threads stay in the project.
+    pub fn stop_rule(&mut self, pattern: String, cx: &mut Context<Self>) {
+        let p = pattern.clone();
+        let task = self.db.read(cx, move |c| rules::set_rule(c, &p, None));
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |_, cx| match result {
+                Ok(project) => cx.emit(StateEvent::Notice {
+                    text: format!(
+                        "New mail from {} no longer goes to {}",
+                        rule_who(&pattern),
+                        project.unwrap_or_default()
+                    )
+                    .into(),
+                }),
+                Err(e) => cx.emit(StateEvent::ActionFailed {
+                    text: format!("Removing the rule failed: {e}").into(),
+                }),
+            });
+        })
+        .detach();
+    }
+
+    /// × on a suggestion: no more project suggestions for this sender.
+    pub fn suggest_off(&mut self, email: String, cx: &mut Context<Self>) {
+        let task = self.db.read(cx, move |c| rules::suggest_off(c, &email));
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = task.await {
+                let _ = this.update(cx, |_, cx| {
+                    cx.emit(StateEvent::ActionFailed {
+                        text: format!("Saving the choice failed: {e}").into(),
+                    })
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Open the rule picker for the sender of a thread.
+    pub fn pick_rule(&mut self, thread_id: i64, cx: &mut Context<Self>) {
+        let task = self.db.read(cx, move |c| {
+            let Some(email) = read::thread_sender(c, thread_id)?.map(|s| s.email) else {
+                return Ok(None);
+            };
+            let project: Option<String> =
+                c.query_row("SELECT project FROM threads WHERE id = ?1", [thread_id], |r| r.get(0))?;
+            let active = rules::active_projects(c)?;
+            let domain = own_domain(&email).map(str::to_owned);
+            let domain_rule = match &domain {
+                Some(d) => rules::rule_for(c, d)?,
+                None => None,
+            };
+            Ok(Some(RuleInfo {
+                sender_rule: rules::rule_for(c, &email)?,
+                project: project.and_then(|p| active.get(&project_key(&p)).cloned()),
+                email,
+                domain,
+                domain_rule,
+            }))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(Some(_)) if this.overlay_open() => {}
+                Ok(Some(info)) => this.push_overlay(Overlay::RulePicker(info), cx),
+                Ok(None) => cx.emit(StateEvent::Notice {
+                    text: "No received mail in this thread".into(),
+                }),
+                Err(e) => cx.emit(StateEvent::ActionFailed {
+                    text: format!("Reading the sender failed: {e}").into(),
+                }),
+            });
+        })
+        .detach();
     }
 
     /// Turn a regular label into a project by renaming it to `Projects/<name>`.
