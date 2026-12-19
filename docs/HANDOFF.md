@@ -5,19 +5,19 @@ Phase 4 (inbox groups, projects; ADR 0005) is built. History up to 2026-12-16 (P
 ## Done
 
 - Phase 4 slices 1-3 merged (PRs #15, #16, #17).
-- Slice 4, Projects: branch `projects` (`a4b96fb`..`67ecf61`, migration 0021), PR #19 (`projects` → `main`). Cross-checked by Opus, 3 fixes.
-- Slice 5, project rules and suggestions: branch `project-rules` stacked on `projects` (`0f2db0e`, `50e4630`, `00ce92b`, migration 0022, `plans/023-project-rules.md`), PR #20 (`project-rules` → `projects`, stack #21). Rules live in `crates/db/src/rules.rs`. A poll puts new received mail from a rule's sender or domain in its active project (`apply_project_rules` in `crates/sync/src/syncer.rs`). After `p` the toast offers "Always for this sender"; Ctrl+K "Project rules for this sender…" sets and stops sender and domain rules; the reader shows "Add to <project>?" with Add and ×; the `p` picker lists the suggestion first. Cross-check (Gemini 4 Neon): 4 found, 4 fixed. Build, clippy, tests pass (db 21, sync 87, app 115).
-- Checked by eye on fake mail (`bench.db` copy, Tide & Command, dark & light): `PROJECTS` section, `Projects` tab, neutral project row tags, reader suggestion row, and toast offer. Found and fixed Tide's narrow floating toast wrapping `"Added to project …"` beside `"Always for this sender"` (stacked action row in `crates/app/src/features/palette/toast.rs`; cross-checked by Opus: pass). Not yet tried on real mail.
+- Slice 4, Projects: branch `projects` (`a4b96fb`..`67ecf61`, migration 0021), PR #19, merged 2026-12-19. Cross-checked by Opus, 3 fixes.
+- Slice 5, project rules and suggestions: branch `project-rules` stacked on `projects` (`0f2db0e`, `50e4630`, `00ce92b`, migration 0022, `plans/023-project-rules.md`), PR #20, merged 2026-12-19. Rules live in `crates/db/src/rules.rs`. A poll puts new received mail from a rule's sender or domain in its active project (`apply_project_rules` in `crates/sync/src/syncer.rs`). After `p` the toast offers "Always for this sender"; Ctrl+K "Project rules for this sender…" sets and stops sender and domain rules; the reader shows "Add to <project>?" with Add and ×; the `p` picker lists the suggestion first. Cross-check (Gemini 4 Neon): 4 found, 4 fixed. Build, clippy, tests pass (db 21, sync 87, app 115).
+- Checked by eye on fake mail (`bench.db` copy, Tide & Command, dark & light): `PROJECTS` section, `Projects` tab, neutral project row tags, reader suggestion row, and toast offer. Found and fixed Tide's narrow floating toast wrapping `"Added to project …"` beside `"Always for this sender"` (stacked action row in `crates/app/src/features/palette/toast.rs`; cross-checked by Opus: pass). Checked by the user on the real mailbox 2026-12-19: both slices OK (backup from before 0019-0022: `%LOCALAPPDATA%\Tidemail-backup-2026-12-19-before-0021`).
+- Plan 014 DONE 2026-12-19: the OAuth app is In production and sync works 8 days later without a new sign-in.
 
 ## Next
 
-1. The user tries slices 4 and 5 on the real mailbox (back up `mail.db` first: migrations 0021 and 0022 are one-way), then merges PR #19 and PR #20.
-2. Plan 014: on or after 2026-12-19, sync must still work without a new sign-in; then set plan 014 DONE.
+Nothing is planned. Pick from the open decisions below.
 
 ## Open decisions
 
 - Rules apply only in a poll. Mail found by a full id diff (history expired) or a backfill is not sorted. Add it, or keep it?
-- Gmail filters in Tidemail: need the scope `gmail.settings.basic` and a new sign-in. Decide after plan 014.
+- Gmail filters in Tidemail: need the scope `gmail.settings.basic` and a new sign-in. Plan 014 is done, so this can be decided now.
 - Attachment downloads show "Downloading …" without a percentage.
 - Sign-out does not revoke the Google grant.
 
