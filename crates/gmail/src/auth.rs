@@ -212,7 +212,34 @@ async fn wait_for_redirect(
     }
 }
 
-/// Remove the stored refresh token for `email`.
-pub fn sign_out(email: &str) -> Result<(), Error> {
-    KeyringStore.delete(email)
+/// Remove the stored refresh token for `email` and return it, for [`revoke`].
+pub fn sign_out(email: &str) -> Result<Option<String>, Error> {
+    let token = KeyringStore.get(email)?;
+    KeyringStore.delete(email)?;
+    Ok(token)
+}
+
+pub const REVOKE_URL: &str = "https://oauth2.googleapis.com/revoke";
+/// The user waits for the sign-out message.
+const REVOKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// End Tidemail's access to the account at Google. This ends the whole grant:
+/// the account's tokens on other PCs stop working too.
+pub async fn revoke(revoke_url: &str, token: &str) -> Result<(), Error> {
+    let resp = crate::client::http_client()
+        .post(revoke_url)
+        .timeout(REVOKE_TIMEOUT)
+        .form(&[("token", token)])
+        .send()
+        .await?;
+    let status = resp.status();
+    if status.is_success() {
+        return Ok(());
+    }
+    let body = resp.text().await?;
+    // The grant was already gone.
+    if status.as_u16() == 400 && body.contains("invalid_token") {
+        return Ok(());
+    }
+    Err(Error::Auth(format!("revoke {status}: {body}")))
 }

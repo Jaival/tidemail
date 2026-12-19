@@ -1,6 +1,6 @@
 # Tidemail privacy policy
 
-Last updated: 2026-12-10
+Last updated: 2026-12-19
 
 Tidemail is a Gmail client that runs on your Windows PC. It has no server of its own. The
 developer does not receive your mail, your account details or any usage data. Tidemail has no
@@ -46,10 +46,12 @@ your data to anyone.
    messages from the local database, the attachments Tidemail downloaded for it, and its sign-in
    token. Copies you moved or saved elsewhere are not deleted. Mail in Gmail is not deleted.
    ("Sign out, keep the mail on this PC" deletes only the sign-in token; the mail stays readable.)
+   Both choices also end Tidemail's access at Google, on all your PCs.
 2. Quit Tidemail, then delete the folder `%LOCALAPPDATA%\Tidemail`. This deletes the remaining
    local files, for all accounts.
-3. To end Tidemail's access at Google, remove it from the third-party connections of your Google
-   Account: <https://myaccount.google.com/connections>. Signing out does not do this.
+3. If you signed out without an internet connection, Tidemail says that Google may still list it.
+   Remove it from the third-party connections of your Google Account:
+   <https://myaccount.google.com/connections>.
 
 ## Google user data
 

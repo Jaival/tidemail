@@ -1498,7 +1498,7 @@ impl AppState {
         .detach();
     }
 
-    /// Delete the stored sign-in token and stop sync. `keep_mail`: the
+    /// Delete the stored sign-in token, revoke it and stop sync. `keep_mail`: the
     /// account stays, read-only, with its mail and drafts; else the account,
     /// its local mail and its downloaded attachments go too.
     pub fn sign_out(&mut self, account_id: i64, keep_mail: bool, cx: &mut Context<Self>) {
@@ -1506,12 +1506,16 @@ impl AppState {
         cx.spawn(async move |this, cx| {
             let result = engine.sign_out(account_id, keep_mail).await;
             let _ = this.update(cx, |this, cx| match result {
-                Ok(()) => {
-                    let text = if keep_mail {
-                        "Signed out. The mail stays on this PC"
+                Ok(revoked) => {
+                    let mut text = if keep_mail {
+                        "Signed out. The mail stays on this PC".to_owned()
                     } else {
-                        "Signed out. The mail is deleted from this PC"
+                        "Signed out. The mail is deleted from this PC".to_owned()
                     };
+                    if !revoked {
+                        text += ". Google may still list Tidemail: remove it at \
+                                 myaccount.google.com/connections";
+                    }
                     cx.emit(StateEvent::Notice { text: text.into() });
                     this.reload_accounts(cx);
                 }

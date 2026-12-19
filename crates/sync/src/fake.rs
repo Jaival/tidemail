@@ -74,6 +74,7 @@ pub struct FakeState {
     /// `sign_out` fails (Credential Manager refused).
     pub fail_sign_out: bool,
     pub sign_outs: usize,
+    pub revokes: usize,
     /// User labels `labels.list` returns; tests change them.
     pub user_labels: Vec<RemoteLabel>,
     pub label_lists: usize,
@@ -116,6 +117,7 @@ impl FakeGmail {
             next_draft: 0,
             fail_sign_out: false,
             sign_outs: 0,
+            revokes: 0,
             user_labels: vec![RemoteLabel {
                 id: "Label_1".into(),
                 name: "Work".into(),
@@ -682,12 +684,20 @@ impl GmailProvider for FakeProvider {
     fn api(&self, _email: &str) -> ApiResult<Arc<dyn GmailApi>> {
         Ok(self.api.clone())
     }
-    fn sign_out(&self, _email: &str) -> ApiResult<()> {
+    fn sign_out(&self, _email: &str) -> ApiResult<Revoke> {
         let mut st = self.api.st();
         if st.fail_sign_out {
             return Err(ApiError::Other("credential store refused".into()));
         }
         st.sign_outs += 1;
-        Ok(())
+        let api = self.api.clone();
+        Ok(Box::pin(async move {
+            let mut st = api.st();
+            if st.offline {
+                return false;
+            }
+            st.revokes += 1;
+            true
+        }))
     }
 }

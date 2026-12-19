@@ -11,7 +11,7 @@ use tidemail_gmail as gm;
 use tidemail_sync::api::{
     ApiError, ApiResult, Format, GmailApi, GmailProvider, HistoryPage, IdPage, LabelDelta, MessageRef,
     Profile,
-    RemoteAttachment, RemoteDraft, RemoteBody, RemoteLabel, RemoteMessage, SignedInAccount,
+    RemoteAttachment, RemoteDraft, RemoteBody, RemoteLabel, RemoteMessage, Revoke, SignedInAccount,
     Upload,
 };
 
@@ -517,9 +517,19 @@ impl GmailProvider for Provider {
         Ok(api)
     }
 
-    fn sign_out(&self, email: &str) -> ApiResult<()> {
+    fn sign_out(&self, email: &str) -> ApiResult<Revoke> {
         self.apis.lock().expect("api cache lock").remove(email);
-        gm::sign_out(email).map_err(map_err)
+        let token = gm::sign_out(email).map_err(map_err)?;
+        Ok(Box::pin(async move {
+            let Some(token) = token else { return false };
+            match gm::revoke(gm::REVOKE_URL, &token).await {
+                Ok(()) => true,
+                Err(e) => {
+                    eprintln!("tidemail: revoke at sign-out failed: {e}");
+                    false
+                }
+            }
+        }))
     }
 }
 

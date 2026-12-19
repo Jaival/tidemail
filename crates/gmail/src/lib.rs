@@ -14,7 +14,9 @@ mod upload;
 
 use std::path::{Path, PathBuf};
 
-pub use auth::{open_in_browser, sign_in, sign_in_with, sign_out, Endpoints, SignedIn};
+pub use auth::{
+    open_in_browser, revoke, sign_in, sign_in_with, sign_out, Endpoints, SignedIn, REVOKE_URL,
+};
 pub use batch::{BatchRequest, BatchResponse, MAX_BATCH};
 pub use client::{GmailClient, MessageFormat, RetryPolicy};
 pub use mime::{decode_base64url, extract_bodies, list_attachments, AttachmentInfo, Bodies};

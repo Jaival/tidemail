@@ -16,6 +16,8 @@
 //!   reports as 404 are left out of the result; any other per-id failure fails
 //!   the whole call.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -250,6 +252,9 @@ pub struct SignedInAccount {
     pub display_name: Option<String>,
 }
 
+/// Ends Tidemail's access at Google; `false` when Google did not confirm it.
+pub type Revoke = Pin<Box<dyn Future<Output = bool> + Send>>;
+
 /// Sign-in and per-account API access, injected into the engine.
 #[async_trait]
 pub trait GmailProvider: Send + Sync + 'static {
@@ -257,6 +262,6 @@ pub trait GmailProvider: Send + Sync + 'static {
     async fn sign_in(&self) -> ApiResult<SignedInAccount>;
     /// API handle for an already signed-in account.
     fn api(&self, email: &str) -> ApiResult<Arc<dyn GmailApi>>;
-    /// Forget the stored token.
-    fn sign_out(&self, email: &str) -> ApiResult<()>;
+    /// Forget the stored token now. The returned future then revokes it.
+    fn sign_out(&self, email: &str) -> ApiResult<Revoke>;
 }
