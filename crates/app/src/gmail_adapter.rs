@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{atomic::AtomicU64, Arc, Mutex},
     time::Duration,
 };
 
@@ -303,10 +303,15 @@ impl GmailApi for Api {
         Ok(out)
     }
 
-    async fn get_attachment(&self, message_id: &str, attachment_id: &str) -> ApiResult<Vec<u8>> {
+    async fn get_attachment(
+        &self,
+        message_id: &str,
+        attachment_id: &str,
+        received: &AtomicU64,
+    ) -> ApiResult<Vec<u8>> {
         let a = self
             .0
-            .get_attachment(message_id, attachment_id)
+            .get_attachment(message_id, attachment_id, received)
             .await
             .map_err(map_err)?;
         gm::decode_base64url(&a.data).map_err(map_err)

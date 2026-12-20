@@ -348,11 +348,18 @@ impl GmailApi for FakeGmail {
             .collect())
     }
 
-    async fn get_attachment(&self, _message_id: &str, attachment_id: &str) -> ApiResult<Vec<u8>> {
+    async fn get_attachment(
+        &self,
+        _message_id: &str,
+        attachment_id: &str,
+        received: &std::sync::atomic::AtomicU64,
+    ) -> ApiResult<Vec<u8>> {
         let mut s = self.st();
         Self::check_online(&s)?;
         s.attachment_fetches += 1;
-        Ok(format!("bytes-of-{attachment_id}").into_bytes())
+        let data = format!("bytes-of-{attachment_id}").into_bytes();
+        received.store(data.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        Ok(data)
     }
 
     async fn list_history(&self, start: &str, _page_token: Option<&str>) -> ApiResult<HistoryPage> {

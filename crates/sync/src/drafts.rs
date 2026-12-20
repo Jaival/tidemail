@@ -14,6 +14,7 @@
 //! mail (`syncer` skips messages with `DRAFT`).
 
 use std::collections::HashMap;
+use std::sync::atomic::AtomicU64;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -597,7 +598,7 @@ pub(crate) async fn import(
             for a in list.iter().filter(|a| !a.is_inline && !a.filename.is_empty()) {
                 let bytes = match (&a.data, &a.attachment_id) {
                     (Some(d), _) => d.clone(),
-                    (None, Some(id)) => api.get_attachment(&m.id, id).await?,
+                    (None, Some(id)) => api.get_attachment(&m.id, id, &AtomicU64::default()).await?,
                     (None, None) => continue,
                 };
                 data.entry(m.id.clone()).or_default().push((

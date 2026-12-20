@@ -3,7 +3,7 @@
 //! Also the body prefetch worker.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -891,7 +891,9 @@ pub(crate) async fn inline_blobs(api: &dyn GmailApi, m: &RemoteMessage) -> HashM
         let data = match (&a.data, &a.attachment_id) {
             (Some(d), _) => Some(d.clone()),
             // One missing image must not fail the batch; the reader shows a broken image.
-            (None, Some(att)) => api.get_attachment(&m.id, att).await.ok(),
+            (None, Some(att)) => {
+                api.get_attachment(&m.id, att, &AtomicU64::default()).await.ok()
+            }
             (None, None) => None,
         };
         if let Some(d) = data {

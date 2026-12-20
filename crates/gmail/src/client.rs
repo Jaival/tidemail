@@ -1,6 +1,12 @@
 //! Gmail REST client: quota, token refresh and rate-limit backoff in one send loop.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
 use bytes::Bytes;
 use serde::de::DeserializeOwned;
@@ -249,17 +255,26 @@ impl GmailClient {
             .await
     }
 
+    /// `received` counts the bytes of the file that have arrived (about: the
+    /// answer is base64 in JSON). Gmail may send no `Content-Length`, so the
+    /// caller compares it with the size it knows.
     pub async fn get_attachment(
         &self,
         message_id: &str,
         attachment_id: &str,
+        received: &AtomicU64,
     ) -> Result<AttachmentBody, Error> {
-        self.get(
-            cost::ATTACHMENTS_GET,
-            &format!("messages/{message_id}/attachments/{attachment_id}"),
-            &[],
-        )
-        .await
+        let url = format!(
+            "{}/gmail/v1/users/me/messages/{message_id}/attachments/{attachment_id}",
+            self.base
+        );
+        let mut resp = self.send(cost::ATTACHMENTS_GET, |h| h.get(&url)).await?;
+        let mut body = Vec::new();
+        while let Some(chunk) = resp.chunk().await? {
+            body.extend_from_slice(&chunk);
+            received.store(body.len() as u64 * 3 / 4, Ordering::Relaxed);
+        }
+        serde_json::from_slice(&body).map_err(|e| Error::Parse(e.to_string()))
     }
 
     /// `Error::HistoryExpired` when Google answers 404 (start id too old).
