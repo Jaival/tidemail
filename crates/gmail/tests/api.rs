@@ -238,6 +238,28 @@ async fn access_token_is_cached_and_revoked_token_is_auth_expired() {
 }
 
 #[tokio::test]
+async fn revoke_accepts_a_token_that_is_already_gone() {
+    let server = MockServer::start().await;
+    for (token, status, body) in [
+        ("live", 200, json!({})),
+        ("gone", 400, json!({"error": "invalid_token", "error_description": "Token expired or revoked"})),
+        ("broken", 503, json!({})),
+    ] {
+        Mock::given(method("POST"))
+            .and(path("/revoke"))
+            .and(body_string_contains(format!("token={token}")))
+            .respond_with(ResponseTemplate::new(status).set_body_json(body))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let url = format!("{}/revoke", server.uri());
+    revoke(&url, "live").await.unwrap();
+    revoke(&url, "gone").await.unwrap();
+    assert!(revoke(&url, "broken").await.is_err());
+}
+
+#[tokio::test]
 async fn typed_calls_parse_fixtures() {
     let server = MockServer::start().await;
     let c = client(&server).await;

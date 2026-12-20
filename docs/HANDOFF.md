@@ -18,7 +18,6 @@ Nothing is planned. Pick from the open decisions below.
 
 - Gmail filters in Tidemail: need the scope `gmail.settings.basic` and a new sign-in. Plan 014 is done, so this can be decided now.
 - Attachment downloads show "Downloading …" without a percentage.
-- Sign-out does not revoke the Google grant.
 
 ## Gotchas
 

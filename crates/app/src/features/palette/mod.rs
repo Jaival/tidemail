@@ -1180,10 +1180,10 @@ pub fn open(
         Overlay::GoProjectPicker => ("Go to project…".into(), go_project_items(state, cx)),
         Overlay::GoPicker => ("Go to label…".into(), go_items(state, cx)),
         Overlay::SpellLanguagePicker => ("Spell check language…".into(), spell_items(state, cx)),
-        Overlay::SignOutConfirm { account_id, drafts, unsent, files, .. } => (
-            "Sign out?".into(),
-            sign_out_items(state, *account_id, *drafts, *unsent, *files),
-        ),
+        Overlay::SignOutConfirm { account_id, drafts, unsent, files, .. } => {
+            note = Some("This ends Tidemail's access at Google, on your other PCs too.");
+            ("Sign out?".into(), sign_out_items(state, *account_id, *drafts, *unsent, *files))
+        }
         Overlay::ArchiveConfirm { title, starred, old, all } => {
             note = Some(if *starred {
                 "They leave the inbox here and in Gmail. Nothing is deleted. Starred threads stay."

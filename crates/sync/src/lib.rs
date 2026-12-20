@@ -38,7 +38,7 @@ use tidemail_db::types::{
 use tokio::runtime::{Handle, Runtime};
 use tokio::sync::{mpsc, Notify};
 
-use crate::api::{ApiError, GmailApi, GmailProvider};
+use crate::api::{ApiError, GmailApi, GmailProvider, Revoke};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -158,6 +158,13 @@ impl Clock {
     }
     pub fn now_ms(&self) -> i64 {
         self.base_ms + self.start.elapsed().as_millis() as i64
+    }
+}
+
+async fn revoked(revoke: Option<Revoke>) -> bool {
+    match revoke {
+        Some(r) => r.await,
+        None => true,
     }
 }
 
@@ -422,8 +429,9 @@ impl Engine {
 
     /// Sign out. `keep_mail`: the account stays, read-only, with its mail,
     /// drafts and files; sync stops and the token goes. Else as
-    /// [`Self::remove_account`].
-    pub async fn sign_out(&self, account_id: i64, keep_mail: bool) -> Result<()> {
+    /// [`Self::remove_account`]. `false`: signed out here, but Google did not
+    /// confirm that Tidemail's access ended (offline).
+    pub async fn sign_out(&self, account_id: i64, keep_mail: bool) -> Result<bool> {
         if !keep_mail {
             return self.remove_account(account_id).await;
         }
@@ -431,18 +439,19 @@ impl Engine {
         inner
             .handle
             .clone()
-            .spawn(async move { inner.sign_out_keeping_mail(account_id) })
+            .spawn(async move { Ok(revoked(inner.sign_out_keeping_mail(account_id)?).await) })
             .await
             .map_err(|e| Error::NotFound(e.to_string()))?
     }
 
     /// Delete the account, its mail, its downloaded attachments and its token.
-    pub async fn remove_account(&self, account_id: i64) -> Result<()> {
+    /// The result is as for [`Self::sign_out`].
+    pub async fn remove_account(&self, account_id: i64) -> Result<bool> {
         let inner = self.inner.clone();
         inner
             .handle
             .clone()
-            .spawn(async move { inner.remove_account(account_id) })
+            .spawn(async move { Ok(revoked(inner.remove_account(account_id)?).await) })
             .await
             .map_err(|e| Error::NotFound(e.to_string()))?
     }
@@ -885,7 +894,7 @@ impl Inner {
     /// Stop sync, delete the token, mark the account. Unsent mail that can
     /// still be taken back returns to Drafts; mail that may have reached
     /// Gmail stays queued (held) and goes after the next sign-in.
-    fn sign_out_keeping_mail(self: &Arc<Self>, account_id: i64) -> Result<()> {
+    fn sign_out_keeping_mail(self: &Arc<Self>, account_id: i64) -> Result<Option<Revoke>> {
         let email: String = self
             .fg()
             .prepare_cached("SELECT email FROM accounts WHERE id = ?1")?
@@ -895,13 +904,14 @@ impl Inner {
         if let Some(t) = self.tasks.lock().expect("lock").remove(&account_id) {
             t.abort();
         }
-        if let Some(p) = &self.provider {
-            if let Err(e) = p.sign_out(&email) {
+        let revoke = match self.provider.as_ref().map(|p| p.sign_out(&email)).transpose() {
+            Ok(r) => r,
+            Err(e) => {
                 // Still signed in: keep syncing.
                 self.spawn_account(account_id);
                 return Err(e.into());
             }
-        }
+        };
         tidemail_db::write::set_signed_out(&self.fg(), account_id, true)?;
         self.states.lock().expect("lock").remove(&account_id);
         let unsent: Vec<i64> = {
@@ -919,19 +929,35 @@ impl Inner {
         self.notifier
             .data_changed(vec![], vec!["SENT".into(), crate::drafts::DRAFT.into()]);
         self.notifier.status_changed(self.status());
-        Ok(())
+        Ok(revoke)
     }
 
-    fn remove_account(&self, account_id: i64) -> Result<()> {
-        if let Some(t) = self.tasks.lock().expect("lock").remove(&account_id) {
+    fn remove_account(self: &Arc<Self>, account_id: i64) -> Result<Option<Revoke>> {
+        let email: Option<String> = self
+            .fg()
+            .prepare_cached("SELECT email FROM accounts WHERE id = ?1")?
+            .query_row([account_id], |r| r.get(0))
+            .optional()?;
+        let task = self.tasks.lock().expect("lock").remove(&account_id);
+        if let Some(t) = &task {
             t.abort();
         }
-        let email: Option<String> = {
+        // The token first: when that fails, nothing is deleted.
+        let revoke = match (&self.provider, email) {
+            (Some(p), Some(email)) => match p.sign_out(&email) {
+                Ok(r) => Some(r),
+                Err(e) => {
+                    // An account signed out before had no sync to resume.
+                    if task.is_some() {
+                        self.spawn_account(account_id);
+                    }
+                    return Err(e.into());
+                }
+            },
+            _ => None,
+        };
+        {
             let mut conn = self.fg();
-            let email = conn
-                .prepare_cached("SELECT email FROM accounts WHERE id = ?1")?
-                .query_row([account_id], |r| r.get(0))
-                .optional()?;
             // Downloaded attachments of its mail go too.
             let files: Vec<String> = conn
                 .prepare_cached(
@@ -947,15 +973,11 @@ impl Inner {
             store::delete_account_fts(&tx, account_id)?;
             tx.execute("DELETE FROM accounts WHERE id = ?1", params![account_id])?;
             tx.commit()?;
-            email
-        };
-        self.states.lock().expect("lock").remove(&account_id);
-        if let (Some(p), Some(email)) = (&self.provider, email) {
-            p.sign_out(&email)?;
         }
+        self.states.lock().expect("lock").remove(&account_id);
         self.notifier.data_changed(vec![], vec![]);
         self.notifier.status_changed(self.status());
-        Ok(())
+        Ok(revoke)
     }
 
     async fn download_attachment(&self, attachment_id: i64) -> Result<PathBuf> {

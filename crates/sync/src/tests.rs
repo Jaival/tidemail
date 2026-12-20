@@ -2419,6 +2419,22 @@ async fn sign_out_keeping_mail_stops_sync_and_refuses_new_work() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn sign_out_revokes_at_google_and_works_offline() {
+    let h = backfilled().await;
+    assert!(h.engine.sign_out(1, true).await.unwrap());
+    assert_eq!(h.gmail.st().revokes, 1);
+    // Offline: signed out here all the same; the caller learns that Google
+    // still lists Tidemail.
+    h.engine.add_account().await.unwrap();
+    h.gmail.st().offline = true;
+    assert!(!h.engine.sign_out(1, true).await.unwrap());
+    assert!(signed_out(&h.ro));
+    assert!(!h.engine.sign_out(1, false).await.unwrap());
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM accounts"), 0);
+    assert_eq!(h.gmail.st().revokes, 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn held_action_waits_for_sign_in() {
     let h = backfilled().await;
     let t = thread_id(&h.ro, "t1");
@@ -2493,7 +2509,10 @@ async fn failed_token_delete_keeps_the_account_signed_in() {
     let h = backfilled().await;
     h.gmail.st().fail_sign_out = true;
     assert!(h.engine.sign_out(1, true).await.is_err());
+    assert!(h.engine.sign_out(1, false).await.is_err());
+    assert_eq!(h.gmail.st().revokes, 0);
     assert!(!signed_out(&h.ro));
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM messages"), 130);
     // Sync runs again.
     h.gmail.add(msg(500, 500, &["INBOX"], 0, tidemail_db::now_ms()));
     until(|| count(&h.ro, "SELECT count(*) FROM messages") == 131).await;

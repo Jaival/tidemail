@@ -81,7 +81,10 @@ mode with diagnostics squiggles, code actions, completion provider,
 - Sign-out offers "keep the mail on this PC" (drafts stay; unsent mail not yet
   tried goes back to Drafts; mail that may have reached Gmail is held and sent
   after sign-in) or "delete", which names the drafts, unsent messages and
-  downloaded attachments it deletes.
+  downloaded attachments it deletes. Both revoke the grant at Google (decided
+  2026-12-19), which signs out the account's other PCs too. Without an answer
+  from Google the sign-out still completes, and the toast says where to remove
+  Tidemail.
 
 ### Attachments
 
