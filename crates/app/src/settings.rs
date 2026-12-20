@@ -40,6 +40,9 @@ pub enum ColorChoice {
 /// How many threads after the opened one get their bodies prefetched.
 pub const PREFETCH_CHOICES: [u32; 5] = [5, 10, 20, 25, 50];
 
+/// Text sizes in percent, smallest first.
+pub const TEXT_SIZES: [u32; 5] = [90, 100, 110, 125, 150];
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -53,6 +56,8 @@ pub struct Settings {
     pub ui_font: String,
     /// A font id from `fonts::CODE_FONTS`.
     pub mono_font: String,
+    /// Percent, from `TEXT_SIZES`: the interface and mail bodies.
+    pub text_size: u32,
     /// Obel Mono draws tokens and secrets as mask dots.
     pub mask_secrets: bool,
     /// Plain-text mail bodies draw in the code font (else the interface font).
@@ -81,6 +86,7 @@ impl Default for Settings {
             accent: Accent::default(),
             ui_font: fonts::UI_FONTS[0].id.to_owned(),
             mono_font: fonts::CODE_FONTS[0].id.to_owned(),
+            text_size: 100,
             mask_secrets: true,
             plain_text_mono: true,
             spell_language: None,
@@ -131,6 +137,9 @@ impl Settings {
                 .unwrap_or(d.accent),
             ui_font: font("uiFont", &fonts::UI_FONTS, d.ui_font),
             mono_font: font("monoFont", &fonts::CODE_FONTS, d.mono_font),
+            text_size: field(v, "textSize")
+                .filter(|n| TEXT_SIZES.contains(n))
+                .unwrap_or(d.text_size),
             mask_secrets: field(v, "maskSecrets").unwrap_or(d.mask_secrets),
             plain_text_mono: field(v, "plainTextMono").unwrap_or(d.plain_text_mono),
             spell_language: field::<String>(v, "spellLanguage").filter(|s| !s.is_empty()),
@@ -139,6 +148,21 @@ impl Settings {
             labels_collapsed: field(v, "labelsCollapsed").unwrap_or(d.labels_collapsed),
             notifications: field(v, "notifications").unwrap_or(d.notifications),
         }
+    }
+
+    /// `text_size` as a factor.
+    pub fn text_scale(&self) -> f32 {
+        self.text_size as f32 / 100.
+    }
+
+    /// The next larger (or smaller) text size; the same one at the end.
+    pub fn next_text_size(&self, larger: bool) -> u32 {
+        let next = if larger {
+            TEXT_SIZES.into_iter().find(|&n| n > self.text_size)
+        } else {
+            TEXT_SIZES.into_iter().rev().find(|&n| n < self.text_size)
+        };
+        next.unwrap_or(self.text_size)
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -176,6 +200,7 @@ mod tests {
             "uiFont": "comic-sans",
             "monoFont": 3,
             "maskSecrets": false,
+            "textSize": 400,
         }));
         assert_eq!(s.theme, ThemePref::Dark);
         assert_eq!(s.prefetch, 10);
@@ -185,6 +210,16 @@ mod tests {
         assert_eq!(s.ui_font, "inter");
         assert_eq!(s.mono_font, "obel-mono");
         assert!(!s.mask_secrets);
+        assert_eq!(s.text_size, 100);
+    }
+
+    #[test]
+    fn text_size_steps_stop_at_the_ends() {
+        let step = |text_size, larger| {
+            Settings { text_size, ..Settings::default() }.next_text_size(larger)
+        };
+        assert_eq!((step(100, true), step(100, false)), (110, 90));
+        assert_eq!((step(150, true), step(90, false)), (150, 90));
     }
 
     #[test]
@@ -220,6 +255,7 @@ mod tests {
                 chroma: Chroma::Muted,
                 tint: true,
             },
+            text_size: 125,
             projects_collapsed: true,
             labels_collapsed: true,
             ..Settings::default()

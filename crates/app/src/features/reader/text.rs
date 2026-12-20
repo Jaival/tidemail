@@ -9,7 +9,7 @@ use gpui_kit::{
     SharedString, Styled, Window,
 };
 
-use crate::actions::READER_TEXT;
+use crate::{actions::READER_TEXT, ui};
 
 pub struct TextBody {
     editor: Entity<EditorState>,
@@ -59,7 +59,7 @@ impl TextBody {
                         .menu("Select all", Box::new(SelectAll))
                 })
                 .font_family(font)
-                .text_size(px(size))
+                .text_size(ui::rem(size))
                 .text_color(color)
                 .h_full(),
         )

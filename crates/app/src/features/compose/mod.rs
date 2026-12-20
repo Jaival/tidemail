@@ -421,7 +421,7 @@ impl Compose {
         for (i, a) in self.attachments.iter().enumerate() {
             row = row.child(
                 div()
-                    .h(px(26.))
+                    .h(ui::rem(26.))
                     .pl_2()
                     .pr_1()
                     .flex()
@@ -430,13 +430,13 @@ impl Compose {
                     .rounded(px(ui::RADIUS))
                     .border_1()
                     .border_color(c.border)
-                    .text_size(px(ui::TEXT_SM))
-                    .child(div().max_w(px(220.)).truncate().child(a.filename.clone()))
+                    .text_size(ui::rem(ui::TEXT_SM))
+                    .child(div().max_w(ui::rem(220.)).truncate().child(a.filename.clone()))
                     .child(div().text_color(c.muted_fg).child(size_text(a.size)))
                     .child(
                         div()
                             .id(("compose-remove-file", i))
-                            .size(px(18.))
+                            .size(ui::rem(18.))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -454,10 +454,10 @@ impl Compose {
         };
         Some(row.child(
             div()
-                .h(px(26.))
+                .h(ui::rem(26.))
                 .flex()
                 .items_center()
-                .text_size(px(ui::TEXT_SM))
+                .text_size(ui::rem(ui::TEXT_SM))
                 .text_color(c.muted_fg)
                 .child(status),
         ))
@@ -540,9 +540,9 @@ impl Compose {
         let list = div()
             .id("compose-suggest")
             .absolute()
-            .top(px(30.))
+            .top(ui::rem(30.))
             .left_0()
-            .w(px(380.))
+            .w(ui::rem(380.))
             .py_1()
             .flex()
             .flex_col()
@@ -556,7 +556,7 @@ impl Compose {
                 div()
                     .id(("compose-suggest-item", i))
                     .px_2()
-                    .h(px(28.))
+                    .h(ui::rem(28.))
                     .flex()
                     .items_center()
                     .gap_2()
@@ -576,7 +576,7 @@ impl Compose {
                         d.child(
                             div()
                                 .flex_none()
-                                .text_size(px(ui::TEXT_SM + 1.))
+                                .text_size(ui::rem(ui::TEXT_SM + 1.))
                                 .child(item.name.clone()),
                         )
                     })
@@ -584,7 +584,7 @@ impl Compose {
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(ui::TEXT_SM))
+                            .text_size(ui::rem(ui::TEXT_SM))
                             .text_color(c.muted_fg)
                             .child(item.email.clone()),
                     )
@@ -852,7 +852,8 @@ impl Compose {
         self.reply.as_ref().map(|r| r.thread_id)
     }
 
-    /// Height an inline form needs to show every row and the Send button.
+    /// Height an inline form needs to show every row and the Send button, for
+    /// `ui::rem`.
     /// Keep it in step with `render`.
     pub fn min_height(&self) -> f32 {
         // Title; From, To and Subject; format bar; quote; buttons; padding and border.
@@ -1008,7 +1009,7 @@ impl Compose {
         let c = colors(cx);
         div()
             .flex_none()
-            .h(px(36.))
+            .h(ui::rem(36.))
             .flex()
             .items_center()
             .gap_2()
@@ -1016,9 +1017,9 @@ impl Compose {
             .border_color(c.border)
             .child(
                 div()
-                    .w(px(56.))
+                    .w(ui::rem(56.))
                     .flex_none()
-                    .text_size(px(ui::TEXT_SM))
+                    .text_size(ui::rem(ui::TEXT_SM))
                     .text_color(c.muted_fg)
                     .child(label),
             )
@@ -1106,7 +1107,7 @@ impl Render for Compose {
                     .flex()
                     .flex_col()
                     // Inline the reader's column gives the width and padding.
-                    .when(!inline, |d| d.max_w(px(COLUMN_MAX + 32.)).px_4().pb_4())
+                    .when(!inline, |d| d.max_w(ui::rem(COLUMN_MAX + 32.)).px_4().pb_4())
                     .when(inline, |d| {
                         d.px_3()
                             .pb_3()
@@ -1116,11 +1117,11 @@ impl Render for Compose {
                     })
                     .child(
                         div()
-                            .h(px(if inline { 36. } else { 48. }))
+                            .h(ui::rem(if inline { 36. } else { 48. }))
                             .flex_none()
                             .flex()
                             .items_center()
-                            .text_size(px(if inline { ui::TEXT_LG } else { ui::TEXT_LG + 2. }))
+                            .text_size(ui::rem(if inline { ui::TEXT_LG } else { ui::TEXT_LG + 2. }))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
@@ -1133,7 +1134,7 @@ impl Render for Compose {
                                     .id("compose-from")
                                     // The text lines up with the inputs below.
                                     .ml_1()
-                                    .h(px(26.))
+                                    .h(ui::rem(26.))
                                     .px_1p5()
                                     .flex()
                                     .items_center()
@@ -1172,7 +1173,7 @@ impl Render for Compose {
                                             .px_1()
                                             .rounded(px(ui::RADIUS_SM))
                                             .cursor_pointer()
-                                            .text_size(px(ui::TEXT_SM))
+                                            .text_size(ui::rem(ui::TEXT_SM))
                                             .text_color(c.muted_fg)
                                             .hover(|d| d.bg(c.hover))
                                             .on_click(cx.listener(|this, _, window, cx| {
@@ -1197,7 +1198,7 @@ impl Render for Compose {
                             div()
                                 .flex_none()
                                 .pt_2()
-                                .text_size(px(ui::TEXT_SM))
+                                .text_size(ui::rem(ui::TEXT_SM))
                                 .text_color(c.muted_fg)
                                 .child("Edited outside Tidemail; formatting simplified."),
                         )
@@ -1206,7 +1207,7 @@ impl Render for Compose {
                     .child(
                         div()
                             .flex_1()
-                            .min_h(px(EDITOR_MIN))
+                            .min_h(ui::rem(EDITOR_MIN))
                             .pt_1()
                             .child(
                                 Editor::new(&self.body)
@@ -1215,7 +1216,7 @@ impl Render for Compose {
                                         None => menu,
                                     })
                                     .font_family(font)
-                                    .text_size(px(ui::TEXT_LG))
+                                    .text_size(ui::rem(ui::TEXT_LG))
                                     .h_full(),
                             ),
                     )
@@ -1228,13 +1229,13 @@ impl Render for Compose {
                                 .mt_2()
                                 .self_start()
                                 .px_2()
-                                .h(px(18.))
+                                .h(ui::rem(18.))
                                 .flex()
                                 .items_center()
                                 .rounded(px(ui::RADIUS_SM))
                                 .bg(c.hover)
                                 .cursor_pointer()
-                                .text_size(px(ui::TEXT_SM))
+                                .text_size(ui::rem(ui::TEXT_SM))
                                 .text_color(c.muted_fg)
                                 .hover(|d| d.text_color(c.fg))
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -1264,7 +1265,7 @@ impl Render for Compose {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .h(px(28.))
+                                    .h(ui::rem(28.))
                                     .flex()
                                     .flex_wrap()
                                     .gap_x_3()
@@ -1278,7 +1279,7 @@ impl Render for Compose {
                             .when_some(self.error.clone(), |d, e| {
                                 d.child(
                                     div()
-                                        .text_size(px(ui::TEXT_SM))
+                                        .text_size(ui::rem(ui::TEXT_SM))
                                         .text_color(c.danger)
                                         .child(e),
                                 )

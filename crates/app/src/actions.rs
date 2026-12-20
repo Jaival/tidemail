@@ -33,6 +33,9 @@ actions!(
         Undo,
         Dismiss,
         SyncNow,
+        TextLarger,
+        TextSmaller,
+        TextReset,
         ComposeNew,
         Reply,
         ReplyAll,
@@ -114,6 +117,9 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("g l", "Go to label…"),
     ("F5", "Sync now"),
     ("Ctrl+Z", "Undo"),
+    ("Ctrl+=", "Larger text"),
+    ("Ctrl+-", "Smaller text"),
+    ("Ctrl+0", "Normal text size"),
     // In compose.
     ("Ctrl+Shift+A", "Attach files"),
     ("Ctrl+B", "Bold (in the message text)"),
@@ -211,4 +217,16 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", SuggestAccept, Some(SUGGEST_INPUT)),
         KeyBinding::new("escape", SuggestClose, Some(SUGGEST_INPUT)),
     ]);
+    // Not while a picker or Appearance is open: Appearance edits a copy of
+    // the settings. "+" is its own key on some layouts, Shift+= on others.
+    for context in [CONTEXT, SEARCH_CONTEXT] {
+        let c = Some(context);
+        cx.bind_keys([
+            KeyBinding::new("ctrl-=", TextLarger, c),
+            KeyBinding::new("ctrl-+", TextLarger, c),
+            KeyBinding::new("ctrl-shift-=", TextLarger, c),
+            KeyBinding::new("ctrl--", TextSmaller, c),
+            KeyBinding::new("ctrl-0", TextReset, c),
+        ]);
+    }
 }

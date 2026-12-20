@@ -97,7 +97,7 @@ impl SyncDetails {
             .flex()
             .flex_col()
             .gap(px(4.))
-            .text_size(px(ui::TEXT_SM))
+            .text_size(ui::rem(ui::TEXT_SM))
             .child(
                 div()
                     .flex()
@@ -118,7 +118,7 @@ impl SyncDetails {
                     .flex()
                     .child(
                         div()
-                            .w(px(120.))
+                            .w(ui::rem(120.))
                             .flex_none()
                             .text_color(c.muted_fg)
                             .child(label),
@@ -150,7 +150,7 @@ impl Render for SyncDetails {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &OpenThread, _, cx| this.close(cx)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .w(px(400.))
+            .w(ui::rem(400.))
             .max_h(window.viewport_size().height - px(96.))
             .flex()
             .flex_col()
@@ -165,7 +165,7 @@ impl Render for SyncDetails {
                     .px(px(16.))
                     .pt(px(14.))
                     .pb(px(10.))
-                    .text_size(px(ui::TEXT_LG))
+                    .text_size(ui::rem(ui::TEXT_LG))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Sync details"),
             )
@@ -183,7 +183,7 @@ impl Render for SyncDetails {
                     .when(cards.is_empty(), |d| {
                         d.child(
                             div()
-                                .text_size(px(ui::TEXT_SM))
+                                .text_size(ui::rem(ui::TEXT_SM))
                                 .text_color(c.muted_fg)
                                 .child("No accounts yet."),
                         )

@@ -140,7 +140,7 @@ impl Render for Search {
         let theme = cx.theme();
         div()
             .w_full()
-            .h(px(26.))
+            .h(ui::rem(26.))
             .px_2()
             .flex()
             .items_center()
@@ -148,7 +148,7 @@ impl Render for Search {
             .bg(crate::theme::colors(cx).field)
             .border_1()
             .border_color(theme.input)
-            .text_size(px(ui::TEXT_SM + 1.))
+            .text_size(ui::rem(ui::TEXT_SM + 1.))
             // The input propagates Escape (it has nothing to dismiss).
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
                 this.clear(window, cx);
@@ -322,12 +322,12 @@ impl Render for Results {
                 .child(text)
         };
         let header = div()
-            .h(px(32.))
+            .h(ui::rem(32.))
             .flex_none()
             .px_4()
             .flex()
             .items_center()
-            .text_size(px(ui::TEXT_SM))
+            .text_size(ui::rem(ui::TEXT_SM))
             .text_color(c.muted_fg)
             .child(match self.hits.len() {
                 1 => "1 result".to_string(),
@@ -344,7 +344,7 @@ impl Render for Results {
                 .px_4()
                 .child(
                     div()
-                        .text_size(px(ui::TEXT_SM))
+                        .text_size(ui::rem(ui::TEXT_SM))
                         .text_center()
                         .child("Try from:, to:, label:, has:attachment, before: or after:"),
                 )

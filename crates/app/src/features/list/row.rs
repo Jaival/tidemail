@@ -114,7 +114,7 @@ fn unread_dot(row: &Row, c: &Colors) -> Div {
 fn date(row: &Row, c: &Colors) -> Div {
     div()
         .flex_none()
-        .text_size(px(ui::TEXT_XS))
+        .text_size(ui::rem(ui::TEXT_XS))
         .text_color(if row.unread() { c.fg } else { c.muted_fg })
         .child(format::list_date(row.thread.last_date))
 }
@@ -129,7 +129,7 @@ fn count(row: &Row, c: &Colors) -> Option<Div> {
     (row.thread.message_count > 1).then(|| {
         div()
             .flex_none()
-            .text_size(px(ui::TEXT_XS))
+            .text_size(ui::rem(ui::TEXT_XS))
             .text_color(c.muted_fg)
             .child(row.thread.message_count.to_string())
     })
@@ -140,7 +140,7 @@ fn draft(row: &Row, c: &Colors) -> Option<Div> {
     row.thread.has_draft.then(|| {
         div()
             .flex_none()
-            .text_size(px(ui::TEXT_XS))
+            .text_size(ui::rem(ui::TEXT_XS))
             .font_weight(FontWeight::MEDIUM)
             .text_color(c.danger)
             .child("Draft")
@@ -153,16 +153,16 @@ fn project(row: &Row, c: &Colors) -> Option<Div> {
     Some(
         div()
             .flex_none()
-            .max_w(px(120.))
+            .max_w(ui::rem(120.))
             .truncate()
             .px(px(5.))
-            .h(px(16.))
+            .h(ui::rem(16.))
             .flex()
             .items_center()
             .rounded(px(ui::RADIUS_SM))
             .border_1()
             .border_color(c.border)
-            .text_size(px(ui::TEXT_XS))
+            .text_size(ui::rem(ui::TEXT_XS))
             .text_color(c.muted_fg)
             .child(name.to_owned()),
     )
@@ -205,7 +205,7 @@ fn two_line(row: &Row, height: f32, c: &Colors) -> Div {
     let line2 = div()
         .flex()
         .min_w_0()
-        .text_size(px(ui::TEXT_SM))
+        .text_size(ui::rem(ui::TEXT_SM))
         .child(
             div()
                 .flex_none()
@@ -242,7 +242,7 @@ fn one_line(row: &Row, height: f32, c: &Colors) -> Div {
         d.child(unread_dot(row, c))
             .child(
                 div()
-                    .w(px(168.))
+                    .w(ui::rem(168.))
                     .flex_none()
                     .truncate()
                     .font_weight(row.weight())
@@ -297,7 +297,7 @@ fn content(row: &Row, height: f32, c: &Colors, build: impl FnOnce(Div) -> Div) -
                 div()
                     .absolute()
                     .left(px(2.))
-                    .top(px(6.))
+                    .top(ui::rem(6.))
                     .bottom(px(6.))
                     .w(px(2.))
                     .rounded(px(1.))
@@ -305,7 +305,7 @@ fn content(row: &Row, height: f32, c: &Colors, build: impl FnOnce(Div) -> Div) -
             )
         });
     div()
-        .h(px(height))
+        .h(ui::rem(height))
         .w_full()
         .px(px(6.))
         .py(px(1.))

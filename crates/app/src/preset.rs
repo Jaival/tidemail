@@ -54,10 +54,10 @@ const READER_MIN: f32 = 420.0;
 const LIST_MIN: f32 = 280.0;
 
 impl PresetSpec {
-    /// Width of the list pane in a window `viewport` px wide: a narrow window
-    /// takes it from the list first.
-    pub fn list_width_in(&self, viewport: f32) -> f32 {
-        (viewport - self.nav_width - READER_MIN).clamp(LIST_MIN, self.list_width)
+    /// Width of the list pane in a window `viewport` px wide, at text size
+    /// `scale`: a narrow window takes it from the list first.
+    pub fn list_width_in(&self, viewport: f32, scale: f32) -> f32 {
+        (viewport - self.nav_width * scale - READER_MIN).clamp(LIST_MIN, self.list_width * scale)
     }
 }
 
@@ -169,7 +169,7 @@ mod tests {
 
     #[test]
     fn a_narrow_window_takes_width_from_the_list() {
-        let width = |viewport| TIDE.list_width_in(viewport);
+        let width = |viewport| TIDE.list_width_in(viewport, 1.);
         assert_eq!(width(900.), 280.);
         assert_eq!(width(1000.), 372.);
         assert_eq!(width(1028.), 400.);

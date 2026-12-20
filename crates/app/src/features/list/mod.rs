@@ -77,9 +77,10 @@ impl ThreadList {
         }
     }
 
-    /// Row height of the active preset.
+    /// Row height of the active preset at the current text size.
     pub fn row_height(&self, cx: &App) -> f32 {
-        self.state.read(cx).spec().row_height
+        let s = self.state.read(cx);
+        s.spec().row_height * s.settings.text_scale()
     }
 
     /// Another page exists beyond the loaded rows.

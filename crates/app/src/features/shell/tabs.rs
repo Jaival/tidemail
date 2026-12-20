@@ -22,7 +22,8 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
         let target = nav::nav(&nav.view.label_key, account_filter, nav.title.clone());
         div()
             .id(SharedString::from(format!("tab-{}", nav.view.label_key)))
-            .h(px(26.))
+            .flex_none()
+            .h(ui::rem(26.))
             .px_2p5()
             .flex()
             .items_center()
@@ -57,7 +58,8 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
         let color = if a.signed_out { color.opacity(0.4) } else { color };
         div()
             .id(("acct", id as u64))
-            .size(px(20.))
+            .flex_none()
+            .size(ui::rem(20.))
             .flex()
             .items_center()
             .justify_center()
@@ -85,7 +87,8 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
     };
     let projects_tab = div()
         .id("tab-projects")
-        .h(px(26.))
+        .flex_none()
+        .h(ui::rem(26.))
         .px_2p5()
         .flex()
         .items_center()
@@ -102,13 +105,16 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
 
     div()
         .flex()
-        .flex_none()
+        // Large text in a narrow window: the last tabs are cut off, not the
+        // search box and the window buttons.
+        .min_w_0()
+        .overflow_hidden()
         .items_center()
         .gap_1()
         .children(tabs)
         .child(projects_tab)
-        .child(div().w(px(12.)))
+        .child(div().flex_none().w(ui::rem(12.)))
         .children(dots)
-        .child(div().w(px(12.)))
+        .child(div().flex_none().w(ui::rem(12.)))
         .child(ui::key_hint(&["g", "l"], "Labels", cx))
 }

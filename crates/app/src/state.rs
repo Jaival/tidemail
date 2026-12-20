@@ -1368,6 +1368,16 @@ impl AppState {
         }
     }
 
+    /// Text size in percent, from `TEXT_SIZES`.
+    pub fn set_text_size(&mut self, percent: u32, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.text_size != percent {
+            self.settings.text_size = percent;
+            crate::theme::apply(&self.settings, window, cx);
+            self.save_settings(cx);
+            window.refresh();
+        }
+    }
+
     /// Replace the settings (the Appearance overlay: unsaved while it
     /// previews, saved on Done). The caller has applied the theme already.
     pub fn set_settings(&mut self, settings: Settings, save: bool, cx: &mut Context<Self>) {

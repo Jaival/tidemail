@@ -16,7 +16,7 @@ use gpui_kit::{prelude::FluentBuilder, *};
 use crate::{
     actions::OpenThread,
     fonts::{FontInfo, Fonts, CODE_FONTS, UI_FONTS},
-    settings::{ColorChoice, Settings, ThemePref},
+    settings::{ColorChoice, Settings, ThemePref, TEXT_SIZES},
     state::{AppState, Overlay},
     theme::{
         self, colors,
@@ -245,7 +245,7 @@ impl Appearance {
             .child(
                 div()
                     .px(px(2.))
-                    .text_size(px(ui::TEXT_SM))
+                    .text_size(ui::rem(ui::TEXT_SM))
                     .text_color(if on { ui.fg } else { ui.muted_fg })
                     .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
                     .truncate()
@@ -313,7 +313,7 @@ impl Appearance {
                 div()
                     .id(("appearance-swatch", ix))
                     .flex_1()
-                    .h(px(26.))
+                    .h(ui::rem(26.))
                     .rounded(px(ui::RADIUS))
                     .bg(rgb(derive::swatch(hue)))
                     .border_2()
@@ -392,6 +392,14 @@ impl Appearance {
         crate::fonts::register_all(cx);
         let c = *colors(cx);
         let f = Fonts::from_settings(&self.draft);
+        let size = self.draft.text_size;
+        let text_size = segments(
+            TEXT_SIZES.map(|n| (SharedString::from(format!("{n} %")), n == size)),
+            "appearance-text-size",
+            &c,
+            cx,
+            |this, ix, w, cx| this.edit(|s| s.text_size = TEXT_SIZES[ix], w, cx),
+        );
         let chips = |id: &'static str,
                          list: &'static [FontInfo],
                          chosen: &'static FontInfo,
@@ -406,7 +414,7 @@ impl Appearance {
                     let chip = div()
                         .id((id, ix))
                         .w_full()
-                        .h(px(30.))
+                        .h(ui::rem(30.))
                         .px(px(10.))
                         .flex()
                         .items_center()
@@ -436,6 +444,7 @@ impl Appearance {
             .flex()
             .flex_col()
             .gap(px(14.))
+            .child(section("Text size", &c).child(text_size))
             .child(section("Interface font", &c).child(ui_chips))
             .child(section("Code font", &c).child(code_chips))
             .child(
@@ -473,7 +482,7 @@ impl Appearance {
 fn section(title: &'static str, c: &Colors) -> Div {
     div().flex().flex_col().gap(px(6.)).child(
         div()
-            .text_size(px(ui::TEXT_XS))
+            .text_size(ui::rem(ui::TEXT_XS))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(c.muted_fg)
             .child(title),
@@ -498,7 +507,7 @@ fn grid(mut items: Vec<AnyElement>, n: usize) -> Div {
 
 /// A segmented control; `on_pick` gets the index.
 fn segments<const N: usize>(
-    items: [(&'static str, bool); N],
+    items: [(impl Into<SharedString>, bool); N],
     id: &'static str,
     c: &Colors,
     cx: &mut Context<Appearance>,
@@ -514,12 +523,12 @@ fn segments<const N: usize>(
             div()
                 .id((id, ix))
                 .flex_1()
-                .h(px(26.))
+                .h(ui::rem(26.))
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(px(ui::RADIUS_SM))
-                .text_size(px(ui::TEXT_SM))
+                .text_size(ui::rem(ui::TEXT_SM))
                 .cursor_pointer()
                 .when(on, |d| {
                     d.bg(c.selection)
@@ -528,7 +537,7 @@ fn segments<const N: usize>(
                 })
                 .when(!on, |d| d.text_color(c.muted_fg).hover(|s| s.bg(c.hover)))
                 .on_click(cx.listener(move |this, _, w, cx| on_pick(this, ix, w, cx)))
-                .child(label)
+                .child(label.into())
         }))
 }
 
@@ -546,7 +555,7 @@ fn sample(f: &Fonts, c: &Colors) -> impl IntoElement {
         .border_color(c.border)
         .child(
             div()
-                .h(px(56.))
+                .h(ui::rem(56.))
                 .px(px(12.))
                 .flex()
                 .gap(px(10.))
@@ -568,7 +577,7 @@ fn sample(f: &Fonts, c: &Colors) -> impl IntoElement {
                         )
                         .child(
                             div()
-                                .text_size(px(ui::TEXT_SM))
+                                .text_size(ui::rem(ui::TEXT_SM))
                                 .text_color(c.muted_fg)
                                 .truncate()
                                 .child("Re: Werkstudent interview on Thursday · room 2.14"),
@@ -577,7 +586,7 @@ fn sample(f: &Fonts, c: &Colors) -> impl IntoElement {
         )
         .child(
             div()
-                .text_size(px(ui::TEXT_XL))
+                .text_size(ui::rem(ui::TEXT_XL))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(c.fg)
                 .child("Your order #40412 has shipped"),
@@ -589,7 +598,7 @@ fn sample(f: &Fonts, c: &Colors) -> impl IntoElement {
                 .rounded(px(ui::RADIUS))
                 .bg(c.chrome)
                 .font_family(f.code().family)
-                .text_size(px(ui::TEXT_SM))
+                .text_size(ui::rem(ui::TEXT_SM))
                 .text_color(c.fg)
                 .whitespace_nowrap()
                 .overflow_hidden()
@@ -625,7 +634,8 @@ impl Render for Appearance {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &OpenThread, w, cx| this.done(w, cx)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .w(px(600.))
+            .w(ui::rem(600.))
+            .max_w_full()
             .max_h(max_h)
             .flex()
             .flex_col()
@@ -649,13 +659,13 @@ impl Render for Appearance {
                             .gap(px(2.))
                             .child(
                                 div()
-                                    .text_size(px(ui::TEXT_LG))
+                                    .text_size(ui::rem(ui::TEXT_LG))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child("Appearance"),
                             )
                             .child(
                                 div()
-                                    .text_size(px(ui::TEXT_SM))
+                                    .text_size(ui::rem(ui::TEXT_SM))
                                     .text_color(c.muted_fg)
                                     .child("One choice for dark mode and one for light. System follows Windows."),
                             ),
@@ -686,7 +696,7 @@ impl Render for Appearance {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(ui::TEXT_SM))
+                            .text_size(ui::rem(ui::TEXT_SM))
                             .text_color(c.muted_fg)
                             .child(note),
                     )

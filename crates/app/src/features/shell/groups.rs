@@ -21,7 +21,7 @@ pub fn render(state: &Entity<AppState>, keys: bool, cx: &App) -> Option<Div> {
         let state = state.clone();
         div()
             .id(group.key())
-            .h(px(26.))
+            .h(ui::rem(26.))
             .flex_none()
             .px_2()
             .flex()
