@@ -124,9 +124,28 @@ pub fn size(bytes: u32) -> String {
     }
 }
 
+/// The reader's line while an attachment downloads.
+/// No number before the first bytes: Gmail can take a while to answer.
+pub fn download_text(name: &str, received: u64, size: u32) -> String {
+    if received == 0 {
+        return format!("Downloading {name}…");
+    }
+    let percent = (received * 100 / u64::from(size.max(1))).min(99);
+    format!("Downloading {name} {percent} %")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn download_text_shows_a_percent_once_bytes_arrive() {
+        assert_eq!(download_text("a.pdf", 0, 200), "Downloading a.pdf…");
+        assert_eq!(download_text("a.pdf", 50, 200), "Downloading a.pdf 25 %");
+        // The count is of the encoded answer, a little over the size.
+        assert_eq!(download_text("a.pdf", 203, 200), "Downloading a.pdf 99 %");
+        assert_eq!(download_text("a.pdf", 5, 0), "Downloading a.pdf 99 %");
+    }
 
     #[test]
     fn swap_script_embeds_the_body_as_a_js_string() {

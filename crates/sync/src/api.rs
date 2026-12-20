@@ -18,6 +18,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -183,7 +184,13 @@ pub trait GmailApi: Send + Sync {
         page_token: Option<&str>,
     ) -> ApiResult<IdPage>;
     async fn get_messages(&self, ids: &[String], format: Format) -> ApiResult<Vec<RemoteMessage>>;
-    async fn get_attachment(&self, message_id: &str, attachment_id: &str) -> ApiResult<Vec<u8>>;
+    /// `received` counts the bytes that have arrived, for progress.
+    async fn get_attachment(
+        &self,
+        message_id: &str,
+        attachment_id: &str,
+        received: &AtomicU64,
+    ) -> ApiResult<Vec<u8>>;
     async fn list_history(
         &self,
         start_history_id: &str,

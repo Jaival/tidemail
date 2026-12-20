@@ -8,9 +8,17 @@ mod text;
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+    time::Duration,
 };
 
-use futures::StreamExt;
+use futures::{
+    future::{select, Either},
+    StreamExt,
+};
 use gpui_kit::component::{tooltip::Tooltip, ActiveTheme};
 use gpui_kit::{prelude::FluentBuilder, *};
 use tidemail_db::{
@@ -36,6 +44,8 @@ use text::TextBody;
 const STRIP_INSET: f32 = 8.0;
 /// Below this window height a reply hides the message strip, in px.
 const STRIP_WITH_REPLY: f32 = 760.0;
+/// How often a running download shows its progress.
+const PROGRESS: Duration = Duration::from_millis(200);
 /// Widest the message column gets, in px.
 const COLUMN_MAX: f32 = 760.0;
 
@@ -483,11 +493,31 @@ impl Reader {
         });
     }
 
-    fn open_attachment(&mut self, id: i64, name: &str, cx: &mut Context<Self>) {
+    fn open_attachment(&mut self, id: i64, name: String, size: u32, cx: &mut Context<Self>) {
         let engine = self.state.read(cx).engine.clone();
-        self.notice = Some(format!("Downloading {name}…").into());
+        self.notice = Some(page::download_text(&name, 0, size).into());
+        let message = self.expanded;
         self.download = Some(cx.spawn(async move |this, cx| {
-            let result = engine.download_attachment(id).await;
+            let received = Arc::new(AtomicU64::default());
+            let mut download = std::pin::pin!(engine.download_attachment(id, received.clone()));
+            let result = loop {
+                let tick = cx.background_executor().timer(PROGRESS);
+                match select(download.as_mut(), tick).await {
+                    Either::Left((result, _)) => break result,
+                    Either::Right(_) => {
+                        let text = page::download_text(&name, received.load(Ordering::Relaxed), size);
+                        let _ = this.update(cx, |this, cx| {
+                            // Not under another message the user went to.
+                            if this.expanded == message
+                                && this.notice.as_ref().is_none_or(|n| *n != text)
+                            {
+                                this.notice = Some(text.into());
+                                cx.notify();
+                            }
+                        });
+                    }
+                }
+            };
             let _ = this.update(cx, |this, cx| {
                 this.notice = match result {
                     Ok(path) if runs_code(&path) => {
@@ -881,7 +911,7 @@ impl Reader {
                         .flex_wrap()
                         .gap_2()
                         .children(attachments.into_iter().map(|a| {
-                            let (id, name) = (a.id, a.filename.clone());
+                            let (id, name, size) = (a.id, a.filename.clone(), a.size);
                             div()
                                 .id(("att", id as usize))
                                 .h(px(26.))
@@ -896,7 +926,7 @@ impl Reader {
                                 .hover(|d| d.bg(c.hover))
                                 .text_size(px(ui::TEXT_SM))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.open_attachment(id, &name, cx)
+                                    this.open_attachment(id, name.clone(), size, cx)
                                 }))
                                 .child(ui::icon("icons/tide-attach.svg", 14., c.muted_fg))
                                 .child(a.filename.clone())

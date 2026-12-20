@@ -3,7 +3,7 @@
 //! need a shared WAL file; `:memory:` cannot be shared).
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -1370,11 +1370,13 @@ async fn download_attachment_saves_file_once() {
             |r| r.get(0),
         )
         .unwrap();
-    let p = h.engine.download_attachment(id).await.unwrap();
+    let received = Arc::new(AtomicU64::default());
+    let p = h.engine.download_attachment(id, received.clone()).await.unwrap();
+    assert_eq!(received.load(Ordering::Relaxed), b"bytes-of-att3".len() as u64);
     assert_eq!(std::fs::read(&p).unwrap(), b"bytes-of-att3");
     assert!(p.starts_with(&h.dir));
     let fetches = h.gmail.st().attachment_fetches;
-    let again = h.engine.download_attachment(id).await.unwrap();
+    let again = h.engine.download_attachment(id, Arc::default()).await.unwrap();
     assert_eq!(again, p);
     assert_eq!(h.gmail.st().attachment_fetches, fetches);
     let stored: String =
@@ -1411,8 +1413,8 @@ async fn same_name_attachments_get_separate_files() {
         .unwrap();
         ids.push(id);
     }
-    let a = h.engine.download_attachment(ids[0]).await.unwrap();
-    let b = h.engine.download_attachment(ids[1]).await.unwrap();
+    let a = h.engine.download_attachment(ids[0], Arc::default()).await.unwrap();
+    let b = h.engine.download_attachment(ids[1], Arc::default()).await.unwrap();
     assert_ne!(a, b);
     assert_eq!(std::fs::read(&a).unwrap(), b"first");
     assert_eq!(std::fs::read(&b).unwrap(), b"second");
@@ -2524,7 +2526,7 @@ async fn sign_out_with_delete_removes_downloaded_files() {
     let id: i64 =
         h.ro.query_row("SELECT id FROM attachments WHERE filename = 'report.pdf'", [], |r| r.get(0))
             .unwrap();
-    let path = h.engine.download_attachment(id).await.unwrap();
+    let path = h.engine.download_attachment(id, Arc::default()).await.unwrap();
     assert!(path.exists());
     h.engine.sign_out(1, false).await.unwrap();
     assert!(!path.exists());

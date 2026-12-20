@@ -2,7 +2,10 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 
@@ -325,8 +328,11 @@ async fn typed_calls_parse_fixtures() {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"size": 2, "data": "aGk"})))
         .mount(&server)
         .await;
-    let a = c.get_attachment("m1", "a1").await.unwrap();
+    let received = AtomicU64::default();
+    let a = c.get_attachment("m1", "a1", &received).await.unwrap();
     assert_eq!(decode_base64url(&a.data).unwrap(), b"hi");
+    // 3/4 of the 23 bytes of JSON.
+    assert_eq!(received.load(Ordering::Relaxed), 17);
 
     Mock::given(method("GET")).and(path(format!("{api}/history")))
         .and(query_param("startHistoryId", "100"))

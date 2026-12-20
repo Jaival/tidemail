@@ -27,6 +27,7 @@ mod tests;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -565,12 +566,16 @@ impl Engine {
     }
 
     /// Download to the attachment cache (with Mark-of-the-Web); returns the path.
-    pub async fn download_attachment(&self, attachment_id: i64) -> Result<PathBuf> {
+    pub async fn download_attachment(
+        &self,
+        attachment_id: i64,
+        received: Arc<AtomicU64>,
+    ) -> Result<PathBuf> {
         let inner = self.inner.clone();
         inner
             .handle
             .clone()
-            .spawn(async move { inner.download_attachment(attachment_id).await })
+            .spawn(async move { inner.download_attachment(attachment_id, &received).await })
             .await
             .map_err(|e| Error::NotFound(e.to_string()))?
     }
@@ -616,7 +621,7 @@ impl Inner {
         self.fresh_keys.lock().expect("lock").insert(key.to_owned());
         let mut out = Vec::new();
         for (id, filename, mime) in list {
-            let cached = self.download_attachment(id).await?;
+            let cached = self.download_attachment(id, &AtomicU64::default()).await?;
             let data = std::fs::read(&cached)?;
             out.push(files::write_in(&self.data_dir(), key, &filename, &mime, &data)?);
         }
@@ -980,7 +985,11 @@ impl Inner {
         Ok(revoke)
     }
 
-    async fn download_attachment(&self, attachment_id: i64) -> Result<PathBuf> {
+    async fn download_attachment(
+        &self,
+        attachment_id: i64,
+        received: &AtomicU64,
+    ) -> Result<PathBuf> {
         struct Row {
             account_id: i64,
             message_id: i64,
@@ -1030,7 +1039,7 @@ impl Inner {
                     let conn = self.fg();
                     self.api_for(&conn, account_id)?
                 };
-                api.get_attachment(&msg_gmail, &att).await?
+                api.get_attachment(&msg_gmail, &att, received).await?
             }
             (None, None) => {
                 return Err(Error::NotFound(format!("attachment {attachment_id} data")))
