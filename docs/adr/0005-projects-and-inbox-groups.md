@@ -93,6 +93,8 @@ most 10,000 labels.
 - A rule sends a sender or a domain to a project. Only a rule the user confirmed
   acts without asking. A sender rule wins over a domain rule. A rule never moves
   a thread that is already in a project.
+- Rules act on mail that arrives after the last sync, also when Gmail's history
+  has expired (decided 2026-12-19). Old mail from a backfill is not sorted.
 - After a thread is put in a project, the toast offers "Always for this sender".
   Accepting also adds the sender's stored threads, after showing their number.
 - A suggestion ("Add to <project>?" in the reader header) appears when the sender
