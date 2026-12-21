@@ -11,6 +11,14 @@ Tidemail is a local-first Gmail client for Windows 11. Mailbox reads use one loc
 - Run the benchmarks: `cargo build --release -p tidemail -p tidemail-bench`, then `target\release\bench-all.exe --db bench.db`. It runs the Rust bench, then the release app 3 times with `--bench` on a copy of the database (cold launch, j/k open to paint, scrolling). Add `--skip-app` for the Rust part only.
 - `vendor/gpui-pre-windows` is `gpui-pre-windows` 0.3.11 with two changes: `vendor/gpui-pre-windows-parallel-dx.patch` (DirectX devices are created on a thread while DirectWrite starts) and `vendor/gpui-pre-windows-dcomp-not-topmost.patch` (the DirectComposition target is not topmost, so the reader WebView2 window draws above GPUI). Re-apply both when upgrading GPUI.
 
+## Installer
+
+1. Install Inno Setup 6: `winget install JRSoftware.InnoSetup`.
+2. Build the app: `cargo build --release -p tidemail`.
+3. Build the installer: `& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer\tidemail.iss`. If Inno Setup is installed for all users, it is under `${env:ProgramFiles(x86)}` instead.
+
+The result is `target\installer\tidemail-setup-<version>.exe`. It installs for the current user in `%LOCALAPPDATA%\Programs\Tidemail`, without admin rights. To update, run a newer installer. An update or uninstall keeps the mailbox and settings in `%LOCALAPPDATA%\Tidemail`. The installer is not signed, so SmartScreen can show a warning. The PC needs the Visual C++ runtime and the WebView2 Runtime.
+
 ## Local data and Windows Defender
 
 Tidemail stores its database and cached attachments under `%LOCALAPPDATA%\Tidemail`. No telemetry, auto-update, or code signing is used. Errors are written to `tidemail.log` in the same folder (when Tidemail is not started from a terminal).

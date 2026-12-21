@@ -11,6 +11,8 @@ Phase 4 (inbox groups, projects; ADR 0005) is built. History up to 2026-12-16 (P
 - Plan 014 DONE 2026-12-19: the OAuth app is In production and sync works 8 days later without a new sign-in.
 - PR #22, merged 2026-12-20: project rules also apply after a full id diff (history expired), to mail newer than `last_sync_at` (`full_diff` in `crates/sync/src/syncer.rs`). Old mail from a backfill is not sorted, by decision (ADR 0005).
 - PR #23, merged 2026-12-20: both sign-out choices revoke the grant at Google (`revoke` in `crates/gmail/src/auth.rs`), which also signs out the account's other PCs (ADR 0004). "Sign out and delete" removes the token before the mail. Checked by the user with a real account. Not checked: the offline toast on screen.
+- Attachment download percentage: PR #26, merged 2026-12-20. Not yet checked with a large download from real Gmail.
+- Installer (`installer/tidemail.iss`, Inno Setup 6, per user; steps in `README.md`). Tested on fake mail: install, update, uninstall, and the block while Tidemail runs. Not cross-checked (reviewer limit reached).
 
 ## Next
 

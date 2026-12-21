@@ -41,6 +41,12 @@ pub fn acquire(db: &Path) -> Instance {
         unsafe { CreateMutexW(std::ptr::null(), 0, wide(&format!(r"Local\{id}")).as_ptr()) };
     let exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
     if mutex.is_null() || !exists {
+        // The installer waits while this one exists (`AppMutex` in
+        // installer/tidemail.iss). Never closed, as above.
+        #[cfg(not(debug_assertions))]
+        unsafe {
+            CreateMutexW(std::ptr::null(), 0, wide("TidemailRunning").as_ptr())
+        };
         return Instance::First { pipe };
     }
     // The first instance may still be starting; its pipe appears within a moment.
