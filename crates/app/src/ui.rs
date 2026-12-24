@@ -15,6 +15,11 @@ pub const RADIUS_SM: f32 = 4.0;
 pub const RADIUS: f32 = 6.0;
 pub const RADIUS_LG: f32 = 10.0;
 
+/// Widest the column of the reader and of a new message gets, in px at 100 %.
+pub const COLUMN_MAX: f32 = 760.0;
+/// From the edge of the [`sheet`] to that column, in px.
+pub const SHEET_PAD: f32 = 24.0;
+
 /// Text sizes in px at 100 % (use them through [`rem`]).
 pub const TEXT_XS: f32 = 11.0;
 pub const TEXT_SM: f32 = 12.0;
@@ -109,7 +114,7 @@ pub fn key(k: &'static str, c: &Colors) -> Div {
         .justify_center()
         .rounded(px(RADIUS_SM))
         .border_1()
-        .border_color(c.border)
+        .border_color(c.line)
         .text_size(rem(TEXT_XS))
         .text_color(c.fg)
         .child(k)
@@ -227,7 +232,7 @@ pub fn button(
         .when(primary, |d| d.bg(c.accent).text_color(c.accent_fg))
         .when(!primary, |d| {
             d.border_1()
-                .border_color(c.border)
+                .border_color(c.line)
                 .hover(|s| s.bg(c.hover))
         })
         .child(label.into())
@@ -268,6 +273,16 @@ pub fn panel(id: impl Into<ElementId>, c: &Colors) -> Stateful<Div> {
         .text_color(c.fg)
         .shadow_lg()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+/// The surface of the open mail, a new message or the reader's empty state.
+/// It fills its parent.
+pub fn sheet(c: &Colors) -> Div {
+    div()
+        .size_full()
+        .rounded(px(RADIUS_LG))
+        .bg(c.sheet)
+        .when(c.sheet_is_window(), |d| d.border_1().border_color(c.line))
 }
 
 /// Empty state of a pane: a title and one line under it, in the middle.

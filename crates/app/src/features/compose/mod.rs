@@ -77,8 +77,6 @@ pub const SUGGEST_CONTEXT: &str = "TidemailSuggest";
 const AUTOSAVE: Duration = Duration::from_millis(500);
 /// Spell check this long after the last change.
 const SPELL_DELAY: Duration = Duration::from_millis(300);
-/// Widest the form gets, like the reader column.
-const COLUMN_MAX: f32 = 760.0;
 /// Three lines of body text.
 const EDITOR_MIN: f32 = 72.0;
 /// Gmail's limit for attached files (`tidemail_sync` checks it again).
@@ -429,7 +427,7 @@ impl Compose {
                     .gap_2()
                     .rounded(px(ui::RADIUS))
                     .border_1()
-                    .border_color(c.border)
+                    .border_color(c.line)
                     .text_size(ui::rem(ui::TEXT_SM))
                     .child(div().max_w(ui::rem(220.)).truncate().child(a.filename.clone()))
                     .child(div().text_color(c.muted_fg).child(size_text(a.size)))
@@ -1011,7 +1009,7 @@ impl Compose {
             .items_center()
             .gap_2()
             .border_b_1()
-            .border_color(c.border)
+            .border_color(c.line)
             .child(
                 div()
                     .w(ui::rem(56.))
@@ -1104,13 +1102,17 @@ impl Render for Compose {
                     .flex()
                     .flex_col()
                     // Inline the reader's column gives the width and padding.
-                    .when(!inline, |d| d.max_w(ui::rem(COLUMN_MAX + 32.)).px_4().pb_4())
+                    .when(!inline, |d| {
+                        d.max_w(ui::rem(ui::COLUMN_MAX + 2. * ui::SHEET_PAD))
+                            .px(px(ui::SHEET_PAD))
+                            .pb_4()
+                    })
                     .when(inline, |d| {
                         d.px_3()
                             .pb_3()
                             .rounded(px(ui::RADIUS))
                             .border_1()
-                            .border_color(c.border)
+                            .border_color(c.line)
                     })
                     .child(
                         div()

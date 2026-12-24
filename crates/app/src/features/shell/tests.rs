@@ -106,6 +106,40 @@ fn shell_focused(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
     shell.update_in(cx, |s, window, _| s.focus.is_focused(window))
 }
 
+/// Gaps around the sheet: left, right and bottom, in px.
+fn sheet_gaps(cx: &mut VisualTestContext) -> (f32, f32, f32) {
+    let window = cx.update(|window, _| window.viewport_size());
+    let sheet = cx.debug_bounds("sheet").expect("sheet drawn");
+    (
+        sheet.left().into(),
+        (window.width - sheet.right()).into(),
+        (window.height - sheet.bottom()).into(),
+    )
+}
+
+#[gpui_kit::test]
+fn the_sheet_stands_free_of_the_window_edges(cx: &mut TestAppContext) {
+    let (_, cx) = shell(Preset::Tide, cx);
+    // The empty state, an open thread and a new message share it.
+    let (_, right, bottom) = sheet_gaps(cx);
+    assert_eq!((right, bottom), (8., 8.));
+    for key in ["j", "c"] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        let (_, right, bottom) = sheet_gaps(cx);
+        assert_eq!((right, bottom), (8., 8.), "after {key}");
+    }
+}
+
+#[gpui_kit::test]
+fn command_reads_on_a_sheet_above_the_hint_bar(cx: &mut TestAppContext) {
+    let (_, cx) = shell(Preset::Command, cx);
+    assert!(cx.debug_bounds("sheet").is_none(), "the list has no sheet");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(sheet_gaps(cx), (8., 8., 30.));
+}
+
 /// One overlay of each kind of view, and pickers with and without a thread.
 fn overlays() -> Vec<Overlay> {
     let (thread_id, account_id) = (3, 1);

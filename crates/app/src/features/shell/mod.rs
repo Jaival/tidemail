@@ -40,6 +40,8 @@ use crate::{
 /// List width from which "Mark all read" and "Archive all" fit beside the
 /// inbox tabs.
 const MARK_ALL_MIN: f32 = 380.0;
+/// From the sheet to the window's edges, in px.
+const SHEET_GAP: f32 = 8.0;
 
 /// The view of the top overlay.
 enum Open {
@@ -530,7 +532,7 @@ impl Render for Shell {
             .size_full()
             .flex()
             .flex_col()
-            .bg(c.bg)
+            .bg(c.window)
             .text_color(c.fg)
             .font_family(theme.font_family.clone())
             .text_size(theme.font_size)
@@ -731,7 +733,7 @@ impl Shell {
         // Command: the input replaces the tabs while it has focus or a query is active.
         let search_open = self.search.read(cx).active || self.search.read(cx).focused;
         let tabs = s.spec().nav == NavStyle::Tabs && !search_open;
-        TitleBar::new().h(ui::rem(34.)).child(
+        TitleBar::new().h(ui::rem(34.)).bg(c.window).border_b_0().child(
             div()
                 .flex_1()
                 .min_w_0()
@@ -808,7 +810,7 @@ impl Shell {
                                 .items_center()
                                 .rounded(px(ui::RADIUS_SM))
                                 .border_1()
-                                .border_color(c.border)
+                                .border_color(c.line)
                                 .text_size(ui::rem(ui::TEXT_XS))
                                 .text_color(c.muted_fg)
                                 .child("Ended"),
@@ -835,7 +837,7 @@ impl Shell {
                         .cursor_pointer()
                         .text_size(ui::rem(ui::TEXT_SM))
                         .text_color(c.muted_fg)
-                        .hover(|d| d.bg(c.border).text_color(c.fg))
+                        .hover(|d| d.bg(c.hover).text_color(c.fg))
                         .on_click(|_, window, cx| {
                             window.dispatch_action(Box::new(MarkAllRead), cx)
                         })
@@ -855,13 +857,14 @@ impl Shell {
         let spec = s.spec();
         let c = colors(cx);
         let searching = self.search.read(cx).active;
+        let sheet = |view: AnyView| ui::sheet(c).debug_selector(|| "sheet".into()).child(view);
         let row = div().flex_1().min_h_0().flex();
         if spec.reader == ReaderPlacement::Replace {
             // Command: one pane; the reader replaces the list while reading.
             let compose = self.compose_in_pane(cx);
             return row.child(div().size_full().map(|d| match (compose, s.reading, searching) {
-                (Some(compose), ..) => d.child(compose),
-                (None, true, _) => d.child(self.reader.clone()),
+                (Some(compose), ..) => d.px(px(SHEET_GAP)).child(sheet(compose.into())),
+                (None, true, _) => d.px(px(SHEET_GAP)).child(sheet(self.reader.clone().into())),
                 (None, false, true) => d.child(self.search.read(cx).results.clone()),
                 (None, false, false) => match groups::render(&self.state, true, cx) {
                     Some(tabs) => d
@@ -888,9 +891,6 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .relative()
-                .bg(c.bg)
-                .border_x_1()
-                .border_color(c.border)
                 .when(!searching, |d| d.child(self.list_header(list_width, cx)))
                 .child(
                     div()
@@ -920,11 +920,12 @@ impl Shell {
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .bg(c.bg)
-                .map(|d| match self.compose_in_pane(cx) {
-                    Some(compose) => d.child(compose),
-                    None => d.child(self.reader.clone()),
-                }),
+                .pr(px(SHEET_GAP))
+                .pb(px(SHEET_GAP))
+                .child(sheet(match self.compose_in_pane(cx) {
+                    Some(compose) => compose.into(),
+                    None => self.reader.clone().into(),
+                })),
         )
     }
 
@@ -976,9 +977,6 @@ impl Shell {
             .flex()
             .items_center()
             .gap_4()
-            .bg(c.chrome)
-            .border_t_1()
-            .border_color(c.border)
             .map(|d| match self.toast_content(false, cx) {
                 // Toasts take the place of the hints (never over the webview).
                 Some(t) => d.child(t),
