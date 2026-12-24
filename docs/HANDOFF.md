@@ -20,11 +20,11 @@ Phase 4 (inbox groups, projects; ADR 0005) is built. History up to 2026-12-16 (P
   2. PR #40 `mail-content` (base `main`): what the reader, replies and drafts show.
   3. PR #41 `sync-and-sign-in` (base `safe-sending`): sync, sign-in and opened messages after a failure. Has slice 1 (engine) of `plans/025-sync.md`.
   4. PR #43 `projects-and-accounts` (base `sync-and-sign-in`): project renames, files of deleted accounts, an error box at a failed start.
-  5. `clean-up` (base `projects-and-accounts`): test folders, the editor spike, old comments, search snippets without HTML.
+  5. PR #44 `clean-up` (base `projects-and-accounts`): test folders, the editor spike, old comments, search snippets without HTML.
 
 ## Next
 
-- Merge #39, #41, #43 and `clean-up` in this order; #40 at any time. Then try them with the real mailbox: send, reply, draft, project rename, sign-out.
+- Merge #39, #41, #43 and #44 in this order; #40 at any time. They merge without a conflict with the "Open mail" PRs (#32 to #38), but when both are in, clippy reports the unused import `Snippet` in `crates/app/src/features/list/row.rs`: delete it. Then try them with the real mailbox: send, reply, draft, project rename, sign-out.
 - Sync status in the UI: slices 2 and 3 of `plans/025-sync.md`, after the two decisions below.
 
 ## Open decisions
