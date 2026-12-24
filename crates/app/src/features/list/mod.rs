@@ -5,7 +5,6 @@ pub(crate) mod row;
 
 use std::{ops::Range, time::Duration};
 
-use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
 use tidemail_db::{
     read,
@@ -291,9 +290,8 @@ impl ThreadList {
 
 impl Render for ThreadList {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
         if let Some(error) = &self.error {
-            return empty("Could not open mailbox", error.clone(), theme).into_any_element();
+            return crate::ui::empty("Could not open mailbox", error.clone(), cx).into_any_element();
         }
         if self.state.read(cx).accounts.is_empty() {
             let state = self.state.clone();
@@ -314,7 +312,7 @@ impl Render for ThreadList {
             } else {
                 "Messages will appear here after sync starts.".into()
             };
-            return empty("Nothing here", text.into(), theme).into_any_element();
+            return crate::ui::empty("Nothing here", text, cx).into_any_element();
         }
         let dots = self.view.account_id.is_none();
         uniform_list(
@@ -334,17 +332,4 @@ impl Render for ThreadList {
         .size_full()
         .into_any_element()
     }
-}
-
-fn empty(title: &'static str, body: SharedString, theme: &gpui_kit::component::Theme) -> Div {
-    div()
-        .size_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap_2()
-        .text_color(theme.muted_foreground)
-        .child(div().text_lg().text_color(theme.foreground).child(title))
-        .child(body)
 }

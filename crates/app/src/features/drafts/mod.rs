@@ -5,7 +5,6 @@
 
 use std::ops::Range;
 
-use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
 use tidemail_db::{
     read,
@@ -173,18 +172,12 @@ impl Render for DraftList {
             .into_any_element();
         }
         if self.rows.is_empty() {
-            let theme = cx.theme();
-            return div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_2()
-                .text_color(theme.muted_foreground)
-                .child(div().text_lg().text_color(theme.foreground).child("No drafts"))
-                .child("Messages you start and leave with Esc are kept here.")
-                .into_any_element();
+            return crate::ui::empty(
+                "No drafts",
+                "Messages you start and leave with Esc are kept here.",
+                cx,
+            )
+            .into_any_element();
         }
         let dots = self.state.read(cx).nav.view.account_id.is_none();
         uniform_list(

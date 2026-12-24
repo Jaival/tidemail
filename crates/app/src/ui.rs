@@ -228,12 +228,8 @@ pub fn panel(id: impl Into<ElementId>, c: &Colors) -> Stateful<Div> {
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
-/// Empty state of the list and Drafts panes while no account is signed in:
-/// what to do, and the button that starts Google sign-in (`on_add`).
-pub fn no_accounts(
-    on_add: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    cx: &App,
-) -> Div {
+/// Empty state of a pane: a title and one line under it, in the middle.
+pub fn empty(title: &'static str, body: impl Into<SharedString>, cx: &App) -> Div {
     let c = colors(cx);
     div()
         .size_full()
@@ -243,15 +239,23 @@ pub fn no_accounts(
         .justify_center()
         .gap_2()
         .text_color(c.muted_fg)
-        .child(div().text_lg().text_color(c.fg).child("No accounts"))
-        .child("Add a Gmail account to see your mail here.")
-        .child(
-            div().mt_2().child(
-                button("add-account", "Add account", true, c)
-                    .debug_selector(|| "add-account".into())
-                    .on_click(on_add),
-            ),
-        )
+        .child(div().text_lg().text_color(c.fg).child(title))
+        .child(body.into())
+}
+
+/// Empty state of the list and Drafts panes while no account is signed in:
+/// what to do, and the button that starts Google sign-in (`on_add`).
+pub fn no_accounts(
+    on_add: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
+    empty("No accounts", "Add a Gmail account to see your mail here.", cx).child(
+        div().mt_2().child(
+            button("add-account", "Add account", true, colors(cx))
+                .debug_selector(|| "add-account".into())
+                .on_click(on_add),
+        ),
+    )
 }
 
 #[cfg(test)]
