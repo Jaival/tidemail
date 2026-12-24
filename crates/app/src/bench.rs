@@ -123,13 +123,7 @@ fn wait_reader(run: Shared, window: &mut Window) {
             let state = run.borrow().shell.read(cx).state.clone();
             state.update(cx, |s, cx| s.close_reader(cx));
             let list = run.borrow().shell.read(cx).list.clone();
-            list.update(cx, |l, _| {
-                l.scroll
-                    .0
-                    .borrow()
-                    .base_handle
-                    .set_offset(point(px(0.), px(0.)))
-            });
+            list.read(cx).scroll().set_offset(point(px(0.), px(0.)));
             run.borrow_mut().step = 0;
             run.borrow_mut().last_frame = Instant::now();
             scroll(run, window);
@@ -153,14 +147,13 @@ fn scroll(run: Shared, window: &mut Window) {
             }
             let list = r.shell.read(cx).list.clone();
             let blank = list.update(cx, |l, cx| {
-                let handle = &l.scroll.0.borrow().base_handle;
+                let handle = l.scroll();
                 let viewport = f32::from(handle.bounds().size.height);
                 let top = -f32::from(handle.offset().y);
                 // Scroll step: 3 rows of the active preset.
-                let row_height = l.row_height(cx);
-                let loaded = l.rows.len() as f32 * row_height;
-                let blank = top + viewport > loaded + 0.5 && l.has_more();
-                handle.set_offset(point(px(0.), -px(top + 3.0 * row_height)));
+                let step = 3.0 * l.row_height();
+                let blank = top + viewport > l.height() + 0.5 && l.has_more();
+                handle.set_offset(point(px(0.), -px(top + step)));
                 cx.notify();
                 blank
             });

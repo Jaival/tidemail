@@ -2,9 +2,12 @@
 //! list, the search results and Drafts. No frame is presented in a test, so
 //! the reader never starts its WebView2 host.
 
+use std::time::Duration;
+
+use chrono::{Days, Local};
 // No glob: it would shadow the `#[test]` that `#[gpui_kit::test]` expands to.
 use gpui_kit::{
-    px, App, AppContext, Entity, EntityId, Modifiers, TestAppContext, VisualTestContext,
+    px, size, App, AppContext, Entity, EntityId, Modifiers, TestAppContext, VisualTestContext,
 };
 use tidemail_db::{
     read,
@@ -17,8 +20,8 @@ use crate::{
     features::drafts::DRAFT,
     preset::Preset,
     settings::Settings,
-    state::{self, Nav, Overlay},
-    theme,
+    state::{self, Nav, Overlay, StateEvent},
+    theme, ui,
 };
 
 /// The mail of `shell`: threads 4 to 1 in Main, newest first. A search for
@@ -363,6 +366,137 @@ fn list_keys_open_only_while_reading_in_command(cx: &mut TestAppContext) {
         clear(&shell, cx);
         walk(&shell, &[(key, 4, reading)], cx);
     }
+}
+
+/// Threads in Main: `today` of today and `yesterday` of the day before. Ids go
+/// up with the date.
+fn two_days(today: i64, yesterday: i64) -> String {
+    let noon = |back| {
+        let day = Local::now().date_naive() - Days::new(back);
+        let noon = day.and_hms_opt(12, 0, 0).unwrap().and_local_timezone(Local);
+        noon.unwrap().timestamp_millis()
+    };
+    let mut mail = MAIL.split("INSERT INTO threads").next().unwrap().to_string();
+    for id in 1..=today + yesterday {
+        let date = id + if id > yesterday { noon(0) } else { noon(1) };
+        mail += &format!(
+            "INSERT INTO threads (id, account_id, gmail_id, last_date, subject, snippet, participants,
+                                  message_count, unread_count, has_attachment, is_starred)
+             VALUES ({id}, 1, 't{id}', {date}, 'Zebra', '', 'Bob', 1, 0, 0, 0);"
+        );
+    }
+    mail + &MAIL[MAIL.find("INSERT INTO thread_labels").unwrap()..]
+}
+
+fn top_and_bottom(selector: &'static str, cx: &mut VisualTestContext) -> Option<(f32, f32)> {
+    let b = cx.debug_bounds(selector)?;
+    Some((b.top().into(), b.bottom().into()))
+}
+
+#[gpui_kit::test]
+fn day_headings_stand_over_the_rows_of_tide_only(cx: &mut TestAppContext) {
+    let (shell, cx) = shell_with(Preset::Tide, &two_days(13, 1), 0, cx);
+    cx.update(|window, _| {
+        window.set_rem_size(px(ui::REM));
+        window.refresh();
+    });
+    cx.simulate_resize(size(px(1200.), px(1200.)));
+    cx.run_until_parked();
+    let top = |s, cx: &mut VisualTestContext| top_and_bottom(s, cx).map(|b| b.0);
+    let bottom = |s, cx: &mut VisualTestContext| top_and_bottom(s, cx).map(|b| b.1);
+    assert!(bottom("heading-Today", cx).is_some());
+    assert_eq!(bottom("heading-Today", cx), top("row-14", cx));
+    assert_eq!(bottom("row-14", cx), top("row-13", cx));
+    assert_eq!(bottom("row-2", cx), top("heading-Yesterday", cx));
+    assert_eq!(bottom("heading-Yesterday", cx), top("row-1", cx));
+
+    // The only mail of a day leaves with its heading, and the next one opens.
+    click(1, cx);
+    cx.simulate_keystrokes("e");
+    // As the engine reports it.
+    shell.update(cx, |s, cx| {
+        s.state.update(cx, |_, cx| {
+            cx.emit(StateEvent::DataChanged { thread_ids: vec![1], label_keys: vec![] })
+        })
+    });
+    cx.executor().advance_clock(Duration::from_millis(20));
+    cx.run_until_parked();
+    assert_eq!(top("heading-Yesterday", cx), None);
+    assert_eq!(current(&shell, cx), (Some(2), true));
+
+    // The results are in the order of the search, and Command has short rows.
+    search(&shell, cx);
+    assert!(top("row-14", cx).is_some());
+    assert_eq!(top("heading-Today", cx), None);
+    cx.simulate_keystrokes("escape");
+    shell.update(cx, |s, cx| {
+        s.state.update(cx, |s, cx| {
+            s.settings.preset = Preset::Command;
+            cx.emit(StateEvent::SettingsChanged);
+            s.close_reader(cx);
+        })
+    });
+    cx.run_until_parked();
+    assert!(top("row-14", cx).is_some());
+    assert_eq!(top("heading-Today", cx), None);
+}
+
+/// Down over two pages and up again: the row is in sight, and so is the heading
+/// of the first row of a day.
+#[gpui_kit::test]
+fn j_and_k_keep_the_row_and_its_heading_in_sight(cx: &mut TestAppContext) {
+    let (shell, cx) = shell_with(Preset::Tide, &two_days(13, 97), 0, cx);
+    cx.update(|window, _| window.set_rem_size(px(ui::REM)));
+    cx.simulate_resize(size(px(1200.), px(700.)));
+    cx.run_until_parked();
+    let list = shell.read_with(cx, |s, cx| s.list.read(cx).scroll().bounds());
+    assert!(list.size.height > px(400.));
+    let check = |id: i64, cx: &mut VisualTestContext| {
+        assert_eq!(current(&shell, cx), (Some(id), true));
+        let sight = |b: Option<gpui_kit::Bounds<gpui_kit::Pixels>>| {
+            b.is_some_and(|b| b.top() >= list.top() - px(0.1) && b.bottom() <= list.bottom() + px(0.1))
+        };
+        let row: &'static str = Box::leak(format!("row-{id}").into_boxed_str());
+        assert!(sight(cx.debug_bounds(row)), "{row}");
+        match id {
+            110 => assert!(sight(cx.debug_bounds("heading-Today"))),
+            97 => assert!(sight(cx.debug_bounds("heading-Yesterday"))),
+            _ => {}
+        }
+    };
+    for id in (1..=110).rev() {
+        cx.simulate_keystrokes("j");
+        check(id, cx);
+    }
+    for id in 2..=110 {
+        cx.simulate_keystrokes("k");
+        check(id, cx);
+    }
+}
+
+/// Command does not draw the list while a mail is open; the list still follows.
+#[gpui_kit::test]
+fn the_list_follows_the_keys_after_a_switch_to_command(cx: &mut TestAppContext) {
+    let (shell, cx) = shell_with(Preset::Tide, &two_days(13, 97), 0, cx);
+    cx.simulate_resize(size(px(1200.), px(700.)));
+    cx.simulate_keystrokes("j");
+    shell.update(cx, |s, cx| {
+        s.state.update(cx, |s, cx| {
+            s.settings.preset = Preset::Command;
+            cx.emit(StateEvent::SettingsChanged);
+        })
+    });
+    cx.run_until_parked();
+    for _ in 0..60 {
+        cx.simulate_keystrokes("j");
+    }
+    assert_eq!(current(&shell, cx), (Some(50), true));
+    assert!(cx.debug_bounds("row-50").is_none());
+    cx.simulate_keystrokes("escape");
+    assert_eq!(current(&shell, cx), (Some(50), false));
+    let list = shell.read_with(cx, |s, cx| s.list.read(cx).scroll().bounds());
+    let row = cx.debug_bounds("row-50").expect("row drawn");
+    assert!(row.top() >= list.top() && row.bottom() <= list.bottom() + px(0.1));
 }
 
 /// Search for "zebra" and put the focus back on the shell, as a click does.
