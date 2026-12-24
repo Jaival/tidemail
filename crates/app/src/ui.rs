@@ -235,8 +235,10 @@ pub fn button(
     primary: bool,
     c: &Colors,
 ) -> Stateful<Div> {
+    let id = id.into();
     div()
-        .id(id)
+        .id(id.clone())
+        .debug_selector(move || id.to_string())
         .h(rem(28.))
         .px(px(14.))
         .flex()
@@ -323,11 +325,9 @@ pub fn no_accounts(
     cx: &App,
 ) -> Div {
     empty("No accounts", "Add a Gmail account to see your mail here.", cx).child(
-        div().mt_2().child(
-            button("add-account", "Add account", true, colors(cx))
-                .debug_selector(|| "add-account".into())
-                .on_click(on_add),
-        ),
+        div()
+            .mt_2()
+            .child(button("add-account", "Add account", true, colors(cx)).on_click(on_add)),
     )
 }
 

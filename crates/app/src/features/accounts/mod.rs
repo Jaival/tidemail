@@ -28,7 +28,8 @@ const DAY_MS: i64 = 86_400_000;
 const SIGNATURE_SAVE: Duration = Duration::from_millis(500);
 
 /// "Download older mail" choices: label and days back (`None`: all mail).
-const CHOICES: [(&str, Option<i64>); 3] = [
+type Choice = (&'static str, Option<i64>);
+const CHOICES: [Choice; 3] = [
     ("1 year", Some(365)),
     ("2 years", Some(730)),
     ("All mail", None),
@@ -169,34 +170,7 @@ impl AccountsPanel {
     ) -> Div {
         // Signed out: no sync, so no progress and no older mail to download.
         let sync = sync.filter(|_| !account.signed_out);
-        let from = sync.and_then(|s| s.sync_from);
-        let held = match (sync, from) {
-            _ if account.signed_out => {
-                "Signed out. The mail on this PC stays readable; nothing syncs".to_owned()
-            }
-            (None, _) => "Not synced yet".to_owned(),
-            (Some(_), None) => "All mail is on this PC".to_owned(),
-            (Some(_), Some(f)) => format!("Mail since {} is on this PC", format::long_date(f)),
-        };
-        let progress = sync.and_then(|s| s.backfill).map(|b| {
-            let what = if b.older {
-                "Downloading older mail"
-            } else {
-                "First sync"
-            };
-            format!("{what} {} %", b.percent)
-        });
-        // Only choices that reach at least a week further back.
-        let choices: Vec<(&str, Option<i64>)> = CHOICES
-            .into_iter()
-            .map(|(label, days)| (label, days.map(|d| now - d * DAY_MS)))
-            .filter(|(_, to)| match (sync.is_some(), from, to) {
-                (false, ..) | (_, None, _) => false,
-                (_, Some(_), None) => true,
-                (_, Some(f), Some(t)) => *t < f - 7 * DAY_MS,
-            })
-            .collect();
-        let id = account.id;
+        let choices = older_choices(sync, now);
         div()
             .flex()
             .flex_col()
@@ -205,83 +179,191 @@ impl AccountsPanel {
             .rounded(px(ui::RADIUS))
             .border_1()
             .border_color(c.border)
+            .child(self.card_head(account, c, cx))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(ui::dot(Some(format::parse_color(&account.color)), 8.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(account.email.clone()),
-                    )
-                    .when(self.state.read(cx).needs_sign_in(account), |d| {
-                        d.child(
-                            ui::button(SharedString::from(format!("accounts-{id}-sign-in")), "Sign in", true, c)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.state.update(cx, |s, cx| s.add_account(cx))
-                                })),
-                        )
-                    }),
+                    .text_size(ui::rem(ui::TEXT_SM))
+                    .text_color(c.muted_fg)
+                    .child(held(account, sync)),
+            )
+            .when(!choices.is_empty(), |d| {
+                d.child(Self::older_mail(account.id, choices, c, cx))
+            })
+            .children(self.signature(account.id, cx))
+    }
+
+    /// The address, and "Sign in" when Google wants that.
+    fn card_head(&self, account: &Account, c: &Colors, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(ui::dot(Some(format::parse_color(&account.color)), 8.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(account.email.clone()),
+            )
+            .when(self.state.read(cx).needs_sign_in(account), |d| {
+                let id = SharedString::from(format!("accounts-{}-sign-in", account.id));
+                d.child(ui::button(id, "Sign in", true, c).on_click(cx.listener(
+                    |this, _, _, cx| this.state.update(cx, |s, cx| s.add_account(cx)),
+                )))
+            })
+    }
+
+    fn older_mail(id: i64, choices: Vec<Choice>, c: &Colors, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_size(ui::rem(ui::TEXT_SM))
+                    .child("Download older mail:"),
+            )
+            .children(choices.into_iter().map(|(label, to)| {
+                let button = SharedString::from(format!("accounts-{id}-{label}"));
+                ui::button(button, label, false, c)
+                    .on_click(cx.listener(move |this, _, _, cx| this.extend(id, to, cx)))
+            }))
+    }
+
+    fn signature(&self, id: i64, cx: &App) -> Option<Div> {
+        let (_, field) = self.signatures.iter().find(|(i, _)| *i == id)?;
+        let editor = Editor::new(field)
+            .font_family(cx.theme().font_family.clone())
+            .text_size(ui::rem(ui::TEXT_SM + 1.))
+            .h_full();
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .text_size(ui::rem(ui::TEXT_SM))
+                        .child("Signature (bold, italic, links as in mail):"),
+                )
+                .child(div().h(ui::rem(84.)).child(editor)),
+        )
+    }
+}
+
+/// The mail of the account that is on this PC, and how far a download is.
+fn held(account: &Account, sync: Option<&AccountSync>) -> String {
+    let Some(sync) = sync else {
+        return match account.signed_out {
+            true => "Signed out. The mail on this PC stays readable; nothing syncs".into(),
+            false => "Not synced yet".into(),
+        };
+    };
+    let held = match sync.sync_from {
+        None => "All mail is on this PC".to_owned(),
+        Some(from) => format!("Mail since {} is on this PC", format::long_date(from)),
+    };
+    match sync.backfill {
+        None => held,
+        Some(b) => {
+            let what = if b.older { "Downloading older mail" } else { "First sync" };
+            format!("{held} · {what} {} %", b.percent)
+        }
+    }
+}
+
+/// The `CHOICES` that reach at least a week further back than the mail on this
+/// PC: label and start (`None`: all mail).
+fn older_choices(sync: Option<&AccountSync>, now: i64) -> Vec<Choice> {
+    let Some(from) = sync.and_then(|s| s.sync_from) else {
+        return Vec::new();
+    };
+    CHOICES
+        .into_iter()
+        .map(|(label, days)| (label, days.map(|d| now - d * DAY_MS)))
+        .filter(|(_, to)| to.is_none_or(|to| to < from - 7 * DAY_MS))
+        .collect()
+}
+
+fn disclaimer(c: &Colors) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .p(px(12.))
+        .rounded(px(ui::RADIUS))
+        .bg(c.chrome)
+        .text_size(ui::rem(ui::TEXT_SM))
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("Before you download older mail"),
+        )
+        .children(DISCLAIMER.map(|line| {
+            div()
+                .flex()
+                .gap(px(6.))
+                .text_color(c.muted_fg)
+                .child("•")
+                .child(div().flex_1().min_w_0().child(line))
+        }))
+}
+
+impl AccountsPanel {
+    fn head(c: &Colors) -> Div {
+        div()
+            .p(px(18.))
+            .pb(px(12.))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(
+                div()
+                    .text_size(ui::rem(ui::TEXT_LG))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Accounts and sync"),
             )
             .child(
                 div()
                     .text_size(ui::rem(ui::TEXT_SM))
                     .text_color(c.muted_fg)
-                    .child(match &progress {
-                        Some(p) => format!("{held} · {p}"),
-                        None => held,
-                    }),
+                    .child("Tidemail keeps the last 6 months of mail on this PC. You can download older mail per account."),
             )
-            .when(!choices.is_empty(), |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .text_size(ui::rem(ui::TEXT_SM))
-                                .child("Download older mail:"),
-                        )
-                        .children(choices.into_iter().map(|(label, to)| {
-                            ui::button(
-                                SharedString::from(format!("accounts-{id}-{label}")),
-                                label,
-                                false,
-                                c,
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| this.extend(id, to, cx)))
-                        })),
-                )
+    }
+
+    fn cards(&self, c: &Colors, cx: &mut Context<Self>) -> Vec<Div> {
+        let now = tidemail_db::now_ms();
+        let s = self.state.read(cx);
+        let (accounts, status) = (s.accounts.clone(), s.status.accounts.clone());
+        accounts
+            .iter()
+            .map(|a| {
+                let sync = status.iter().find(|s| s.account_id == a.id);
+                self.card(a, sync, now, c, cx)
             })
-            .when_some(
-                self.signatures.iter().find(|(i, _)| *i == id).map(|(_, f)| f),
-                |d, field| {
-                    d.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .child(
-                                div()
-                                    .text_size(ui::rem(ui::TEXT_SM))
-                                    .child("Signature (bold, italic, links as in mail):"),
-                            )
-                            .child(
-                                div().h(ui::rem(84.)).child(
-                                    Editor::new(field)
-                                        .font_family(cx.theme().font_family.clone())
-                                        .text_size(ui::rem(ui::TEXT_SM + 1.))
-                                        .h_full(),
-                                ),
-                            ),
-                    )
-                },
+            .collect()
+    }
+
+    fn foot(c: &Colors, cx: &mut Context<Self>) -> Div {
+        div()
+            .p(px(14.))
+            .flex()
+            .gap(px(8.))
+            .items_center()
+            .border_t_1()
+            .border_color(c.border)
+            .child(ui::button("accounts-add", "Add account…", false, c).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.close(cx);
+                    this.state.update(cx, |s, cx| s.add_account(cx));
+                }),
+            ))
+            .child(div().flex_1())
+            .child(
+                ui::button("accounts-done", "Done", true, c)
+                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
     }
 }
@@ -290,108 +372,36 @@ impl Render for AccountsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_fields(window, cx);
         let c = *colors(cx);
-        let now = tidemail_db::now_ms();
-        let (accounts, status) = {
-            let s = self.state.read(cx);
-            (s.accounts.clone(), s.status.accounts.clone())
-        };
-        let cards: Vec<Div> = accounts
-            .iter()
-            .map(|a| {
-                let sync = status.iter().find(|s| s.account_id == a.id);
-                self.card(a, sync, now, &c, cx)
-            })
-            .collect();
-        let disclaimer = div()
+        let cards = self.cards(&c, cx);
+        let body = div()
+            .id("accounts-body")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(px(18.))
+            .pb(px(14.))
             .flex()
             .flex_col()
-            .gap(px(4.))
-            .p(px(12.))
-            .rounded(px(ui::RADIUS))
-            .bg(c.chrome)
-            .text_size(ui::rem(ui::TEXT_SM))
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Before you download older mail"),
-            )
-            .children(DISCLAIMER.map(|line| {
-                div()
-                    .flex()
-                    .gap(px(6.))
-                    .text_color(c.muted_fg)
-                    .child("•")
-                    .child(div().flex_1().min_w_0().child(line))
-            }));
-        let max_h = window.viewport_size().height - px(72.);
+            .gap(px(10.))
+            .when(cards.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_size(ui::rem(ui::TEXT_SM))
+                        .text_color(c.muted_fg)
+                        .child("No accounts yet."),
+                )
+            })
+            .children(cards)
+            .child(disclaimer(&c));
         let panel = ui::panel("accounts", &c)
             .key_context("TidemailAccounts")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &OpenThread, _, cx| this.close(cx)))
             .w(ui::rem(560.))
-            .max_h(max_h)
-            .child(
-                div()
-                    .p(px(18.))
-                    .pb(px(12.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(ui::rem(ui::TEXT_LG))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Accounts and sync"),
-                    )
-                    .child(
-                        div()
-                            .text_size(ui::rem(ui::TEXT_SM))
-                            .text_color(c.muted_fg)
-                            .child("Tidemail keeps the last 6 months of mail on this PC. You can download older mail per account."),
-                    ),
-            )
-            .child(
-                div()
-                    .id("accounts-body")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(px(18.))
-                    .pb(px(14.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .when(cards.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .text_size(ui::rem(ui::TEXT_SM))
-                                .text_color(c.muted_fg)
-                                .child("No accounts yet."),
-                        )
-                    })
-                    .children(cards)
-                    .child(disclaimer),
-            )
-            .child(
-                div()
-                    .p(px(14.))
-                    .flex()
-                    .gap(px(8.))
-                    .items_center()
-                    .border_t_1()
-                    .border_color(c.border)
-                    .child(ui::button("accounts-add", "Add account…", false, &c).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.close(cx);
-                            this.state.update(cx, |s, cx| s.add_account(cx));
-                        }),
-                    ))
-                    .child(div().flex_1())
-                    .child(
-                        ui::button("accounts-done", "Done", true, &c)
-                            .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
-                    ),
-            );
+            .max_h(window.viewport_size().height - px(72.))
+            .child(Self::head(&c))
+            .child(body)
+            .child(Self::foot(&c, cx));
         deferred(
             div()
                 .id("accounts-layer")

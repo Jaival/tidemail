@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 use tidemail_db::{
     read,
-    types::{OutgoingMail, ThreadSender, View},
+    types::{AccountSync, OutgoingMail, ThreadSender, View},
 };
 
 use super::{Open, Shell};
@@ -19,9 +19,10 @@ use crate::{
     actions, data,
     features::drafts::DRAFT,
     preset::Preset,
-    settings::Settings,
+    settings::{ColorChoice, Settings, ThemePref, TEXT_SIZES},
     state::{self, Nav, Overlay, StateEvent},
-    theme, ui,
+    theme::{self, ThemeId},
+    ui,
 };
 
 /// The mail of `shell`: threads 4 to 1 in Main, newest first. A search for
@@ -296,6 +297,90 @@ fn accounts_saves_a_typed_signature_when_it_closes(cx: &mut TestAppContext) {
         }
         assert_eq!(signature(cx), format!("{text}{before}").trim_end());
     }
+}
+
+/// Which of these buttons the accounts panel shows for account 1.
+fn account_buttons(cx: &mut VisualTestContext) -> Vec<&'static str> {
+    ["accounts-1-sign-in", "accounts-1-1 year", "accounts-1-2 years", "accounts-1-All mail"]
+        .into_iter()
+        .filter(|s| cx.debug_bounds(s).is_some())
+        .map(|s| s.trim_start_matches("accounts-1-"))
+        .collect()
+}
+
+#[gpui_kit::test]
+fn accounts_offers_only_what_reaches_further_back(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Tide, cx);
+    cx.simulate_resize(size(px(1200.), px(900.)));
+    push(&shell, Overlay::Accounts, cx);
+    let now = tidemail_db::now_ms();
+    let day = |n: i64| Some(now - n * 86_400_000);
+    // No sync yet.
+    assert_eq!(account_buttons(cx), Vec::<&str>::new());
+    for (sync_from, signed_out, want) in [
+        (day(180), false, vec!["1 year", "2 years", "All mail"]),
+        (day(360), false, vec!["2 years", "All mail"]),
+        (day(800), false, vec!["All mail"]),
+        (None, false, vec![]),
+        (day(180), true, vec!["sign-in"]),
+    ] {
+        shell.update(cx, |s, cx| {
+            s.state.update(cx, |s, cx| {
+                s.accounts[0].signed_out = signed_out;
+                s.status.accounts =
+                    vec![AccountSync { account_id: 1, sync_from, ..Default::default() }];
+                cx.emit(StateEvent::StatusChanged);
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(account_buttons(cx), want, "{sync_from:?} {signed_out}");
+    }
+    click_on("accounts-done", cx);
+    assert_eq!(shown(&shell, cx), None);
+}
+
+fn click_on(selector: &'static str, cx: &mut VisualTestContext) {
+    let bounds = cx.debug_bounds(selector).expect(selector);
+    cx.simulate_click(bounds.center(), Modifiers::none());
+}
+
+#[gpui_kit::test]
+fn appearance_shows_a_pick_and_keeps_it_on_done(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Tide, cx);
+    cx.simulate_resize(size(px(1200.), px(900.)));
+    let settings =
+        |cx: &VisualTestContext| shell.read_with(cx, |s, cx| s.state.read(cx).settings.clone());
+    let before = settings(cx);
+    push(&shell, Overlay::Appearance { fonts: false }, cx);
+    // Dark, its first theme after the layout's own colours, then the fonts.
+    click_on("appearance-mode-2", cx);
+    click_on("appearance-card-1", cx);
+    click_on("appearance-tab-1", cx);
+    click_on("appearance-text-size-4", cx);
+    let picked = Settings {
+        theme: ThemePref::Dark,
+        colors_dark: ColorChoice::Theme {
+            name: ThemeId::ALL.into_iter().find(|t| t.is_dark()).unwrap(),
+        },
+        text_size: TEXT_SIZES[4],
+        ..before.clone()
+    };
+    assert_eq!(settings(cx), picked);
+    // The larger text can push the button out of the window.
+    cx.simulate_resize(size(px(1800.), px(1400.)));
+    click_on("appearance-cancel", cx);
+    assert_eq!((settings(cx), shown(&shell, cx)), (before, None));
+
+    push(&shell, Overlay::Appearance { fonts: false }, cx);
+    click_on("appearance-mode-2", cx);
+    // The light mode is edited, and shown, while dark stays the choice.
+    click_on("appearance-edit-1", cx);
+    click_on("appearance-card-1", cx);
+    click_on("appearance-done", cx);
+    assert_eq!(shown(&shell, cx), None);
+    let kept = settings(cx);
+    assert_eq!((kept.theme, kept.colors_dark), (ThemePref::Dark, ColorChoice::Preset));
+    assert!(matches!(kept.colors_light, ColorChoice::Theme { name } if !name.is_dark()));
 }
 
 /// The current thread, and whether the reader is on screen.
