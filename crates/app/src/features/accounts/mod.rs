@@ -223,7 +223,7 @@ impl AccountsPanel {
             )
             .child(
                 div()
-                    .text_size(px(ui::TEXT_SM))
+                    .text_size(ui::rem(ui::TEXT_SM))
                     .text_color(c.muted_fg)
                     .child(match &progress {
                         Some(p) => format!("{held} · {p}"),
@@ -238,7 +238,7 @@ impl AccountsPanel {
                         .gap(px(8.))
                         .child(
                             div()
-                                .text_size(px(ui::TEXT_SM))
+                                .text_size(ui::rem(ui::TEXT_SM))
                                 .child("Download older mail:"),
                         )
                         .children(choices.into_iter().map(|(label, to)| {
@@ -262,14 +262,14 @@ impl AccountsPanel {
                             .gap(px(4.))
                             .child(
                                 div()
-                                    .text_size(px(ui::TEXT_SM))
+                                    .text_size(ui::rem(ui::TEXT_SM))
                                     .child("Signature (bold, italic, links as in mail):"),
                             )
                             .child(
-                                div().h(px(84.)).child(
+                                div().h(ui::rem(84.)).child(
                                     Editor::new(field)
                                         .font_family(cx.theme().font_family.clone())
-                                        .text_size(px(ui::TEXT_SM + 1.))
+                                        .text_size(ui::rem(ui::TEXT_SM + 1.))
                                         .h_full(),
                                 ),
                             ),
@@ -302,7 +302,7 @@ impl Render for AccountsPanel {
             .p(px(12.))
             .rounded(px(ui::RADIUS))
             .bg(c.chrome)
-            .text_size(px(ui::TEXT_SM))
+            .text_size(ui::rem(ui::TEXT_SM))
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
@@ -323,7 +323,7 @@ impl Render for AccountsPanel {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &OpenThread, _, cx| this.close(cx)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .w(px(560.))
+            .w(ui::rem(560.))
             .max_h(max_h)
             .flex()
             .flex_col()
@@ -342,13 +342,13 @@ impl Render for AccountsPanel {
                     .gap(px(2.))
                     .child(
                         div()
-                            .text_size(px(ui::TEXT_LG))
+                            .text_size(ui::rem(ui::TEXT_LG))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Accounts and sync"),
                     )
                     .child(
                         div()
-                            .text_size(px(ui::TEXT_SM))
+                            .text_size(ui::rem(ui::TEXT_SM))
                             .text_color(c.muted_fg)
                             .child("Tidemail keeps the last 6 months of mail on this PC. You can download older mail per account."),
                     ),
@@ -367,7 +367,7 @@ impl Render for AccountsPanel {
                     .when(cards.is_empty(), |d| {
                         d.child(
                             div()
-                                .text_size(px(ui::TEXT_SM))
+                                .text_size(ui::rem(ui::TEXT_SM))
                                 .text_color(c.muted_fg)
                                 .child("No accounts yet."),
                         )

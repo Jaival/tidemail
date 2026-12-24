@@ -33,16 +33,16 @@ fn row(item: Item, sub: bool, state: &Entity<AppState>, cx: &App) -> Stateful<Di
         .flex()
         .items_center()
         .gap_2()
-        .h(px(28.))
+        .h(ui::rem(28.))
         .px_2()
-        .when(sub, |d| d.pl(px(26.)))
+        .when(sub, |d| d.pl(ui::rem(26.)))
         .rounded(px(ui::RADIUS))
         .cursor_pointer()
         .when(item.active, |d| {
             d.bg(c.selection).font_weight(FontWeight::MEDIUM)
         })
         .when(!item.active, |d| d.hover(|d| d.bg(c.hover)))
-        .child(div().w(px(16.)).flex().justify_center().child(lead))
+        .child(div().w(ui::rem(16.)).flex().justify_center().child(lead))
         .child(div().flex_1().min_w_0().truncate().child(nav.title.clone()))
         .when(item.unread > 0, |d| {
             d.child(ui::count(item.unread, item.active, cx))
@@ -85,7 +85,7 @@ fn sign_in(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
         .rounded(px(ui::RADIUS_SM))
         .border_1()
         .border_color(c.border)
-        .text_size(px(ui::TEXT_SM))
+        .text_size(ui::rem(ui::TEXT_SM))
         .text_color(c.fg)
         .hover(|d| d.bg(c.hover))
         .child("Sign in")
@@ -101,7 +101,7 @@ fn compose_button(c: &Colors) -> impl IntoElement {
         .flex_none()
         .mx_2()
         .mt_2()
-        .h(px(32.))
+        .h(ui::rem(32.))
         // With the border: the icon lines up with those of the rows below.
         .px(px(7.))
         .flex()
@@ -209,7 +209,7 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
     }
 
     div()
-        .w(px(s.spec().nav_width))
+        .w(ui::rem(s.spec().nav_width))
         .flex_none()
         .h_full()
         .flex()

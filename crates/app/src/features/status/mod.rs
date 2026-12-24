@@ -185,7 +185,7 @@ pub fn line(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
         .flex_wrap()
         .items_center()
         .gap_1()
-        .text_size(px(ui::TEXT_XS))
+        .text_size(ui::rem(ui::TEXT_XS))
         .text_color(if failed { c.danger } else { c.muted_fg })
         .child(
             div()

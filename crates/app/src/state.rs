@@ -266,6 +266,8 @@ pub struct AppState {
     /// Spell check language of the open compose (the picker checks it).
     pub spell_language: Option<String>,
     settings_path: PathBuf,
+    /// The last write of `settings.json`; the next one waits for it.
+    settings_write: Task<()>,
     overlays: Vec<Overlay>,
     labels_reload: Option<Task<()>>,
 }
@@ -308,6 +310,7 @@ impl AppState {
             settings,
             spell_language: None,
             settings_path,
+            settings_write: Task::ready(()),
             overlays: Vec::new(),
             labels_reload: None,
         }
@@ -1368,6 +1371,16 @@ impl AppState {
         }
     }
 
+    /// Text size in percent, from `TEXT_SIZES`.
+    pub fn set_text_size(&mut self, percent: u32, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.text_size != percent {
+            self.settings.text_size = percent;
+            crate::theme::apply(&self.settings, window, cx);
+            self.save_settings(cx);
+            window.refresh();
+        }
+    }
+
     /// Replace the settings (the Appearance overlay: unsaved while it
     /// previews, saved on Done). The caller has applied the theme already.
     pub fn set_settings(&mut self, settings: Settings, save: bool, cx: &mut Context<Self>) {
@@ -1410,20 +1423,22 @@ impl AppState {
         cx.emit(StateEvent::SidebarChanged);
     }
 
-    fn save_settings(&self, cx: &mut Context<Self>) {
+    fn save_settings(&mut self, cx: &mut Context<Self>) {
         self.write_settings(cx);
         cx.emit(StateEvent::SettingsChanged);
     }
 
-    /// Write `settings.json` in the background; no event.
-    fn write_settings(&self, cx: &mut Context<Self>) {
+    /// Write `settings.json` in the background, after the write before it, so
+    /// that fast changes cannot leave an older version; no event.
+    fn write_settings(&mut self, cx: &mut Context<Self>) {
         let (settings, path) = (self.settings.clone(), self.settings_path.clone());
-        cx.background_spawn(async move {
+        let before = std::mem::replace(&mut self.settings_write, Task::ready(()));
+        self.settings_write = cx.background_spawn(async move {
+            before.await;
             if let Err(e) = settings.save(&path) {
                 eprintln!("tidemail: saving settings failed: {e}");
             }
-        })
-        .detach();
+        });
     }
 
     pub fn on_data_changed(
@@ -1629,6 +1644,22 @@ mod tests {
         assert!(state.needs_sign_in(&out));
         assert!(state.needs_sign_in(&refused));
         assert!(!state.needs_sign_in(&fine));
+    }
+
+    /// Fast steps (Ctrl+= three times): the file ends with the last one.
+    #[gpui_kit::test(iterations = 20)]
+    fn settings_are_saved_in_order(cx: &mut TestAppContext) {
+        let (state, _dir) = for_test();
+        let path = state.settings_path.clone();
+        let state = cx.new(|_| state);
+        for n in [110, 125, 150] {
+            state.update(cx, |s, cx| {
+                s.settings.text_size = n;
+                s.save_settings(cx);
+            });
+        }
+        cx.run_until_parked();
+        assert_eq!(Settings::load(&path).text_size, 150);
     }
 
     #[test]

@@ -165,7 +165,7 @@ pub fn content(
     let close_btn = div()
         .id("toast-close")
         .flex_none()
-        .size(px(20.))
+        .size(ui::rem(20.))
         .flex()
         .items_center()
         .justify_center()
@@ -179,7 +179,7 @@ pub fn content(
             .flex()
             .flex_col()
             .gap_1()
-            .text_size(px(ui::TEXT_SM))
+            .text_size(ui::rem(ui::TEXT_SM))
             .child(
                 div()
                     .flex()
@@ -194,7 +194,7 @@ pub fn content(
                     .flex()
                     .items_center()
                     .gap_2()
-                    .pl(px(24.))
+                    .pl(ui::rem(24.))
                     .when_some(offer_btn, |d, b| d.child(b))
                     .when_some(undo_btn, |d, b| d.child(b)),
             );
@@ -203,7 +203,7 @@ pub fn content(
         .flex()
         .items_center()
         .gap_2()
-        .text_size(px(ui::TEXT_SM))
+        .text_size(ui::rem(ui::TEXT_SM))
         .child(ui::icon(icon, 16., tone_color(toast.tone, cx)))
         .child(text)
         .when_some(offer_btn, |d, b| d.child(b))

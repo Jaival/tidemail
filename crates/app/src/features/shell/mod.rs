@@ -669,6 +669,17 @@ impl Render for Shell {
                     cx.propagate();
                 }
             }))
+            .on_action(cx.listener(|this, _: &TextLarger, window, cx| {
+                let size = this.state.read(cx).settings.next_text_size(true);
+                this.state.update(cx, |s, cx| s.set_text_size(size, window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &TextSmaller, window, cx| {
+                let size = this.state.read(cx).settings.next_text_size(false);
+                this.state.update(cx, |s, cx| s.set_text_size(size, window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &TextReset, window, cx| {
+                this.state.update(cx, |s, cx| s.set_text_size(100, window, cx))
+            }))
             .on_action(cx.listener(|this, _: &crate::actions::SyncNow, _, cx| {
                 this.state.update(cx, |s, cx| s.sync_now(cx))
             }))
@@ -734,7 +745,7 @@ impl Render for Shell {
                 this.state.update(cx, |s, cx| s.confirm_archive_all(cx))
             }))
             .relative()
-            .child(self.title_bar(cx))
+            .child(self.title_bar(window, cx))
             .child(self.body(window, cx))
             .when(spec.hint_bar, |d| d.child(self.hint_bar(cx)))
             .when_some(self.picker.as_ref(), |d, (_, p)| d.child(p.clone()))
@@ -757,28 +768,31 @@ impl Shell {
         ))
     }
 
-    fn title_bar(&self, cx: &App) -> impl IntoElement {
+    fn title_bar(&self, window: &Window, cx: &App) -> impl IntoElement {
         let s = self.state.read(cx);
         let c = colors(cx);
         // Command: the input replaces the tabs while it has focus or a query is active.
         let search_open = self.search.read(cx).active || self.search.read(cx).focused;
         let tabs = s.spec().nav == NavStyle::Tabs && !search_open;
-        TitleBar::new().child(
+        TitleBar::new().h(ui::rem(34.)).child(
             div()
                 .flex_1()
                 .min_w_0()
+                // Room for the title bar's left padding (12 px) and three
+                // window buttons (34 px each): it never gets narrower than
+                // its content.
+                .max_w(window.viewport_size().width - px(114.))
                 .flex()
                 .items_center()
                 .gap_3()
                 .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child("Tidemail"))
                 .when(tabs, |d| d.child(tabs::render(&self.state, cx)))
-                // The search box is 360 px wide, but gives way to the window
-                // buttons: the title bar never gets narrower than its content,
-                // so that content may ask for 200 px only.
+                // The search box is 360 px wide, but gives way to the tabs
+                // down to 200 px.
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(200.))
+                        .min_w(ui::rem(200.))
                         .flex()
                         .map(|d| if tabs { d.justify_end() } else { d.justify_center() })
                         // The title bar drags the window on mouse down + move and
@@ -788,13 +802,13 @@ impl Shell {
                             div()
                                 .id("search-slot")
                                 .w_full()
-                                .max_w(px(360.))
+                                .max_w(ui::rem(360.))
                                 .occlude()
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .child(self.search.clone()),
                         ),
                 )
-                .when(tabs, |d| d.child(div().w(px(12.))))
+                .when(tabs, |d| d.child(div().w(ui::rem(12.))))
                 .text_color(c.fg),
         )
     }
@@ -808,12 +822,12 @@ impl Shell {
         let unread = if DraftList::active(s) { 0 } else { s.unread(&s.nav.view) };
         let groups = groups::render(&self.state, false, cx);
         // The three tabs with their counts need the whole of a narrow list.
-        let fits = groups.is_none() || width >= MARK_ALL_MIN;
+        let fits = groups.is_none() || width >= MARK_ALL_MIN * s.settings.text_scale();
         let mark_all = unread > 0 && fits;
         let archive_all = s.can_archive_all() && fits;
         let ended_project = s.open_project().is_some_and(|p| p.ended);
         div()
-            .h(px(44.))
+            .h(ui::rem(44.))
             .flex_none()
             .flex()
             .items_center()
@@ -824,7 +838,7 @@ impl Shell {
                     .px_4()
                     .child(
                         div()
-                            .text_size(px(ui::TEXT_LG + 2.))
+                            .text_size(ui::rem(ui::TEXT_LG + 2.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(s.nav.title.clone()),
                     )
@@ -832,13 +846,13 @@ impl Shell {
                         d.child(
                             div()
                                 .px(px(6.))
-                                .h(px(18.))
+                                .h(ui::rem(18.))
                                 .flex()
                                 .items_center()
                                 .rounded(px(ui::RADIUS_SM))
                                 .border_1()
                                 .border_color(c.border)
-                                .text_size(px(ui::TEXT_XS))
+                                .text_size(ui::rem(ui::TEXT_XS))
                                 .text_color(c.muted_fg)
                                 .child("Ended"),
                         )
@@ -846,7 +860,7 @@ impl Shell {
                     .when(unread > 0, |d| {
                         d.child(
                             div()
-                                .text_size(px(ui::TEXT_SM))
+                                .text_size(ui::rem(ui::TEXT_SM))
                                 .text_color(c.muted_fg)
                                 .child(format!("{unread} unread")),
                         )
@@ -862,7 +876,7 @@ impl Shell {
                         .py_1()
                         .rounded(px(ui::RADIUS))
                         .cursor_pointer()
-                        .text_size(px(ui::TEXT_SM))
+                        .text_size(ui::rem(ui::TEXT_SM))
                         .text_color(c.muted_fg)
                         .hover(|d| d.bg(c.border).text_color(c.fg))
                         .on_click(|_, window, cx| {
@@ -896,13 +910,16 @@ impl Shell {
                     Some(tabs) => d
                         .flex()
                         .flex_col()
-                        .child(tabs.h(px(36.)).flex_none().px_3())
+                        .child(tabs.h(ui::rem(36.)).flex_none().px_3())
                         .child(div().flex_1().min_h_0().child(self.list_view(cx))),
                     None => d.child(self.list_view(cx)),
                 },
             }));
         }
-        let list_width = spec.list_width_in(window.viewport_size().width.into());
+        let list_width = spec.list_width_in(
+            window.viewport_size().width.into(),
+            s.settings.text_scale(),
+        );
         row.when(spec.nav == NavStyle::Sidebar, |d| {
             d.child(sidebar::render(&self.state, cx))
         })
@@ -996,7 +1013,7 @@ impl Shell {
         // The open form handles its keys, also while focus is elsewhere.
         let target = self.compose().map_or(self.focus.clone(), |f| f.focus_handle(cx));
         div()
-            .h(px(30.))
+            .h(ui::rem(30.))
             .flex_none()
             .px_3()
             .flex()

@@ -26,6 +26,8 @@ type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 /// An entry made from the typed text ("Create label …"), after the matches.
 type Typed = Rc<dyn Fn(&str) -> Option<Item>>;
 
+/// Space above a picker.
+const TOP: f32 = 72.;
 const ROW_HEIGHT: f32 = 32.;
 /// Rows shown before the list scrolls; the half row shows there is more.
 const VISIBLE_ROWS: f32 = 10.5;
@@ -182,7 +184,7 @@ impl Picker {
         let c = colors(cx);
         div()
             .id(("pick", ix as u64))
-            .h(px(ROW_HEIGHT))
+            .h(ui::rem(ROW_HEIGHT))
             .flex_none()
             .mx_1()
             .px_2()
@@ -193,7 +195,7 @@ impl Picker {
             .cursor_pointer()
             .when(ix == self.selected, |d| d.bg(c.selection))
             .hover(|d| d.bg(c.hover))
-            .child(div().size(px(14.)).flex_none().when(item.checked, |d| {
+            .child(div().size(ui::rem(14.)).flex_none().when(item.checked, |d| {
                 d.child(ui::icon("icons/tide-check.svg", 14., c.accent))
             }))
             .when_some(item.dot, |d, color| d.child(ui::dot(Some(color), 8.)))
@@ -208,7 +210,7 @@ impl Picker {
                 d.child(
                     div()
                         .flex_none()
-                        .text_size(px(ui::TEXT_XS))
+                        .text_size(ui::rem(ui::TEXT_XS))
                         .text_color(c.muted_fg)
                         .child(text),
                 )
@@ -221,8 +223,13 @@ impl Picker {
 }
 
 impl Render for Picker {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = colors(cx);
+        let rem = window.rem_size();
+        // Large text in a low window: keep room for the input and the note.
+        let list_max = ui::rem(ROW_HEIGHT * VISIBLE_ROWS + 8.)
+            .to_pixels(rem)
+            .min(window.viewport_size().height - px(TOP) - ui::rem(100.).to_pixels(rem));
         let rows: Vec<_> = self
             .filtered
             .iter()
@@ -231,7 +238,7 @@ impl Render for Picker {
             .collect();
         let panel = div()
             .id("picker")
-            .w(px(560.))
+            .w(ui::rem(560.))
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -260,7 +267,7 @@ impl Render for Picker {
                     .id("picker-items")
                     // The list itself is capped: a `max_h` on the panel did not
                     // limit it, and the last row drew past the panel's edge.
-                    .max_h(px(ROW_HEIGHT * VISIBLE_ROWS + 8.))
+                    .max_h(list_max)
                     .py_1()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
@@ -282,7 +289,7 @@ impl Render for Picker {
                         .py_2()
                         .border_t_1()
                         .border_color(c.border)
-                        .text_size(px(ui::TEXT_SM))
+                        .text_size(ui::rem(ui::TEXT_SM))
                         .text_color(c.muted_fg)
                         .child(note),
                 )
@@ -297,7 +304,7 @@ impl Render for Picker {
                 .justify_center()
                 // Not stretched: the panel is as tall as its items.
                 .items_start()
-                .pt(px(72.))
+                .pt(px(TOP))
                 .bg(black().opacity(0.25))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -350,6 +357,9 @@ fn shortcut_action(keys: &str) -> Option<Box<dyn Action>> {
         "Esc" => Box::new(CloseReader),
         "Ctrl+Z" => Box::new(Undo),
         "F5" => Box::new(SyncNow),
+        "Ctrl+=" => Box::new(TextLarger),
+        "Ctrl+-" => Box::new(TextSmaller),
+        "Ctrl+0" => Box::new(TextReset),
         _ => return None,
     })
 }

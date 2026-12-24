@@ -118,6 +118,7 @@ impl Reader {
                 if let Some(host) = &mut this.host {
                     host.images = None;
                 }
+                this.zoom(cx);
                 this.key = None;
                 this.present(cx);
             }
@@ -151,6 +152,16 @@ impl Reader {
             download: None,
             compose: None,
             _subscriptions: vec![sub],
+        }
+    }
+
+    /// Text size setting for HTML bodies: a page zoom, as most mails set
+    /// their own font sizes in px. It stays over page loads.
+    fn zoom(&self, cx: &App) {
+        let Some(host) = &self.host else { return };
+        let scale = self.state.read(cx).settings.text_scale();
+        if let Err(e) = host.view.read(cx).raw().zoom(scale.into()) {
+            eprintln!("tidemail: reader zoom failed: {e}");
         }
     }
 
@@ -269,6 +280,7 @@ impl Reader {
         })
         .detach();
         self.host = Some(host);
+        self.zoom(cx);
         // Content that arrived before the host existed.
         self.key = None;
         self.present(cx);
@@ -613,7 +625,7 @@ impl Reader {
             .child(
                 div()
                     .id("reply")
-                    .h(px(28.))
+                    .h(ui::rem(28.))
                     .px_2()
                     .flex()
                     .items_center()
@@ -621,7 +633,7 @@ impl Reader {
                     .rounded(px(ui::RADIUS))
                     .border_1()
                     .border_color(c.border)
-                    .text_size(px(ui::TEXT_SM))
+                    .text_size(ui::rem(ui::TEXT_SM))
                     .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()
                     .hover(|d| d.bg(c.hover))
@@ -632,7 +644,7 @@ impl Reader {
             )
             .child(button!("reply-all", "icons/tide-replyall.svg", "Reply all  a", ReplyAll))
             .child(button!("forward", "icons/tide-forward.svg", "Forward  f", Forward))
-            .child(div().w(px(12.)).flex_none())
+            .child(div().w(ui::rem(12.)).flex_none())
             .child(button!("archive", archive_icon, archive, Archive))
             .child(button!("trash", "icons/tide-trash.svg", "Trash  #", Trash))
             .child(button!("star", star, star_color, "Star  s", ToggleStar))
@@ -688,7 +700,7 @@ impl Reader {
                 div()
                     .line_clamp(2)
                     .text_ellipsis()
-                    .text_size(px(ui::TEXT_XL))
+                    .text_size(ui::rem(ui::TEXT_XL))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(subject),
             )
@@ -714,7 +726,7 @@ impl Reader {
             .flex()
             .items_center()
             .gap_2()
-            .text_size(px(ui::TEXT_SM))
+            .text_size(ui::rem(ui::TEXT_SM))
             .child(ui::icon("icons/tide-project.svg", 14., c.muted_fg))
             .child(div().text_color(c.muted_fg).child(format!("Add to {}?", s.project)))
             .child(
@@ -742,7 +754,7 @@ impl Reader {
             .child(
                 div()
                     .id("suggest-off")
-                    .size(px(20.))
+                    .size(ui::rem(20.))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -788,7 +800,7 @@ impl Reader {
                         let id = m.id;
                         div()
                             .id(("msg", id as usize))
-                            .h(px(28.))
+                            .h(ui::rem(28.))
                             .flex_none()
                             .px(px(STRIP_INSET))
                             .flex()
@@ -797,11 +809,11 @@ impl Reader {
                             .rounded(px(ui::RADIUS))
                             .cursor_pointer()
                             .hover(|d| d.bg(c.hover))
-                            .text_size(px(ui::TEXT_SM))
+                            .text_size(ui::rem(ui::TEXT_SM))
                             .on_click(cx.listener(move |this, _, _, cx| this.expand(id, cx)))
                             .child(
                                 div()
-                                    .w(px(140.))
+                                    .w(ui::rem(140.))
                                     .flex_none()
                                     .truncate()
                                     .font_weight(FontWeight::SEMIBOLD)
@@ -861,7 +873,7 @@ impl Reader {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(ui::TEXT_SM))
+                                    .text_size(ui::rem(ui::TEXT_SM))
                                     .text_color(c.muted_fg)
                                     .child(format!("to {}", m.to_text)),
                             ),
@@ -877,7 +889,7 @@ impl Reader {
                     .child(
                         div()
                             .flex_none()
-                            .text_size(px(ui::TEXT_SM))
+                            .text_size(ui::rem(ui::TEXT_SM))
                             .text_color(c.muted_fg)
                             .child(format::message_date(m.internal_date)),
                     ),
@@ -889,7 +901,7 @@ impl Reader {
                         .flex_none()
                         .self_start()
                         .px_2()
-                        .h(px(24.))
+                        .h(ui::rem(24.))
                         .flex()
                         .items_center()
                         .rounded(px(ui::RADIUS))
@@ -897,7 +909,7 @@ impl Reader {
                         .border_color(c.border)
                         .cursor_pointer()
                         .hover(|d| d.bg(c.hover))
-                        .text_size(px(ui::TEXT_SM))
+                        .text_size(ui::rem(ui::TEXT_SM))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.allow_images(email.clone(), cx)
                         }))
@@ -914,7 +926,7 @@ impl Reader {
                             let (id, name, size) = (a.id, a.filename.clone(), a.size);
                             div()
                                 .id(("att", id as usize))
-                                .h(px(26.))
+                                .h(ui::rem(26.))
                                 .px_2()
                                 .flex()
                                 .items_center()
@@ -924,7 +936,7 @@ impl Reader {
                                 .border_color(c.border)
                                 .cursor_pointer()
                                 .hover(|d| d.bg(c.hover))
-                                .text_size(px(ui::TEXT_SM))
+                                .text_size(ui::rem(ui::TEXT_SM))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.open_attachment(id, name.clone(), size, cx)
                                 }))
@@ -941,7 +953,7 @@ impl Reader {
             .when_some(self.notice.clone(), |d, n| {
                 d.child(
                     div()
-                        .text_size(px(ui::TEXT_SM))
+                        .text_size(ui::rem(ui::TEXT_SM))
                         .text_color(c.muted_fg)
                         .child(n),
                 )
@@ -960,7 +972,7 @@ impl Reader {
             .id(("draft", id as usize))
             .flex_none()
             .mt_2()
-            .h(px(36.))
+            .h(ui::rem(36.))
             .px_3()
             .flex()
             .items_center()
@@ -970,7 +982,7 @@ impl Reader {
             .border_color(c.border)
             .cursor_pointer()
             .hover(|d| d.bg(c.hover))
-            .text_size(px(ui::TEXT_SM))
+            .text_size(ui::rem(ui::TEXT_SM))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.state.update(cx, |s, cx| s.open_draft(id, cx))
             }))
@@ -1090,7 +1102,7 @@ impl Render for Reader {
             .as_ref()
             .filter(|_| self.compose_here())
             .map(|(c, _)| c.clone());
-        let strip = compose.is_none() || window.viewport_size().height >= px(STRIP_WITH_REPLY);
+        let strip = compose.is_none() || window.viewport_size().height >= ui::rem(STRIP_WITH_REPLY).to_pixels(window.rem_size());
         // Header and body share one centred column (Command's reader is full width).
         div()
             .size_full()
@@ -1099,7 +1111,7 @@ impl Render for Reader {
             .child(
                 div()
                     .size_full()
-                    .max_w(px(COLUMN_MAX + 32.))
+                    .max_w(ui::rem(COLUMN_MAX + 32.))
                     .flex()
                     .flex_col()
                     .child(self.header(&detail, cx))
@@ -1139,7 +1151,7 @@ impl Render for Reader {
                                         .flex_none()
                                         .h(relative(0.5))
                                         // Plus the padding above the form.
-                                        .min_h(px(form + 12.))
+                                        .min_h(ui::rem(form + 12.))
                                         .pt_3()
                                         .child(compose),
                                 )

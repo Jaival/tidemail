@@ -210,12 +210,13 @@ pub fn apply_mode(settings: &Settings, dark: bool, window: &mut Window, cx: &mut
     }
     let c = Colors::new(&palette(settings, dark), dark);
     let f = fonts::Fonts::from_settings(settings);
+    window.set_rem_size(px(ui::REM * settings.text_scale()));
     fonts::register(f.ui, cx);
     fonts::register(f.code(), cx);
     Theme::update(cx, |t| {
         t.font_family = f.ui.family.into();
         t.mono_font_family = f.code().family.into();
-        t.font_size = px(FONT_SIZE);
+        t.font_size = px(FONT_SIZE * settings.text_scale());
         t.radius = px(ui::RADIUS);
         t.background = c.bg;
         t.foreground = c.fg;

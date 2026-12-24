@@ -1,6 +1,8 @@
 //! Small view primitives shared by every preset: icons, icon buttons, key
 //! hints, chips, avatars, section headings. Colours come from
-//! [`crate::theme::colors`]; sizes are px (the window rem stays 16 px).
+//! [`crate::theme::colors`]. Text, icons and the boxes around them are sized
+//! with [`rem`], so they follow the text size setting; hairlines, radii and
+//! gaps may stay px.
 
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{prelude::FluentBuilder, *};
@@ -13,7 +15,7 @@ pub const RADIUS_SM: f32 = 4.0;
 pub const RADIUS: f32 = 6.0;
 pub const RADIUS_LG: f32 = 10.0;
 
-/// Text sizes in px.
+/// Text sizes in px at 100 % (use them through [`rem`]).
 pub const TEXT_XS: f32 = 11.0;
 pub const TEXT_SM: f32 = 12.0;
 pub const TEXT_LG: f32 = 15.0;
@@ -21,12 +23,22 @@ pub const TEXT_LG: f32 = 15.0;
 pub const TEXT_MONO: f32 = 14.0;
 pub const TEXT_XL: f32 = 19.0;
 
+/// `px` at 100 % text size, as a length that grows with the setting
+/// (`theme::apply` sets the window rem).
+pub fn rem(px: f32) -> Rems {
+    rems(px / REM)
+}
+
+/// The window rem at 100 % text size. Not free to choose: the library's `Root`
+/// sets the rem to the theme font size on every frame.
+pub const REM: f32 = crate::theme::FONT_SIZE;
+
 /// Icon from the asset source, e.g. `"icons/tide-inbox.svg"`.
 pub fn icon(path: &'static str, size: f32, color: Hsla) -> Svg {
     svg()
         .path(path)
         .flex_none()
-        .size(px(size))
+        .size(rem(size))
         .text_color(color)
 }
 
@@ -51,7 +63,7 @@ pub fn icon_button_in(
     let c = colors(cx);
     div()
         .id(id)
-        .size(px(28.))
+        .size(rem(28.))
         .flex()
         .flex_none()
         .items_center()
@@ -67,8 +79,8 @@ pub fn icon_button_in(
 pub fn key(k: &'static str, c: &Colors) -> Div {
     div()
         .px_1()
-        .min_w(px(16.))
-        .h(px(16.))
+        .min_w(rem(16.))
+        .h(rem(16.))
         .flex()
         .flex_none()
         .items_center()
@@ -76,7 +88,7 @@ pub fn key(k: &'static str, c: &Colors) -> Div {
         .rounded(px(RADIUS_SM))
         .border_1()
         .border_color(c.border)
-        .text_size(px(TEXT_XS))
+        .text_size(rem(TEXT_XS))
         .text_color(c.fg)
         .child(k)
 }
@@ -89,7 +101,7 @@ pub fn key_hint(keys: &[&'static str], text: &'static str, cx: &App) -> Div {
         .flex_none()
         .items_center()
         .gap_1()
-        .text_size(px(TEXT_XS))
+        .text_size(rem(TEXT_XS))
         .text_color(c.muted_fg)
         .children(keys.iter().map(|k| key(k, c)))
         .child(div().ml_0p5().child(text))
@@ -100,13 +112,13 @@ pub fn chip(text: impl Into<SharedString>, color: Hsla) -> Div {
     div()
         .flex_none()
         .px(px(6.))
-        .h(px(18.))
+        .h(rem(18.))
         .flex()
         .items_center()
         .rounded(px(9.))
         .bg(Hsla { a: crate::theme::CHIP_ALPHA, ..color })
         .text_color(color)
-        .text_size(px(TEXT_XS))
+        .text_size(rem(TEXT_XS))
         .font_weight(FontWeight::MEDIUM)
         .child(text.into())
 }
@@ -117,7 +129,7 @@ pub fn count(n: i64, strong: bool, cx: &App) -> Div {
     let c = colors(cx);
     div()
         .flex_none()
-        .text_size(px(TEXT_XS))
+        .text_size(rem(TEXT_XS))
         .font_weight(FontWeight::MEDIUM)
         .text_color(if strong { c.fg } else { c.muted_fg })
         .child(n.to_string())
@@ -138,7 +150,7 @@ pub fn avatar(name: &str, size: f32) -> Div {
         .find(|c| c.is_alphanumeric())
         .map_or_else(|| "?".to_string(), |c| c.to_uppercase().collect());
     div()
-        .size(px(size))
+        .size(rem(size))
         .flex_none()
         .flex()
         .items_center()
@@ -146,7 +158,7 @@ pub fn avatar(name: &str, size: f32) -> Div {
         .rounded_full()
         .bg(hsla(hue(name), 0.45, 0.42, 1.0))
         .text_color(white())
-        .text_size(px(size * 0.42))
+        .text_size(rem(size * 0.42))
         .font_weight(FontWeight::SEMIBOLD)
         .child(initial)
 }
@@ -157,7 +169,7 @@ pub fn heading(text: &'static str, cx: &App) -> Div {
         .px_3()
         .pt_3()
         .pb_1()
-        .text_size(px(TEXT_XS))
+        .text_size(rem(TEXT_XS))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(colors(cx).muted_fg)
         .child(text)
@@ -166,7 +178,7 @@ pub fn heading(text: &'static str, cx: &App) -> Div {
 /// 8 px dot, or a hidden spacer of the same size when `color` is `None`.
 pub fn dot(color: Option<Hsla>, size: f32) -> Div {
     div()
-        .size(px(size))
+        .size(rem(size))
         .flex_none()
         .rounded_full()
         .when_some(color, |d, c| d.bg(c))
@@ -182,12 +194,12 @@ pub fn button(
 ) -> Stateful<Div> {
     div()
         .id(id)
-        .h(px(28.))
+        .h(rem(28.))
         .px(px(14.))
         .flex()
         .items_center()
         .rounded(px(RADIUS))
-        .text_size(px(TEXT_SM))
+        .text_size(rem(TEXT_SM))
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
         .when(primary, |d| d.bg(c.accent).text_color(c.accent_fg))
@@ -242,7 +254,9 @@ mod no_accounts_tests {
     use std::{cell::Cell, rc::Rc};
 
     // No glob: it would shadow the `#[test]` that `#[gpui_kit::test]` expands to.
-    use gpui_kit::{Context, IntoElement, Modifiers, Render, TestAppContext, Window};
+    use gpui_kit::{
+        base::Root, AppContext, Context, IntoElement, Modifiers, Render, TestAppContext, Window,
+    };
 
     struct Harness(Rc<Cell<u32>>);
 
@@ -265,5 +279,28 @@ mod no_accounts_tests {
         let bounds = cx.debug_bounds("add-account").expect("button drawn");
         cx.simulate_click(bounds.center(), Modifiers::none());
         assert_eq!(clicks.get(), 1);
+    }
+
+    /// In a `Root`, like the app window: it sets the rem on every frame.
+    #[gpui_kit::test]
+    fn controls_grow_with_the_text_size(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            crate::theme::apply(&crate::settings::Settings::default(), window, cx);
+            let view = cx.new(|_| Harness(Rc::default()));
+            Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+        let height = |cx: &mut gpui_kit::VisualTestContext| {
+            f32::from(cx.debug_bounds("add-account").expect("button drawn").size.height)
+        };
+        assert_eq!(height(cx), 28.);
+        cx.update(|window, cx| {
+            let settings = crate::settings::Settings { text_size: 150, ..Default::default() };
+            crate::theme::apply(&settings, window, cx);
+            window.refresh();
+        });
+        cx.run_until_parked();
+        assert_eq!(height(cx), 42.);
     }
 }
