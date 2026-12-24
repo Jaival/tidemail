@@ -15,6 +15,9 @@ pub const RADIUS_SM: f32 = 4.0;
 pub const RADIUS: f32 = 6.0;
 pub const RADIUS_LG: f32 = 10.0;
 
+/// Widest the column of the reader and of a new message gets, in px at 100 %.
+pub const COLUMN_MAX: f32 = 760.0;
+
 /// Text sizes in px at 100 % (use them through [`rem`]).
 pub const TEXT_XS: f32 = 11.0;
 pub const TEXT_SM: f32 = 12.0;

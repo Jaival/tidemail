@@ -46,8 +46,6 @@ const STRIP_INSET: f32 = 8.0;
 const STRIP_WITH_REPLY: f32 = 760.0;
 /// How often a running download shows its progress.
 const PROGRESS: Duration = Duration::from_millis(200);
-/// Widest the message column gets, in px.
-const COLUMN_MAX: f32 = 760.0;
 
 /// Body of the expanded message, with what the header needs to know.
 struct BodyView {
@@ -1091,7 +1089,7 @@ impl Render for Reader {
             .child(
                 div()
                     .size_full()
-                    .max_w(ui::rem(COLUMN_MAX + 32.))
+                    .max_w(ui::rem(ui::COLUMN_MAX + 32.))
                     .flex()
                     .flex_col()
                     .child(self.header(&detail, cx))

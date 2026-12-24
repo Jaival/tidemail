@@ -77,8 +77,6 @@ pub const SUGGEST_CONTEXT: &str = "TidemailSuggest";
 const AUTOSAVE: Duration = Duration::from_millis(500);
 /// Spell check this long after the last change.
 const SPELL_DELAY: Duration = Duration::from_millis(300);
-/// Widest the form gets, like the reader column.
-const COLUMN_MAX: f32 = 760.0;
 /// Three lines of body text.
 const EDITOR_MIN: f32 = 72.0;
 /// Gmail's limit for attached files (`tidemail_sync` checks it again).
@@ -1104,7 +1102,7 @@ impl Render for Compose {
                     .flex()
                     .flex_col()
                     // Inline the reader's column gives the width and padding.
-                    .when(!inline, |d| d.max_w(ui::rem(COLUMN_MAX + 32.)).px_4().pb_4())
+                    .when(!inline, |d| d.max_w(ui::rem(ui::COLUMN_MAX + 32.)).px_4().pb_4())
                     .when(inline, |d| {
                         d.px_3()
                             .pb_3()
