@@ -9,10 +9,7 @@ mod snippet;
 
 use std::ops::Range;
 
-use gpui_kit::component::{
-    input::{Escape, Input, InputEvent, InputState},
-    ActiveTheme,
-};
+use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::*;
 use tidemail_db::types::{SearchHit, ThreadRow};
 
@@ -137,7 +134,7 @@ impl Search {
 
 impl Render for Search {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let c = colors(cx);
         div()
             .w_full()
             .h(ui::rem(26.))
@@ -145,9 +142,9 @@ impl Render for Search {
             .flex()
             .items_center()
             .rounded(px(ui::RADIUS))
-            .bg(crate::theme::colors(cx).field)
+            .bg(c.field)
             .border_1()
-            .border_color(theme.input)
+            .border_color(c.border)
             .text_size(ui::rem(ui::TEXT_SM + 1.))
             // The input propagates Escape (it has nothing to dismiss).
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
