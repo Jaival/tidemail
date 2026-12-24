@@ -66,6 +66,21 @@ pub struct Colors {
     pub danger: Hsla,
     pub paper: Hsla,
     pub paper_fg: Hsla,
+    /// Behind the title bar, the navigation and the list.
+    #[allow(dead_code)] // Unused until slice 2 of plan 024 (frame and reader).
+    pub window: Hsla,
+    /// The open mail.
+    #[allow(dead_code)] // Unused until slice 2 of plan 024.
+    pub sheet: Hsla,
+    /// Buttons and cards on the sheet.
+    #[allow(dead_code)] // Unused until slice 2 of plan 024.
+    pub raised: Hsla,
+    /// Selected folder.
+    #[allow(dead_code)] // Unused until slice 3 of plan 024 (sidebar).
+    pub nav_selected: Hsla,
+    /// Hairline.
+    #[allow(dead_code)] // Unused until slice 2 of plan 024.
+    pub line: Hsla,
 }
 
 impl Global for Colors {}
@@ -90,10 +105,39 @@ fn selection_alpha(dark: bool) -> f32 {
     }
 }
 
+/// High contrast: its border is too bright to fill a field, and it tells the
+/// panes apart.
+fn bright_border(p: &Palette) -> bool {
+    contrast(p.muted_fg, p.border) < 4.5
+}
+
+/// `window`, `sheet` and `raised` of [`Colors`], worked out from a palette.
+fn steps(p: &Palette, dark: bool) -> [u32; 3] {
+    if bright_border(p) {
+        [p.bg, p.bg, 0x141414]
+    } else if dark {
+        // The darker pane: Command's chrome is lighter than its bg.
+        let base = if luminance(p.chrome) < luminance(p.bg) {
+            p.chrome
+        } else {
+            p.bg
+        };
+        [
+            blend(0x000000, base, 0.22),
+            blend(p.fg, p.bg, 0.03),
+            blend(p.fg, p.bg, 0.08),
+        ]
+    } else {
+        [blend(p.fg, p.chrome, 0.04), p.bg, blend(p.fg, p.bg, 0.04)]
+    }
+}
+
 impl Colors {
     pub fn new(p: &Palette, dark: bool) -> Self {
         let fg = hsla(p.fg);
         let accent = hsla(p.accent);
+        let bright_border = bright_border(p);
+        let [window, sheet, raised] = steps(p, dark).map(hsla);
         Self {
             bg: hsla(p.bg),
             chrome: hsla(p.chrome),
@@ -106,16 +150,26 @@ impl Colors {
                 .selected
                 .map_or_else(|| alpha(accent, selection_alpha(dark)), hsla),
             hover: alpha(fg, if dark { 0.05 } else { 0.04 }),
-            field: hsla(if contrast(p.muted_fg, p.border) >= 4.5 {
-                p.border
-            } else {
-                p.bg
-            }),
+            field: hsla(if bright_border { p.bg } else { p.border }),
             warning: hsla(p.warning),
             danger: hsla(p.danger),
             paper: hsla(PAPER),
             paper_fg: hsla(PAPER_FG),
+            window,
+            sheet,
+            raised,
+            nav_selected: alpha(fg, if bright_border { 0.18 } else { 0.08 }),
+            line: if bright_border {
+                hsla(p.border)
+            } else {
+                alpha(fg, 0.09)
+            },
         }
+    }
+
+    /// Graphite: the accent is the text colour, so on its own it marks nothing.
+    pub fn accent_is_text(&self) -> bool {
+        self.accent == self.fg
     }
 }
 
@@ -213,6 +267,13 @@ pub fn apply_mode(settings: &Settings, dark: bool, window: &mut Window, cx: &mut
     window.set_rem_size(px(ui::REM * settings.text_scale()));
     fonts::register(f.ui, cx);
     fonts::register(f.code(), cx);
+    // Graphite's accent would hide selected text on the light paper, and the
+    // thumb of a switch that is on.
+    let (selection, thumb) = if c.accent_is_text() {
+        (c.muted_fg, c.muted_fg)
+    } else {
+        (c.accent, c.fg)
+    };
     Theme::update(cx, |t| {
         t.font_family = f.ui.family.into();
         t.mono_font_family = f.code().family.into();
@@ -230,7 +291,7 @@ pub fn apply_mode(settings: &Settings, dark: bool, window: &mut Window, cx: &mut
         t.ring = c.accent;
         t.caret = c.accent;
         t.link = c.accent;
-        t.selection = alpha(c.accent, 0.3);
+        t.selection = alpha(selection, 0.3);
         t.input = c.border;
         t.popover = c.bg;
         t.popover_foreground = c.fg;
@@ -256,7 +317,7 @@ pub fn apply_mode(settings: &Settings, dark: bool, window: &mut Window, cx: &mut
         t.slider_bar = c.accent;
         t.slider_thumb = c.fg;
         t.switch = c.border;
-        t.switch_thumb = c.fg;
+        t.switch_thumb = thumb;
     });
     cx.set_global(c);
 }

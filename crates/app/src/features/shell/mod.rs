@@ -507,6 +507,7 @@ impl Render for Shell {
             .compose
             .as_ref()
             .is_some_and(|(c, _)| c.read(cx).focused(window, cx));
+        let c = colors(cx);
         let theme = cx.theme();
         let spec = self.state.read(cx).spec();
         let mut context = KeyContext::default();
@@ -529,8 +530,8 @@ impl Render for Shell {
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme.background)
-            .text_color(theme.foreground)
+            .bg(c.bg)
+            .text_color(c.fg)
             .font_family(theme.font_family.clone())
             .text_size(theme.font_size)
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| {
