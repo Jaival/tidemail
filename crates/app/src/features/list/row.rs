@@ -3,14 +3,13 @@
 //! views a 2 px bar on the left shows the account colour.
 
 use gpui_kit::{prelude::FluentBuilder, *};
-use tidemail_db::types::ThreadRow;
+use tidemail_db::types::{Snippet, ThreadRow};
 
 use crate::{
     actions::{
         Archive, Forward, PickGroup, PickLabel, PickMove, PickProject, Reply, ReplyAll,
         ToggleRead, ToggleStar, Trash,
     },
-    features::search::Snippet,
     format,
     preset::RowStyle,
     state::AppState,

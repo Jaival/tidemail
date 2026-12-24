@@ -4,8 +4,8 @@
 //! from `tidemail_gmail` (REST client, OAuth) to them. Tests use `fake.rs`.
 //!
 //! Contract for implementers:
-//! - Retry 429 / 403 `rateLimitExceeded` inside the adapter (quota is 250
-//!   units/user/s) and only return `ApiError::RateLimited` when giving up.
+//! - Keep to the Gmail quota and retry 429 / 403 `rateLimitExceeded` inside the
+//!   adapter; only return `ApiError::RateLimited` when giving up.
 //! - Return `ApiError::Offline` for transport errors and when Google gives no
 //!   access token for now (nothing was sent then), `ApiError::Auth` for
 //!   401 / revoked tokens, `ApiError::HistoryExpired` for 404 on `history.list`,

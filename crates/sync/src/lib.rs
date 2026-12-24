@@ -2,8 +2,8 @@
 //! (undo delay, reconciliation, failure), body prefetch.
 //!
 //! Gmail is reached only through the traits in [`api`]; the app crate adapts
-//! `tidemail_gmail` to them. All SQL for the engine lives in [`store`] and
-//! the modules here (move to `tidemail_db` on merge where shared).
+//! `tidemail_gmail` to them. The engine's own SQL lives in [`store`]
+//! and the modules here; SQL that other crates share is in `tidemail_db`.
 //!
 //! Threading: [`Engine`] methods are sync and use a foreground SQLite
 //! connection. Background tasks (sender, one sync loop per account, prefetch)
@@ -69,7 +69,7 @@ pub enum Error {
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// Push channel to the UI. The app crate implements it with Tauri events.
+/// Push channel to the UI. The app crate implements it (`events.rs`).
 pub trait Notifier: Send + Sync + 'static {
     /// Rows changed; the UI re-queries what is on screen.
     fn data_changed(&self, thread_ids: Vec<i64>, label_keys: Vec<String>);
