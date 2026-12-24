@@ -5,7 +5,6 @@ pub(crate) mod row;
 
 use std::{ops::Range, time::Duration};
 
-use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
 use tidemail_db::{
     read,
@@ -105,25 +104,9 @@ impl ThreadList {
             return;
         };
         self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
-        if !open {
-            self.state.update(cx, |s, cx| s.select(&row, cx));
-            if ix + LOAD_AHEAD >= self.rows.len() {
-                self.load_more(cx);
-            }
-            cx.notify();
-            return;
-        }
-        let n = self.state.read(cx).settings.prefetch as usize;
-        let next: Vec<i64> = self
-            .rows
-            .iter()
-            .skip(ix + 1)
-            .take(n)
-            .map(|r| r.id)
-            .collect();
-        self.state.update(cx, |s, cx| {
-            s.open(&row, cx);
-            s.prefetch(next, cx);
+        self.state.update(cx, |s, cx| match open {
+            true => s.open_in_list(&row, self.rows.iter().skip(ix + 1).map(|r| r.id), cx),
+            false => s.select(&row, cx),
         });
         if ix + LOAD_AHEAD >= self.rows.len() {
             self.load_more(cx);
@@ -131,25 +114,18 @@ impl ThreadList {
         cx.notify();
     }
 
-    /// j/k open the thread with `open_on_move` or while reading; else they
-    /// only move the selection.
-    fn opens_on_move(&self, cx: &App) -> bool {
-        let s = self.state.read(cx);
-        s.spec().open_on_move || s.reading
+    fn move_by(&mut self, by: isize, cx: &mut Context<Self>) {
+        let ix = step(self.selected_index(cx), by, self.rows.len());
+        let open = self.state.read(cx).opens_on_move();
+        self.move_to(ix, open, cx);
     }
 
     pub fn select_next(&mut self, cx: &mut Context<Self>) {
-        let ix = self
-            .selected_index(cx)
-            .map_or(0, |i| (i + 1).min(self.rows.len().saturating_sub(1)));
-        let open = self.opens_on_move(cx);
-        self.move_to(ix, open, cx);
+        self.move_by(1, cx);
     }
 
     pub fn select_prev(&mut self, cx: &mut Context<Self>) {
-        let ix = self.selected_index(cx).map_or(0, |i| i.saturating_sub(1));
-        let open = self.opens_on_move(cx);
-        self.move_to(ix, open, cx);
+        self.move_by(-1, cx);
     }
 
     /// Open the current thread, or the first row if none.
@@ -254,7 +230,6 @@ impl ThreadList {
 
     fn render_row(&self, row: &ThreadRow, dots: bool, cx: &Context<Self>) -> AnyElement {
         let state = self.state.read(cx);
-        let spec = state.spec();
         let account = dots
             .then(|| {
                 state
@@ -274,26 +249,25 @@ impl ThreadList {
             project,
         };
         let id = row.id;
-        row::render(spec.row, spec.row_height, &r, cx)
-            .id(("row", id as u64))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(ix) = this.rows.iter().position(|r| r.id == id) {
-                    this.open_index(ix, cx)
-                }
-            }))
-            .on_mouse_down(MouseButton::Right, {
-                let (state, thread) = (self.state.clone(), row.clone());
-                move |_, window, cx| row::menu(&state, &thread, window, cx)
-            })
-            .into_any_element()
+        let open = cx.listener(move |this, _, _, cx| {
+            if let Some(ix) = this.rows.iter().position(|r| r.id == id) {
+                this.open_index(ix, cx)
+            }
+        });
+        row::thread(("row", id as u64), &r, &self.state, open, cx).into_any_element()
     }
+}
+
+/// The row `by` rows from the current one, kept inside a list of `len`; the
+/// first row if none is current.
+pub fn step(current: Option<usize>, by: isize, len: usize) -> usize {
+    current.map_or(0, |ix| ix.saturating_add_signed(by).min(len.saturating_sub(1)))
 }
 
 impl Render for ThreadList {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
         if let Some(error) = &self.error {
-            return empty("Could not open mailbox", error.clone(), theme).into_any_element();
+            return crate::ui::empty("Could not open mailbox", error.clone(), cx).into_any_element();
         }
         if self.state.read(cx).accounts.is_empty() {
             let state = self.state.clone();
@@ -314,7 +288,7 @@ impl Render for ThreadList {
             } else {
                 "Messages will appear here after sync starts.".into()
             };
-            return empty("Nothing here", text.into(), theme).into_any_element();
+            return crate::ui::empty("Nothing here", text, cx).into_any_element();
         }
         let dots = self.view.account_id.is_none();
         uniform_list(
@@ -336,15 +310,20 @@ impl Render for ThreadList {
     }
 }
 
-fn empty(title: &'static str, body: SharedString, theme: &gpui_kit::component::Theme) -> Div {
-    div()
-        .size_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap_2()
-        .text_color(theme.muted_foreground)
-        .child(div().text_lg().text_color(theme.foreground).child(title))
-        .child(body)
+#[cfg(test)]
+mod tests {
+    use super::step;
+
+    #[test]
+    fn step_stays_inside_the_list() {
+        assert_eq!(step(Some(1), 1, 3), 2);
+        assert_eq!(step(Some(1), -1, 3), 0);
+        // Both ends.
+        assert_eq!(step(Some(2), 1, 3), 2);
+        assert_eq!(step(Some(0), -1, 3), 0);
+        // Nothing selected, and an empty list.
+        assert_eq!(step(None, 1, 3), 0);
+        assert_eq!(step(None, -1, 3), 0);
+        assert_eq!(step(None, 1, 0), 0);
+    }
 }

@@ -1,0 +1,471 @@
+//! Headless tests of the shell: overlays and focus, and j / k / Enter in the
+//! list, the search results and Drafts. No frame is presented in a test, so
+//! the reader never starts its WebView2 host.
+
+// No glob: it would shadow the `#[test]` that `#[gpui_kit::test]` expands to.
+use gpui_kit::{
+    App, AppContext, Entity, EntityId, Modifiers, TestAppContext, VisualTestContext,
+};
+use tidemail_db::{
+    read,
+    types::{OutgoingMail, ThreadSender, View},
+};
+
+use super::{Open, Shell};
+use crate::{
+    actions, data,
+    features::drafts::DRAFT,
+    preset::Preset,
+    settings::Settings,
+    state::{self, Nav, Overlay},
+    theme,
+};
+
+/// The mail of `shell`: threads 4 to 1 in Main, newest first. A search for
+/// "zebra" finds 3, 2 and 1.
+const MAIL: &str = "
+    INSERT INTO accounts (id, email, color, sort_order) VALUES (1, 'a@x.io', '#1', 0);
+    INSERT INTO threads (id, account_id, gmail_id, last_date, subject, snippet, participants,
+                         message_count, unread_count, has_attachment, is_starred)
+    VALUES (1, 1, 't1', 1, 'Zebra', '', 'Bob', 1, 0, 0, 0),
+           (2, 1, 't2', 2, 'Zebra', '', 'Bob', 1, 0, 0, 0),
+           (3, 1, 't3', 3, 'Zebra', '', 'Bob', 1, 0, 0, 0),
+           (4, 1, 't4', 4, 'Lion', '', 'Bob', 1, 0, 0, 0);
+    INSERT INTO thread_labels (label_key, last_date, thread_id, account_id)
+    SELECT 'INBOX/main', last_date, id, account_id FROM threads;
+    INSERT INTO messages (id, account_id, gmail_id, thread_id, from_name, from_email, to_text,
+                          subject, snippet, internal_date, is_unread, is_starred, has_attachment,
+                          body_state)
+    SELECT id, 1, 'm' || id, id, 'Bob', 'b@x.io', '', subject, '', last_date, 0, 0, 0, 0 FROM threads;
+    INSERT INTO messages_fts (rowid, from_name, from_email, to_text, subject, body_text)
+    SELECT id, from_name, from_email, to_text, subject, '' FROM messages;";
+
+fn shell_with<'a>(
+    preset: Preset,
+    mail: &str,
+    drafts: usize,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    crate::spell::disable_for_tests();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        actions::bind_keys(cx);
+    });
+    let (mut state, _dir) = state::for_test();
+    state.db.with(|c| c.execute_batch(mail)).unwrap();
+    for n in 0..drafts {
+        let draft = OutgoingMail {
+            account_id: 1,
+            subject: format!("Draft {n}"),
+            draft_key: format!("d{n}"),
+            draft_rev: 1,
+            ..Default::default()
+        };
+        state.engine.save_draft(&draft).unwrap();
+    }
+    state.accounts = state.db.with(read::list_accounts).unwrap();
+    state.settings.preset = preset;
+    let first = state
+        .db
+        .with(|c| read::list_threads(c, &data::inbox(), None, data::PAGE))
+        .unwrap();
+    let state = cx.new(|_| state);
+    let (shell, cx) = cx.add_window_view(|window, cx| {
+        theme::apply(&Settings::default(), window, cx);
+        Shell::new(state, first, window, cx)
+    });
+    // Only an active window sends focus events: without them the shell would
+    // not know that the search input has the focus.
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    (shell, cx)
+}
+
+fn shell(preset: Preset, cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+    shell_with(preset, MAIL, 0, cx)
+}
+
+fn push(shell: &Entity<Shell>, overlay: Overlay, cx: &mut VisualTestContext) {
+    shell.update(cx, |s, cx| s.push_overlay(overlay, cx));
+    cx.run_until_parked();
+}
+
+/// The overlay whose view the shell draws.
+fn shown(shell: &Entity<Shell>, cx: &VisualTestContext) -> Option<Overlay> {
+    shell.read_with(cx, |s, cx| s.open.as_ref().map(|open| open.overlay(cx)))
+}
+
+fn appearance(s: &Shell) -> Option<EntityId> {
+    match &s.open {
+        Some(Open::Appearance(a)) => Some(a.entity_id()),
+        _ => None,
+    }
+}
+
+fn shell_focused(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
+    shell.update_in(cx, |s, window, _| s.focus.is_focused(window))
+}
+
+/// One overlay of each kind of view, and pickers with and without a thread.
+fn overlays() -> Vec<Overlay> {
+    let (thread_id, account_id) = (3, 1);
+    vec![
+        Overlay::Palette,
+        Overlay::LabelPicker { thread_id, account_id },
+        Overlay::MovePicker { thread_id, account_id },
+        Overlay::ProjectPicker { thread_id, account_id },
+        Overlay::GroupPicker(ThreadSender {
+            email: "b@x.io".into(),
+            sender_choice: None,
+            domain_choice: None,
+        }),
+        Overlay::GoProjectPicker,
+        Overlay::GoPicker,
+        Overlay::LabelRename {
+            account_id,
+            label_key: "u:1".into(),
+            name: "Work".into(),
+        },
+        Overlay::Appearance { fonts: false },
+        Overlay::Appearance { fonts: true },
+        Overlay::Accounts,
+        Overlay::SyncDetails,
+    ]
+}
+
+#[gpui_kit::test]
+fn esc_closes_each_overlay_and_focus_returns_to_the_shell(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Tide, cx);
+    assert!(shell_focused(&shell, cx));
+    for overlay in overlays() {
+        push(&shell, overlay.clone(), cx);
+        assert_eq!(shown(&shell, cx), Some(overlay.clone()));
+        assert!(shell.read_with(cx, |s, _| s.open.is_some()), "{overlay:?}");
+        assert!(!shell_focused(&shell, cx), "{overlay:?}");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(shown(&shell, cx), None, "{overlay:?}");
+        assert!(!shell.read_with(cx, |s, _| s.open.is_some()), "{overlay:?}");
+        assert!(shell_focused(&shell, cx), "{overlay:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn focus_returns_to_the_compose_field(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Tide, cx);
+    cx.simulate_keystrokes("c");
+    let focused = |cx: &mut VisualTestContext| cx.update(|window, cx| window.focused(cx));
+    let field = focused(cx);
+    assert!(field.is_some() && !shell_focused(&shell, cx));
+    for overlay in overlays() {
+        push(&shell, overlay.clone(), cx);
+        assert!(focused(cx) != field, "{overlay:?}");
+        cx.simulate_keystrokes("escape");
+        assert!(focused(cx) == field, "{overlay:?}");
+    }
+    // The form closed meanwhile: the shell gets the focus.
+    push(&shell, Overlay::Palette, cx);
+    shell.update_in(cx, |s, window, cx| s.close_compose(window, cx));
+    shell.update(cx, |s, cx| {
+        s.state.update(cx, |s, cx| s.close_overlay(&Overlay::Palette, cx))
+    });
+    cx.run_until_parked();
+    assert_eq!(shown(&shell, cx), None);
+    assert!(shell_focused(&shell, cx));
+}
+
+#[gpui_kit::test]
+fn the_top_overlay_is_shown(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Tide, cx);
+    for (below, top) in [
+        (Overlay::SyncDetails, Overlay::Palette),
+        (Overlay::Palette, Overlay::GoPicker),
+        (Overlay::Accounts, Overlay::SyncDetails),
+        (Overlay::GoPicker, Overlay::Appearance { fonts: false }),
+    ] {
+        push(&shell, below.clone(), cx);
+        push(&shell, top.clone(), cx);
+        assert_eq!(shown(&shell, cx), Some(top));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(shown(&shell, cx), Some(below));
+        assert!(!shell_focused(&shell, cx));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(shown(&shell, cx), None);
+        assert!(shell_focused(&shell, cx));
+    }
+}
+
+#[gpui_kit::test]
+fn appearance_keeps_its_view_on_top_and_esc_puts_the_settings_back(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Tide, cx);
+    push(&shell, Overlay::Appearance { fonts: false }, cx);
+    let view = shell.read_with(cx, |s, _| appearance(s));
+    assert!(view.is_some());
+    // Another Appearance overlay over it: the same view, with its draft.
+    push(&shell, Overlay::Appearance { fonts: true }, cx);
+    assert_eq!(shell.read_with(cx, |s, _| appearance(s)), view);
+    shell.update(cx, |s, cx| {
+        s.state.update(cx, |s, cx| {
+            s.close_overlay(&Overlay::Appearance { fonts: true }, cx);
+            let changed = Settings { text_size: 150, ..s.settings.clone() };
+            s.set_settings(changed, false, cx);
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(shell.read_with(cx, |s, _| appearance(s)), view);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(shown(&shell, cx), None);
+    let size = shell.read_with(cx, |s, cx| s.state.read(cx).settings.text_size);
+    assert_eq!(size, 100);
+}
+
+#[gpui_kit::test]
+fn accounts_saves_a_typed_signature_when_it_closes(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Tide, cx);
+    let signature = |cx: &VisualTestContext| {
+        shell.read_with(cx, |s, cx| s.state.read(cx).accounts[0].signature.clone())
+    };
+    // Esc, then another overlay over it.
+    for (text, over) in [("Ann", None), ("Bob ", Some(Overlay::Palette))] {
+        push(&shell, Overlay::Accounts, cx);
+        let before = signature(cx);
+        shell.update_in(cx, |s, window, cx| {
+            let Some(Open::Accounts(panel)) = &s.open else {
+                panic!("Accounts is not open")
+            };
+            panel.update(cx, |p, cx| p.focus_signature(1, window, cx));
+        });
+        cx.simulate_input(text);
+        // Not yet: the save waits for a pause in the typing.
+        assert_eq!(signature(cx), before);
+        match over {
+            Some(overlay) => push(&shell, overlay, cx),
+            None => cx.simulate_keystrokes("escape"),
+        }
+        assert_eq!(signature(cx), format!("{text}{before}").trim_end());
+    }
+}
+
+/// The current thread, and whether the reader is on screen.
+fn current(shell: &Entity<Shell>, cx: &VisualTestContext) -> (Option<i64>, bool) {
+    shell.read_with(cx, |s, cx| {
+        let s = s.state.read(cx);
+        (s.selected, s.reading)
+    })
+}
+
+/// Press each key and compare the current thread after it.
+fn walk(shell: &Entity<Shell>, steps: &[(&str, i64, bool)], cx: &mut VisualTestContext) {
+    for (i, (key, id, reading)) in steps.iter().enumerate() {
+        cx.simulate_keystrokes(key);
+        assert_eq!(current(shell, cx), (Some(*id), *reading), "step {i}: {key}");
+    }
+}
+
+fn clear(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    shell.update(cx, |s, cx| s.state.update(cx, |s, cx| s.clear_selection(cx)));
+    cx.run_until_parked();
+    assert_eq!(current(shell, cx), (None, false));
+}
+
+#[gpui_kit::test]
+fn list_keys_open_threads_in_tide(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Tide, cx);
+    assert_eq!(current(&shell, cx), (None, false));
+    walk(
+        &shell,
+        &[
+            ("j", 4, true),
+            ("k", 4, true),
+            ("j", 3, true),
+            ("j", 2, true),
+            ("j", 1, true),
+            ("j", 1, true),
+            ("k", 2, true),
+            ("enter", 2, true),
+        ],
+        cx,
+    );
+    // Nothing selected: each key takes the first thread.
+    for key in ["j", "k", "enter"] {
+        clear(&shell, cx);
+        walk(&shell, &[(key, 4, true)], cx);
+    }
+}
+
+#[gpui_kit::test]
+fn list_keys_open_only_while_reading_in_command(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Command, cx);
+    walk(
+        &shell,
+        &[
+            ("k", 4, false),
+            ("j", 3, false),
+            ("enter", 3, true),
+            ("j", 2, true),
+            ("escape", 2, false),
+            ("j", 1, false),
+            ("j", 1, false),
+            ("k", 2, false),
+        ],
+        cx,
+    );
+    for (key, reading) in [("j", false), ("k", false), ("enter", true)] {
+        clear(&shell, cx);
+        walk(&shell, &[(key, 4, reading)], cx);
+    }
+}
+
+/// Search for "zebra" and put the focus back on the shell, as a click does.
+fn search(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("/");
+    cx.simulate_input("zebra");
+    cx.run_until_parked();
+    shell.update_in(cx, |s, window, cx| s.focus.focus(window, cx));
+    cx.run_until_parked();
+    assert!(shell.read_with(cx, |s, cx| s.results(cx).is_some()));
+}
+
+#[gpui_kit::test]
+fn result_keys_open_threads_in_tide(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Tide, cx);
+    // Thread 4 is no result: the keys start at the first one.
+    walk(&shell, &[("j", 4, true)], cx);
+    search(&shell, cx);
+    walk(
+        &shell,
+        &[
+            ("j", 3, true),
+            ("k", 3, true),
+            ("j", 2, true),
+            ("j", 1, true),
+            ("j", 1, true),
+            ("k", 2, true),
+            ("enter", 2, true),
+        ],
+        cx,
+    );
+    for key in ["j", "k", "enter"] {
+        clear(&shell, cx);
+        walk(&shell, &[(key, 3, true)], cx);
+    }
+}
+
+#[gpui_kit::test]
+fn result_keys_open_only_while_reading_in_command(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Command, cx);
+    search(&shell, cx);
+    walk(
+        &shell,
+        &[
+            ("k", 3, false),
+            ("j", 2, false),
+            ("enter", 2, true),
+            ("j", 1, true),
+            ("j", 1, true),
+        ],
+        cx,
+    );
+    for (key, reading) in [("j", false), ("k", false), ("enter", true)] {
+        clear(&shell, cx);
+        walk(&shell, &[(key, 3, reading)], cx);
+    }
+}
+
+fn go_drafts(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    let nav = Nav {
+        view: View { label_key: DRAFT.into(), account_id: None },
+        title: "Drafts".into(),
+    };
+    shell.update(cx, |s, cx| s.state.update(cx, |s, cx| s.navigate(nav, cx)));
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn draft_keys_select_and_enter_opens_compose(cx: &mut TestAppContext) {
+    let (shell, cx) = shell_with(Preset::Tide, MAIL, 3, cx);
+    let ids: Vec<i64> = shell.read_with(cx, |s, cx| {
+        let rows = s.state.read(cx).db.with(|c| read::list_drafts(c, None)).unwrap();
+        rows.into_iter().map(|r| r.id).collect()
+    });
+    let [a, b, c] = ids[..] else { panic!("{ids:?}") };
+    let selected = |cx: &VisualTestContext| {
+        shell.read_with(cx, |s, cx: &App| s.drafts.read(cx).current())
+    };
+    go_drafts(&shell, cx);
+    assert_eq!(selected(cx), None);
+    for (key, id) in [("k", a), ("k", a), ("j", b), ("j", c), ("j", c), ("k", b)] {
+        cx.simulate_keystrokes(key);
+        assert_eq!(selected(cx), Some(id), "{key}");
+    }
+    // j and k do not open a draft, nor touch the thread list.
+    assert!(shell.read_with(cx, |s, _| s.compose().is_none()));
+    assert_eq!(current(&shell, cx), (None, false));
+    let key_of = |id: i64, cx: &VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            s.state.read(cx).engine.open_draft(id).unwrap().unwrap().draft_key
+        })
+    };
+    let open = |cx: &VisualTestContext| {
+        shell.read_with(cx, |s, cx| s.compose().map(|c| c.read(cx).draft_key().to_owned()))
+    };
+    cx.simulate_keystrokes("enter");
+    assert_eq!(open(cx), Some(key_of(b, cx)));
+}
+
+#[gpui_kit::test]
+fn enter_opens_the_first_draft_when_none_is_selected(cx: &mut TestAppContext) {
+    let (shell, cx) = shell_with(Preset::Command, MAIL, 2, cx);
+    go_drafts(&shell, cx);
+    cx.simulate_keystrokes("enter");
+    let first = shell.read_with(cx, |s, cx| {
+        let s = s.state.read(cx);
+        let rows = s.db.with(|c| read::list_drafts(c, None)).unwrap();
+        s.engine.open_draft(rows[0].id).unwrap().unwrap().draft_key
+    });
+    let open = shell.read_with(cx, |s, cx| s.compose().map(|c| c.read(cx).draft_key().to_owned()));
+    assert_eq!(open, Some(first));
+}
+
+#[gpui_kit::test]
+fn list_keys_do_nothing_in_an_empty_list(cx: &mut TestAppContext) {
+    let account = "INSERT INTO accounts (id, email, color, sort_order) VALUES (1, 'a@x.io', '#1', 0);";
+    let (shell, cx) = shell_with(Preset::Tide, account, 0, cx);
+    for drafts in [false, true] {
+        if drafts {
+            go_drafts(&shell, cx);
+        }
+        cx.simulate_keystrokes("j k enter");
+        assert_eq!(current(&shell, cx), (None, false));
+        assert!(shell.read_with(cx, |s, _| s.compose().is_none()));
+    }
+}
+
+/// Click the row of a thread (or a draft).
+fn click(id: i64, cx: &mut VisualTestContext) {
+    let selector: &'static str = format!("row-{id}").leak();
+    let bounds = cx.debug_bounds(selector).expect("row drawn");
+    cx.simulate_click(bounds.center(), Modifiers::none());
+}
+
+#[gpui_kit::test]
+fn a_click_opens_the_thread_of_the_row(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Tide, cx);
+    click(2, cx);
+    assert_eq!(current(&shell, cx), (Some(2), true));
+    search(&shell, cx);
+    click(3, cx);
+    assert_eq!(current(&shell, cx), (Some(3), true));
+}
+
+#[gpui_kit::test]
+fn a_click_opens_the_draft_of_the_row(cx: &mut TestAppContext) {
+    let (shell, cx) = shell_with(Preset::Tide, MAIL, 2, cx);
+    go_drafts(&shell, cx);
+    let id = shell.read_with(cx, |s, cx| {
+        s.state.read(cx).db.with(|c| read::list_drafts(c, None)).unwrap()[1].id
+    });
+    click(id, cx);
+    let selected = shell.read_with(cx, |s, cx: &App| s.drafts.read(cx).current());
+    assert_eq!(selected, Some(id));
+    assert!(shell.read_with(cx, |s, _| s.compose().is_some()));
+}

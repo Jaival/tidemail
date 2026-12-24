@@ -1,0 +1,941 @@
+//! Shared app state: one entity per window. Frozen for Phase 1G-B; changes
+//! go through docs/HANDOFF.md.
+//!
+//! Views read fields directly and call methods to change them. Every change
+//! emits a [`StateEvent`]; views subscribe to the ones they need.
+
+mod accounts;
+mod drafts;
+mod labels;
+mod projects;
+
+use std::{path::PathBuf, sync::Arc, time::Duration};
+
+use gpui_kit::{App, AppContext, Context, EventEmitter, SharedString, Task, Window};
+use tidemail_db::{
+    read,
+    types::{
+        is_project_key, project_key, Account, ActionKind, ActionRequest, InboxGroup, Label,
+        OutgoingMail, SyncStatus, ThreadRow, ThreadSender, UnreadCount, View, ARCHIVE_KEY,
+    },
+};
+use tidemail_sync::Engine;
+
+use crate::{
+    data::{self, Db},
+    features::{palette::toast::RuleOffer, status::Peaks},
+    format,
+    preset::{Preset, PresetSpec},
+    settings::{Settings, ThemePref},
+};
+
+/// "Archive all" offers the threads older than this first (30 days).
+const ARCHIVE_AGE_MS: i64 = 30 * 86_400_000;
+
+/// A section of the Tide sidebar that can be collapsed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Accounts,
+    Projects,
+    Labels,
+}
+
+/// What the rule picker offers for a thread (`AppState::pick_rule`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleInfo {
+    /// Sender of the newest received message.
+    pub email: String,
+    /// "@x.io", unless a mail provider.
+    pub domain: Option<String>,
+    /// The thread's project, if active: what a new rule sends mail to.
+    pub project: Option<String>,
+    pub sender_rule: Option<String>,
+    pub domain_rule: Option<String>,
+}
+
+/// "ann@x.io", or "everyone at x.io" for a domain pattern.
+pub fn rule_who(pattern: &str) -> String {
+    match pattern.strip_prefix('@') {
+        Some(domain) => format!("everyone at {domain}"),
+        None => pattern.to_owned(),
+    }
+}
+
+/// One project (`Projects/<name>`), joined across accounts by name (ADR 0005).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Project {
+    /// Cross-account `thread_labels` key (`p:<lowercase name>`).
+    pub key: String,
+    /// Display name without the `Projects/` prefix.
+    pub name: String,
+    /// Hidden (`labelListVisibility = labelHide`) in every account that has it.
+    pub ended: bool,
+}
+
+/// A list in the sidebar: a label, unified or for one account.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Nav {
+    pub view: View,
+    pub title: SharedString,
+}
+
+impl Nav {
+    pub fn inbox() -> Self {
+        Self {
+            view: data::inbox(),
+            title: "Inbox".into(),
+        }
+    }
+}
+
+/// Something drawn over the panes. While any is open the reader hides its
+/// webview (the OS draws it above GPUI).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Overlay {
+    Palette,
+    LabelPicker {
+        thread_id: i64,
+        account_id: i64,
+    },
+    MovePicker {
+        thread_id: i64,
+        account_id: i64,
+    },
+    /// Put the thread in a project, or create one (`p`).
+    ProjectPicker {
+        thread_id: i64,
+        account_id: i64,
+    },
+    /// Inbox group for a thread's sender or domain (`t`).
+    GroupPicker(ThreadSender),
+    /// Project rules for a thread's sender or domain (Ctrl+K).
+    RulePicker(RuleInfo),
+    /// "Always add mail from ann@x.io to House?", with the stored threads in
+    /// no project that it adds now.
+    RuleConfirm {
+        pattern: String,
+        project: String,
+        threads: Vec<i64>,
+    },
+    /// "Go to project": active projects (`g p`).
+    GoProjectPicker,
+    /// "Go to label": every label, for the tabs (`g l`).
+    GoPicker,
+    /// Installed spell check languages.
+    SpellLanguagePicker,
+    /// "Sign out?": keep the mail on this PC, or delete it (with what that
+    /// deletes); the only path to `sign_out`.
+    SignOutConfirm {
+        account_id: i64,
+        email: String,
+        drafts: i64,
+        unsent: i64,
+        files: i64,
+    },
+    /// "Archive in Updates?": the threads older than 30 days, or all. They are
+    /// the threads that were counted: mail that arrives meanwhile stays.
+    ArchiveConfirm {
+        title: String,
+        /// In Main, where the starred threads are. They stay.
+        starred: bool,
+        old: Vec<i64>,
+        all: Vec<i64>,
+    },
+    /// New name for a user label (Ctrl+K in the label, or its sidebar menu).
+    LabelRename {
+        account_id: i64,
+        label_key: String,
+        name: String,
+    },
+    /// "Delete label Work?", with the threads that lose it.
+    LabelDeleteConfirm {
+        account_id: i64,
+        label_key: String,
+        name: String,
+        threads: usize,
+    },
+    /// New name for a project (Ctrl+K in the project, or its sidebar menu).
+    ProjectRename {
+        project_key: String,
+        name: String,
+    },
+    /// "Delete project House?", with the threads that lose it.
+    ProjectDeleteConfirm {
+        project_key: String,
+        name: String,
+        threads: usize,
+    },
+    /// Theme, accent and fonts (`features::appearance`); `fonts` opens the Fonts tab.
+    Appearance { fonts: bool },
+    /// How much mail each account keeps; download older mail (`features::accounts`).
+    Accounts,
+    /// Last and next check, what is left, the last error (`features::status`).
+    SyncDetails,
+    /// Not pushed: toasts sit in the list pane or hint bar, never over the webview (ADR 0002).
+    #[allow(dead_code)]
+    Toast,
+}
+
+#[derive(Debug, Clone)]
+pub enum StateEvent {
+    NavChanged,
+    /// The current thread changed (`AppState::selected`).
+    SelectionChanged,
+    /// The reader opened or closed (`AppState::reading`).
+    ReadingChanged,
+    /// Rows changed in the database (sync or a local action).
+    DataChanged {
+        thread_ids: Vec<i64>,
+        label_keys: Vec<String>,
+    },
+    AccountsChanged,
+    /// A sidebar section was collapsed or expanded (saved without
+    /// `SettingsChanged`, which would reload the reader page).
+    SidebarChanged,
+    StatusChanged,
+    OverlaysChanged,
+    SettingsChanged,
+    /// A user action was applied locally. `action_ids` undo it. `offer`:
+    /// the toast also offers a project rule.
+    ActionDone {
+        text: SharedString,
+        action_ids: Vec<i64>,
+        offer: Option<RuleOffer>,
+    },
+    /// A sender or domain got another inbox group; `before` undoes it.
+    GroupSet {
+        text: SharedString,
+        pattern: String,
+        before: Option<InboxGroup>,
+    },
+    ActionFailed {
+        text: SharedString,
+    },
+    /// A queued message was sent, or failed for good (toast).
+    SendFinished {
+        sent: bool,
+    },
+    /// Information for a toast without undo (sign-in progress).
+    Notice {
+        text: SharedString,
+    },
+    /// Compose opened or closed (`AppState::composing`).
+    ComposeChanged,
+    /// A message went into the send queue; `outbox_id` undoes it.
+    SendQueued {
+        outbox_id: i64,
+    },
+    /// Open compose with this message (reply / forward, undo send, edit a
+    /// failed send).
+    ReopenCompose(Box<OutgoingMail>),
+    /// A draft was discarded; `key` restores it (undo toast). `reopen`: it
+    /// was open in compose, so undo opens it again.
+    DraftDiscarded { key: String, reopen: bool },
+    /// "Spell check language…" picked this language (the open compose
+    /// switches to it).
+    SpellLanguage(String),
+}
+
+pub struct AppState {
+    pub db: Arc<Db>,
+    pub engine: Arc<Engine>,
+    pub accounts: Vec<Account>,
+    pub labels: Vec<Label>,
+    /// Unread threads per account and label; reloaded with `labels`.
+    pub unread: Vec<UnreadCount>,
+    pub nav: Nav,
+    /// Account whose Starred / Sent / Drafts rows the sidebar shows. A label
+    /// does not change it: the labels below would move under the mouse.
+    pub open_account: Option<i64>,
+    /// Current thread: selected in the list, shown by the reader.
+    pub selected: Option<i64>,
+    /// The project the reader suggests for its thread: (thread, project key).
+    /// The `p` picker lists it first at once, so `p` `Enter` accepts it.
+    pub suggested: Option<(i64, String)>,
+    /// The reader is on screen. With `ReaderPlacement::Replace` it replaces the list.
+    pub reading: bool,
+    /// A search query is active: its results replace the thread list.
+    pub searching: bool,
+    /// Compose is open: in the reader's place, or inline under a thread.
+    pub composing: bool,
+    /// Thread whose reply / forward is open inline at the bottom of the reader.
+    pub compose_thread: Option<i64>,
+    pub status: SyncStatus,
+    pub status_peaks: Peaks,
+    pub settings: Settings,
+    /// Spell check language of the open compose (the picker checks it).
+    pub spell_language: Option<String>,
+    settings_path: PathBuf,
+    /// The last write of `settings.json`; the next one waits for it.
+    settings_write: Task<()>,
+    overlays: Vec<Overlay>,
+    labels_reload: Option<Task<()>>,
+}
+
+impl EventEmitter<StateEvent> for AppState {}
+
+impl AppState {
+    pub fn new(
+        db: Arc<Db>,
+        engine: Arc<Engine>,
+        accounts: Vec<Account>,
+        labels: Vec<Label>,
+        unread: Vec<UnreadCount>,
+        settings_path: PathBuf,
+        preset_override: Option<Preset>,
+    ) -> Self {
+        let status = engine.status();
+        let mut status_peaks = Peaks::default();
+        status_peaks.update(&status);
+        let mut settings = Settings::load(&settings_path);
+        if let Some(p) = preset_override {
+            settings.preset = p;
+        }
+        Self {
+            db,
+            engine,
+            accounts,
+            labels,
+            unread,
+            nav: Nav::inbox(),
+            open_account: None,
+            selected: None,
+            suggested: None,
+            reading: false,
+            searching: false,
+            composing: false,
+            compose_thread: None,
+            status_peaks,
+            status,
+            settings,
+            spell_language: None,
+            settings_path,
+            settings_write: Task::ready(()),
+            overlays: Vec::new(),
+            labels_reload: None,
+        }
+    }
+
+    pub fn account(&self, id: i64) -> Option<&Account> {
+        self.accounts.iter().find(|a| a.id == id)
+    }
+
+    /// Unread threads in a view (summed over accounts when unified).
+    pub fn unread(&self, view: &View) -> i64 {
+        self.unread
+            .iter()
+            .filter(|u| u.label_key == view.label_key)
+            .filter(|u| view.account_id.is_none_or(|a| a == u.account_id))
+            .map(|u| u.count)
+            .sum()
+    }
+
+    pub fn spec(&self) -> &'static PresetSpec {
+        self.settings.preset.spec()
+    }
+
+    pub fn navigate(&mut self, nav: Nav, cx: &mut Context<Self>) {
+        if self.nav != nav {
+            if !nav.view.label_key.starts_with("u:") && !is_project_key(&nav.view.label_key) {
+                self.open_account = nav.view.account_id;
+            }
+            self.nav = nav;
+            self.selected = None;
+            cx.emit(StateEvent::NavChanged);
+            cx.emit(StateEvent::SelectionChanged);
+            self.close_reader(cx);
+        }
+    }
+
+    /// The open label or project was renamed, converted or deleted (in Gmail):
+    /// follow the new name/view, or go to the inbox.
+    pub(crate) fn follow_label_list(&mut self, cx: &mut Context<Self>) {
+        let key = self.nav.view.label_key.clone();
+        if is_project_key(&key) {
+            match self.projects().into_iter().find(|p| p.key == key) {
+                None => self.navigate(Nav::inbox(), cx),
+                Some(p) if self.nav.title != p.name => {
+                    self.nav.title = p.name.into();
+                    cx.notify();
+                }
+                Some(_) => {}
+            }
+            return;
+        }
+        if !key.starts_with("u:") {
+            return;
+        }
+        match self.labels.iter().find(|l| l.label_key == key) {
+            None => self.navigate(Nav::inbox(), cx),
+            Some(l) if l.project_name().is_some() => {
+                let name = l.project_name().unwrap().to_owned();
+                let pk = project_key(&name);
+                self.navigate(
+                    Nav {
+                        view: View {
+                            label_key: pk,
+                            account_id: None,
+                        },
+                        title: name.into(),
+                    },
+                    cx,
+                );
+            }
+            Some(l) if self.nav.title != l.name => {
+                self.nav.title = l.name.clone().into();
+                cx.notify();
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// Show an inbox group: of the account whose inbox is open, else of all.
+    pub fn go_group(&mut self, group: InboxGroup, cx: &mut Context<Self>) {
+        let mut nav = match InboxGroup::from_key(&self.nav.view.label_key) {
+            Some(_) => self.nav.clone(),
+            None => Nav::inbox(),
+        };
+        nav.view.label_key = group.key().into();
+        self.navigate(nav, cx);
+    }
+
+    /// Make a thread current without opening it (no mark read).
+    pub fn select(&mut self, thread: &ThreadRow, cx: &mut Context<Self>) {
+        if self.selected != Some(thread.id) {
+            self.selected = Some(thread.id);
+            cx.emit(StateEvent::SelectionChanged);
+        }
+    }
+
+    /// Open a thread: select it, show the reader, mark it read (silent: no
+    /// toast, no undo).
+    pub fn open(&mut self, thread: &ThreadRow, cx: &mut Context<Self>) {
+        self.select(thread, cx);
+        if !self.reading {
+            self.reading = true;
+            cx.emit(StateEvent::ReadingChanged);
+        }
+        // A signed-out account is read-only: its mail stays unread.
+        let signed_out = self.account(thread.account_id).is_some_and(|a| a.signed_out);
+        if thread.unread_count > 0 && !signed_out {
+            self.apply(ActionKind::MarkRead, vec![thread.id], None, cx);
+        }
+    }
+
+    /// Open a thread and prefetch the next N of its list; `after` are the ids
+    /// that follow it.
+    pub fn open_in_list(
+        &mut self,
+        thread: &ThreadRow,
+        after: impl Iterator<Item = i64>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open(thread, cx);
+        let next = after.take(self.settings.prefetch as usize).collect();
+        self.prefetch(next, cx);
+    }
+
+    /// j/k open the thread with `open_on_move` or while reading; else they
+    /// only move the selection.
+    pub fn opens_on_move(&self) -> bool {
+        self.spec().open_on_move || self.reading
+    }
+
+    /// Leave the reader; the selection stays.
+    pub fn close_reader(&mut self, cx: &mut Context<Self>) {
+        if self.reading {
+            self.reading = false;
+            cx.emit(StateEvent::ReadingChanged);
+        }
+    }
+
+    pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        if self.selected.take().is_some() {
+            cx.emit(StateEvent::SelectionChanged);
+        }
+        self.close_reader(cx);
+    }
+
+    /// Apply an action locally now (the engine sends it to Gmail later).
+    /// With `text`, emits `ActionDone` for the undo toast.
+    pub fn apply(
+        &mut self,
+        kind: ActionKind,
+        thread_ids: Vec<i64>,
+        text: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        let engine = self.engine.clone();
+        let req = ActionRequest { thread_ids, kind };
+        let task = cx.background_spawn(async move { engine.apply_action(req) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |_, cx| match (result, text) {
+                (Ok(ticket), Some(text)) => cx.emit(StateEvent::ActionDone {
+                    text,
+                    action_ids: ticket.action_ids,
+                    offer: None,
+                }),
+                (Ok(_), None) => {}
+                (Err(e), text) => cx.emit(StateEvent::ActionFailed {
+                    text: format!(
+                        "{} failed. {}",
+                        text.unwrap_or("Action".into()),
+                        format::user_error(&e)
+                    )
+                    .into(),
+                }),
+            });
+        })
+        .detach();
+    }
+
+    /// Mark every unread thread in the current view read, with an undo toast.
+    /// Not while search results hide the view.
+    pub fn mark_all_read(&mut self, cx: &mut Context<Self>) {
+        if self.searching {
+            return;
+        }
+        let view = self.nav.view.clone();
+        let task = self.db.read(cx, move |c| read::unread_thread_ids(c, &view));
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(ids) if ids.is_empty() => {}
+                Ok(ids) => {
+                    let text = format!("Marked {} read", ids.len());
+                    this.apply(ActionKind::MarkRead, ids, Some(text.into()), cx);
+                }
+                Err(e) => cx.emit(StateEvent::ActionFailed {
+                    text: format!("Mark all read failed: {e}").into(),
+                }),
+            });
+        })
+        .detach();
+    }
+
+    /// The Archive list is on screen: `e` moves a thread back to the inbox.
+    pub fn in_archive(&self) -> bool {
+        !self.searching && self.nav.view.label_key == ARCHIVE_KEY
+    }
+
+    /// "Archive all" works in the inbox groups. Not while search results hide
+    /// the view.
+    pub fn can_archive_all(&self) -> bool {
+        !self.searching && InboxGroup::from_key(&self.nav.view.label_key).is_some()
+    }
+
+    /// Count the threads of the current inbox group, then ask.
+    pub fn confirm_archive_all(&mut self, cx: &mut Context<Self>) {
+        let view = self.nav.view.clone();
+        let Some(group) = InboxGroup::from_key(&view.label_key).filter(|_| self.can_archive_all())
+        else {
+            return;
+        };
+        let title = match view.account_id.and_then(|id| self.account(id)) {
+            Some(a) => format!("Archive in {} of {}?", group.name(), a.email),
+            None => format!("Archive in {}?", group.name()),
+        };
+        let task = self.db.read(cx, move |c| read::unstarred_threads(c, &view));
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(_) if this.overlay_open() => {}
+                Ok(threads) if threads.is_empty() => cx.emit(StateEvent::Notice {
+                    text: format!("Nothing to archive in {}", group.name()).into(),
+                }),
+                Ok(threads) => {
+                    let before = tidemail_db::now_ms() - ARCHIVE_AGE_MS;
+                    let old = threads.iter().filter(|(_, date)| *date < before);
+                    let overlay = Overlay::ArchiveConfirm {
+                        title,
+                        starred: group == InboxGroup::Main,
+                        old: old.map(|(id, _)| *id).collect(),
+                        all: threads.iter().map(|(id, _)| *id).collect(),
+                    };
+                    this.push_overlay(overlay, cx)
+                }
+                Err(e) => cx.emit(StateEvent::ActionFailed {
+                    text: format!("Archive all failed. {e}").into(),
+                }),
+            });
+        })
+        .detach();
+    }
+
+    /// Archive the threads the user confirmed, with an undo toast.
+    pub fn archive_all(&mut self, ids: Vec<i64>, text: SharedString, cx: &mut Context<Self>) {
+        // Else the list opens the row that takes its place, and marks it read.
+        if self.selected.is_some_and(|id| ids.contains(&id)) {
+            self.clear_selection(cx);
+        }
+        self.apply(ActionKind::Archive, ids, Some(text), cx);
+    }
+
+    pub fn undo(&mut self, action_ids: Vec<i64>, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        let task = cx.background_spawn(async move { engine.undo_action(&action_ids) });
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = task.await {
+                let _ = this.update(cx, |_, cx| {
+                    cx.emit(StateEvent::ActionFailed {
+                        text: format!("Undo failed. {}", format::user_error(&e)).into(),
+                    })
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Select a thread by id and show the reader (inline reply).
+    pub fn show_thread(&mut self, thread_id: i64, cx: &mut Context<Self>) {
+        if self.selected != Some(thread_id) {
+            self.selected = Some(thread_id);
+            cx.emit(StateEvent::SelectionChanged);
+        }
+        if !self.reading {
+            self.reading = true;
+            cx.emit(StateEvent::ReadingChanged);
+        }
+    }
+
+    /// The first download of this account (`None`: of every account) is done.
+    /// A signed-out account does not download.
+    pub fn first_sync_done(&self, account_id: Option<i64>) -> bool {
+        self.status
+            .accounts
+            .iter()
+            .filter(|a| account_id.is_none_or(|id| id == a.account_id))
+            .filter(|a| !self.account(a.account_id).is_some_and(|a| a.signed_out))
+            .all(|a| a.last_sync_at.is_some() && a.backfill.as_ref().is_none_or(|b| b.older))
+    }
+
+    /// Fetch missing bodies of these threads (the next N in the list) in the background.
+    fn prefetch(&self, thread_ids: Vec<i64>, cx: &App) {
+        if thread_ids.is_empty() {
+            return;
+        }
+        let engine = self.engine.clone();
+        self.db
+            .read(cx, move |conn| {
+                let mut st = conn.prepare_cached(
+                    "SELECT id FROM messages WHERE thread_id = ?1 AND body_state != 1",
+                )?;
+                let mut ids = Vec::new();
+                for t in thread_ids {
+                    for id in st.query_map([t], |r| r.get(0))? {
+                        ids.push(id?);
+                    }
+                }
+                engine.prefetch_bodies(&ids);
+                Ok(())
+            })
+            .detach();
+    }
+
+    pub fn overlay_open(&self) -> bool {
+        !self.overlays.is_empty()
+    }
+
+    pub fn top_overlay(&self) -> Option<&Overlay> {
+        self.overlays.last()
+    }
+
+    /// Check for mail now (F5, Ctrl+K, Sync details).
+    pub fn sync_now(&self, cx: &App) {
+        let engine = self.engine.clone();
+        cx.background_spawn(async move { engine.sync_now() }).detach();
+    }
+
+    pub fn push_overlay(&mut self, overlay: Overlay, cx: &mut Context<Self>) {
+        self.overlays.push(overlay);
+        cx.emit(StateEvent::OverlaysChanged);
+    }
+
+    pub fn close_overlay(&mut self, overlay: &Overlay, cx: &mut Context<Self>) {
+        let before = self.overlays.len();
+        self.overlays.retain(|o| o != overlay);
+        if self.overlays.len() != before {
+            cx.emit(StateEvent::OverlaysChanged);
+        }
+    }
+
+    pub fn set_theme(&mut self, theme: ThemePref, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.theme = theme;
+        crate::theme::apply(&self.settings, window, cx);
+        self.save_settings(cx);
+    }
+
+    /// Switch layout (and the palette, with "Preset colours") live.
+    pub fn set_preset(&mut self, preset: Preset, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.preset != preset {
+            self.settings.preset = preset;
+            crate::theme::apply(&self.settings, window, cx);
+            self.save_settings(cx);
+        }
+    }
+
+    /// Text size in percent, from `TEXT_SIZES`.
+    pub fn set_text_size(&mut self, percent: u32, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.text_size != percent {
+            self.settings.text_size = percent;
+            crate::theme::apply(&self.settings, window, cx);
+            self.save_settings(cx);
+            window.refresh();
+        }
+    }
+
+    /// Replace the settings (the Appearance overlay: unsaved while it
+    /// previews, saved on Done). The caller has applied the theme already.
+    pub fn set_settings(&mut self, settings: Settings, save: bool, cx: &mut Context<Self>) {
+        self.settings = settings;
+        if save {
+            self.save_settings(cx);
+        } else {
+            cx.emit(StateEvent::SettingsChanged);
+        }
+    }
+
+    /// "Spell check language…": the open compose uses it, and it is the
+    /// default from now on.
+    pub fn set_spell_language(&mut self, tag: String, cx: &mut Context<Self>) {
+        self.settings.spell_language = Some(tag.clone());
+        self.spell_language = Some(tag.clone());
+        self.save_settings(cx);
+        cx.emit(StateEvent::SpellLanguage(tag));
+    }
+
+    pub fn set_notifications(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings.notifications = on;
+        self.write_settings(cx);
+    }
+
+    pub fn set_prefetch(&mut self, n: u32, cx: &mut Context<Self>) {
+        self.settings.prefetch = n;
+        self.save_settings(cx);
+    }
+
+    /// Collapse or expand a Tide sidebar section. Only the shell redraws.
+    pub fn toggle_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        let collapsed = match section {
+            Section::Accounts => &mut self.settings.accounts_collapsed,
+            Section::Projects => &mut self.settings.projects_collapsed,
+            Section::Labels => &mut self.settings.labels_collapsed,
+        };
+        *collapsed = !*collapsed;
+        self.write_settings(cx);
+        cx.emit(StateEvent::SidebarChanged);
+    }
+
+    fn save_settings(&mut self, cx: &mut Context<Self>) {
+        self.write_settings(cx);
+        cx.emit(StateEvent::SettingsChanged);
+    }
+
+    /// Write `settings.json` in the background, after the write before it, so
+    /// that fast changes cannot leave an older version; no event.
+    fn write_settings(&mut self, cx: &mut Context<Self>) {
+        let (settings, path) = (self.settings.clone(), self.settings_path.clone());
+        let before = std::mem::replace(&mut self.settings_write, Task::ready(()));
+        self.settings_write = cx.background_spawn(async move {
+            before.await;
+            if let Err(e) = settings.save(&path) {
+                eprintln!("tidemail: saving settings failed: {e}");
+            }
+        });
+    }
+
+    pub fn on_data_changed(
+        &mut self,
+        thread_ids: Vec<i64>,
+        label_keys: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.emit(StateEvent::DataChanged {
+            thread_ids,
+            label_keys,
+        });
+        // Bursts during backfill: reload accounts, labels and unread counts once per burst.
+        if self.labels_reload.is_none() {
+            let db = self.db.clone();
+            self.labels_reload = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(200))
+                    .await;
+                let loaded = cx
+                    .background_spawn(async move {
+                        db.with(|c| {
+                            Ok((
+                                read::list_accounts(c)?,
+                                read::list_labels(c, None)?,
+                                read::unread_counts(c)?,
+                            ))
+                        })
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.labels_reload = None;
+                    if let Ok((accounts, labels, unread)) = loaded {
+                        this.accounts = accounts;
+                        this.labels = labels;
+                        this.unread = unread;
+                        cx.emit(StateEvent::AccountsChanged);
+                        this.follow_label_list(cx);
+                    }
+                });
+            }));
+        }
+    }
+
+    pub fn on_status(&mut self, status: SyncStatus, cx: &mut Context<Self>) {
+        self.status_peaks.update(&status);
+        self.status = status;
+        cx.emit(StateEvent::StatusChanged);
+    }
+}
+
+/// An `AppState` on a new, empty database in its own temp folder, with no
+/// Gmail provider. For headless UI tests.
+#[cfg(test)]
+pub fn for_test() -> (AppState, std::path::PathBuf) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "tidemail-test-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let db = dir.join("mail.db");
+    let pre = data::preload(db.clone()).expect("test database");
+    let (tx, _rx) = crate::events::channel();
+    let engine = Engine::start_with(db.clone(), Arc::new(tx), None, Default::default());
+    let state = AppState::new(
+        pre.db,
+        Arc::new(engine),
+        pre.accounts,
+        pre.labels,
+        pre.unread,
+        crate::settings::path_for(&db),
+        None,
+    );
+    (state, dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use gpui_kit::{AppContext, TestAppContext};
+
+    use super::*;
+
+    /// Fast steps (Ctrl+= three times): the file ends with the last one.
+    #[gpui_kit::test(iterations = 20)]
+    fn settings_are_saved_in_order(cx: &mut TestAppContext) {
+        let (state, _dir) = for_test();
+        let path = state.settings_path.clone();
+        let state = cx.new(|_| state);
+        for n in [110, 125, 150] {
+            state.update(cx, |s, cx| {
+                s.settings.text_size = n;
+                s.save_settings(cx);
+            });
+        }
+        cx.run_until_parked();
+        assert_eq!(Settings::load(&path).text_size, 150);
+    }
+
+    #[test]
+    fn first_sync_is_done_per_account() {
+        let (mut state, _dir) = for_test();
+        let sync = |account_id, last_sync_at, backfill: Option<bool>| tidemail_db::types::AccountSync {
+            account_id,
+            last_sync_at,
+            backfill: backfill.map(|older| tidemail_db::types::Backfill { percent: 1, older }),
+            ..Default::default()
+        };
+        state.status.accounts = vec![
+            sync(1, Some(1), None),
+            sync(2, Some(1), Some(true)),
+            sync(3, Some(1), Some(false)),
+        ];
+        assert!(state.first_sync_done(Some(1)));
+        // Older mail on request: the first download was done before.
+        assert!(state.first_sync_done(Some(2)));
+        assert!(!state.first_sync_done(Some(3)));
+        assert!(!state.first_sync_done(None));
+    }
+
+    #[gpui_kit::test]
+    fn archive_all_offers_old_and_all_unstarred_threads(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (state, _dir) = for_test();
+        let now = tidemail_db::now_ms();
+        let day = 86_400_000;
+        state
+            .db
+            .with(|c| {
+                c.execute(
+                    "INSERT INTO accounts (id, email, color, sort_order) VALUES (1, 'a@x.io', '#1', 0)",
+                    [],
+                )?;
+                for (id, age, starred) in [(1, 1, false), (2, 29, false), (3, 31, false), (4, 90, true)] {
+                    c.execute(
+                        "INSERT INTO threads (id, account_id, gmail_id, last_date, subject, snippet, \
+                         participants, message_count, unread_count, has_attachment, is_starred) \
+                         VALUES (?1, 1, ?1, ?2, '', '', '', 1, 0, 0, ?3)",
+                        (id, now - age * day, starred),
+                    )?;
+                    c.execute(
+                        "INSERT INTO thread_labels (label_key, last_date, thread_id, account_id) \
+                         VALUES ('INBOX/main', ?2, ?1, 1)",
+                        (id, now - age * day),
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let state = cx.new(|_| state);
+        let ask = |cx: &mut TestAppContext| {
+            state.update(cx, |s, cx| s.confirm_archive_all(cx));
+            cx.run_until_parked();
+            state.read_with(cx, |s, _| s.top_overlay().cloned())
+        };
+        state.update(cx, |s, _| s.searching = true);
+        assert_eq!(ask(cx), None);
+        state.update(cx, |s, _| s.searching = false);
+        let title = "Archive in Main?".to_string();
+        let want = Overlay::ArchiveConfirm { title, starred: true, old: vec![3], all: vec![1, 2, 3] };
+        assert_eq!(ask(cx), Some(want.clone()));
+        // Nothing in this group: no question.
+        state.update(cx, |s, cx| {
+            s.close_overlay(&want, cx);
+            s.go_group(InboxGroup::Bulk, cx)
+        });
+        assert_eq!(ask(cx), None);
+    }
+
+    #[gpui_kit::test]
+    fn collapse_saves_without_settings_changed(cx: &mut TestAppContext) {
+        let (state, dir) = for_test();
+        let path = crate::settings::path_for(&dir.join("mail.db"));
+        let state = cx.new(|_| state);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = seen.clone();
+        let _sub = cx.update(|cx| {
+            cx.subscribe(&state, move |_, e: &StateEvent, _| {
+                log.borrow_mut().push(matches!(e, StateEvent::SettingsChanged))
+            })
+        });
+        state.update(cx, |s, cx| s.toggle_section(Section::Labels, cx));
+        cx.run_until_parked();
+        assert_eq!(*seen.borrow(), [false]);
+        let saved = crate::settings::Settings::load(&path);
+        assert!(saved.labels_collapsed);
+        assert!(!saved.accounts_collapsed);
+        state.update(cx, |s, cx| s.toggle_section(Section::Labels, cx));
+        cx.run_until_parked();
+        assert!(!crate::settings::Settings::load(&path).labels_collapsed);
+    }
+}

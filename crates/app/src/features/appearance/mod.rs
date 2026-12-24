@@ -628,23 +628,13 @@ impl Render for Appearance {
             ),
         };
         let max_h = window.viewport_size().height - px(72.);
-        let panel = div()
-            .id("appearance")
+        let panel = ui::panel("appearance", &c)
             .key_context("TidemailAppearance")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &OpenThread, w, cx| this.done(w, cx)))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .w(ui::rem(600.))
             .max_w_full()
             .max_h(max_h)
-            .flex()
-            .flex_col()
-            .rounded(px(ui::RADIUS_LG))
-            .border_1()
-            .border_color(c.border)
-            .bg(c.bg)
-            .text_color(c.fg)
-            .shadow_lg()
             .child(
                 div()
                     .p(px(18.))

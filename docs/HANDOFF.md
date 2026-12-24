@@ -36,4 +36,4 @@ Nothing is planned. Pick from the open decisions below.
 
 - `docs/adr/0005-projects-and-inbox-groups.md`
 - `plans/023-project-rules.md`, `plans/README.md`
-- `crates/db/src/rules.rs`, `crates/app/src/state.rs` (`set_project`, `offer_rule`, `pick_rule`)
+- `crates/db/src/rules.rs`, `crates/app/src/state/projects.rs` (`set_project`, `offer_rule`, `pick_rule`)

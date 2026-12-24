@@ -434,17 +434,14 @@ impl Compose {
                     .child(div().max_w(ui::rem(220.)).truncate().child(a.filename.clone()))
                     .child(div().text_color(c.muted_fg).child(size_text(a.size)))
                     .child(
-                        div()
-                            .id(("compose-remove-file", i))
-                            .size(ui::rem(18.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(ui::RADIUS_SM))
-                            .cursor_pointer()
-                            .hover(|d| d.bg(c.hover))
-                            .on_click(cx.listener(move |this, _, _, cx| this.remove_file(i, cx)))
-                            .child(ui::icon("icons/tide-close.svg", 14., c.muted_fg)),
+                        ui::small_icon_button(
+                            ("compose-remove-file", i),
+                            "icons/tide-close.svg",
+                            18.,
+                            14.,
+                            c,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| this.remove_file(i, cx))),
                     ),
             );
         }

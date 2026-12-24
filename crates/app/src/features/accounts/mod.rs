@@ -118,6 +118,13 @@ impl AccountsPanel {
             .update(cx, |s, cx| s.set_signature(account_id, text, cx));
     }
 
+    /// Focus the signature field of an account.
+    #[cfg(test)]
+    pub fn focus_signature(&self, account_id: i64, window: &mut Window, cx: &mut App) {
+        let field = self.signatures.iter().find(|(id, _)| *id == account_id);
+        field.unwrap().1.update(cx, |f, cx| f.focus(window, cx));
+    }
+
     /// Save signatures now (the panel is closing).
     pub fn flush(&mut self, cx: &mut Context<Self>) {
         if self.save.take().is_some() {
@@ -317,22 +324,12 @@ impl Render for AccountsPanel {
                     .child(div().flex_1().min_w_0().child(line))
             }));
         let max_h = window.viewport_size().height - px(72.);
-        let panel = div()
-            .id("accounts")
+        let panel = ui::panel("accounts", &c)
             .key_context("TidemailAccounts")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &OpenThread, _, cx| this.close(cx)))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .w(ui::rem(560.))
             .max_h(max_h)
-            .flex()
-            .flex_col()
-            .rounded(px(ui::RADIUS_LG))
-            .border_1()
-            .border_color(c.border)
-            .bg(c.bg)
-            .text_color(c.fg)
-            .shadow_lg()
             .child(
                 div()
                     .p(px(18.))

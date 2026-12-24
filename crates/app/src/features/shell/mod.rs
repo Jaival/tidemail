@@ -5,6 +5,8 @@ mod groups;
 pub mod nav;
 mod sidebar;
 mod tabs;
+#[cfg(test)]
+mod tests;
 
 use gpui_kit::component::{input::Escape, ActiveTheme, TitleBar};
 use gpui_kit::{prelude::FluentBuilder, *};
@@ -39,6 +41,34 @@ use crate::{
 /// inbox tabs.
 const MARK_ALL_MIN: f32 = 380.0;
 
+/// The view of the top overlay.
+enum Open {
+    Picker(Overlay, Entity<Picker>),
+    Appearance(Entity<Appearance>),
+    Accounts(Entity<AccountsPanel>),
+    SyncDetails(Entity<SyncDetails>),
+}
+
+impl Open {
+    fn overlay(&self, cx: &App) -> Overlay {
+        match self {
+            Open::Picker(overlay, _) => overlay.clone(),
+            Open::Appearance(a) => a.read(cx).overlay(),
+            Open::Accounts(_) => Overlay::Accounts,
+            Open::SyncDetails(_) => Overlay::SyncDetails,
+        }
+    }
+
+    fn view(&self) -> AnyView {
+        match self {
+            Open::Picker(_, view) => view.clone().into(),
+            Open::Appearance(view) => view.clone().into(),
+            Open::Accounts(view) => view.clone().into(),
+            Open::SyncDetails(view) => view.clone().into(),
+        }
+    }
+}
+
 pub struct Shell {
     pub state: Entity<AppState>,
     pub list: Entity<ThreadList>,
@@ -47,14 +77,9 @@ pub struct Shell {
     pub reader: Entity<Reader>,
     pub search: Entity<Search>,
     focus: FocusHandle,
-    /// The picker for the top overlay.
-    picker: Option<(Overlay, Entity<Picker>)>,
-    /// The Appearance overlay, while it is the top overlay.
-    appearance: Option<Entity<Appearance>>,
-    /// The Accounts and sync overlay, while it is the top overlay.
-    accounts: Option<Entity<AccountsPanel>>,
-    /// The Sync details overlay, while it is the top overlay.
-    sync_details: Option<Entity<SyncDetails>>,
+    /// The top overlay. While it is open it has the focus: the single-key
+    /// shortcuts are off.
+    open: Option<Open>,
     toast: Option<Toast>,
     toast_timer: Option<Task<()>>,
     /// Compose form: a new message in the reader's place, a reply / forward
@@ -85,14 +110,11 @@ impl Shell {
             | StateEvent::ReadingChanged
             | StateEvent::ComposeChanged
             | StateEvent::SettingsChanged => cx.notify(),
-            StateEvent::OverlaysChanged => this.sync_picker(window, cx),
+            StateEvent::OverlaysChanged => this.sync_open(window, cx),
             StateEvent::ActionDone { text, action_ids, offer } => this.show_toast(
-                Toast {
-                    text: text.clone(),
-                    undo: Some(Undo::Actions(action_ids.clone())),
-                    tone: Tone::Info,
-                    offer: offer.clone(),
-                },
+                Toast::new(Tone::Info, text.clone())
+                    .undo(Undo::Actions(action_ids.clone()))
+                    .offer(offer.clone()),
                 window, cx,
             ),
             StateEvent::GroupSet {
@@ -100,71 +122,40 @@ impl Shell {
                 pattern,
                 before,
             } => this.show_toast(
-                Toast {
-                    text: text.clone(),
-                    undo: Some(Undo::Group {
-                        pattern: pattern.clone(),
-                        before: *before,
-                    }),
-                    tone: Tone::Info,
-                    offer: None,
-                },
+                Toast::new(Tone::Info, text.clone()).undo(Undo::Group {
+                    pattern: pattern.clone(),
+                    before: *before,
+                }),
                 window, cx,
             ),
             StateEvent::SendQueued { outbox_id } => this.show_toast(
-                Toast {
-                    text: "Sending…".into(),
-                    undo: Some(Undo::Send(*outbox_id)),
-                    tone: Tone::Info,
-                    offer: None,
-                },
+                Toast::new(Tone::Info, "Sending…").undo(Undo::Send(*outbox_id)),
                 window, cx,
             ),
             StateEvent::ReopenCompose(mail) => this.open_compose((**mail).clone(), window, cx),
             StateEvent::DraftDiscarded { key, reopen } => this.show_toast(
-                Toast {
-                    text: "Draft discarded".into(),
-                    undo: Some(Undo::Draft {
-                        key: key.clone(),
-                        reopen: *reopen,
-                    }),
-                    tone: Tone::Info,
-                    offer: None,
-                },
+                Toast::new(Tone::Info, "Draft discarded").undo(Undo::Draft {
+                    key: key.clone(),
+                    reopen: *reopen,
+                }),
                 window, cx,
             ),
-            StateEvent::ActionFailed { text } => this.show_toast(
-                Toast {
-                    text: text.clone(),
-                    undo: None,
-                    tone: Tone::Error,
-                    offer: None,
-                },
-                window, cx,
-            ),
+            StateEvent::ActionFailed { text } => {
+                this.show_toast(Toast::new(Tone::Error, text.clone()), window, cx)
+            }
             StateEvent::SendFinished { sent } => this.show_toast(
-                Toast {
-                    text: if *sent {
-                        "Message sent".into()
-                    } else {
-                        "Message not sent. It is in Drafts: open it to try again.".into()
-                    },
-                    undo: None,
-                    tone: if *sent { Tone::Success } else { Tone::Error },
-                    offer: None,
-                },
-                window,
-                cx,
-            ),
-            StateEvent::Notice { text } => this.show_toast(
-                Toast {
-                    text: text.clone(),
-                    undo: None,
-                    tone: Tone::Info,
-                    offer: None,
+                match sent {
+                    true => Toast::new(Tone::Success, "Message sent"),
+                    false => Toast::new(
+                        Tone::Error,
+                        "Message not sent. It is in Drafts: open it to try again.",
+                    ),
                 },
                 window, cx,
             ),
+            StateEvent::Notice { text } => {
+                this.show_toast(Toast::new(Tone::Info, text.clone()), window, cx)
+            }
             _ => {}
         });
         // The "Synced N s ago" text ages: repaint now and then.
@@ -201,10 +192,7 @@ impl Shell {
             reader,
             search,
             focus,
-            picker: None,
-            appearance: None,
-            accounts: None,
-            sync_details: None,
+            open: None,
             toast: None,
             toast_timer: None,
             compose: None,
@@ -213,45 +201,39 @@ impl Shell {
         }
     }
 
-    /// Open or close the picker to match the top overlay; focus goes back to
-    /// the shell when no picker is left.
-    fn sync_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Open or close the overlay's view to match the top overlay; focus goes
+    /// back to the shell when no overlay is left.
+    fn sync_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let top = self.state.read(cx).top_overlay().cloned();
-        let shown = match (&self.picker, &self.appearance, &self.accounts) {
-            (Some((o, _)), ..) => Some(o.clone()),
-            (None, Some(a), _) => Some(a.read(cx).overlay()),
-            (None, None, Some(_)) => Some(Overlay::Accounts),
-            (None, None, None) => self.sync_details.as_ref().map(|_| Overlay::SyncDetails),
-        };
-        if shown == top {
+        if self.open.as_ref().map(|o| o.overlay(cx)) == top {
             return;
         }
-        if shown.is_none() {
+        if self.open.is_none() {
             let focused = self.compose().is_some_and(|c| c.read(cx).focused(window, cx));
             self.compose_focus = window.focused(cx).filter(|_| focused);
         }
-        self.appearance = match top {
-            Some(Overlay::Appearance { fonts }) => Some(self.appearance.take().unwrap_or_else(|| {
-                cx.new(|cx| Appearance::new(self.state.clone(), fonts, window, cx))
-            })),
-            _ => None,
-        };
-        self.accounts = match top {
-            Some(Overlay::Accounts) => Some(self.accounts.take().unwrap_or_else(|| {
-                cx.new(|cx| AccountsPanel::new(self.state.clone(), window, cx))
-            })),
-            _ => {
-                if let Some(panel) = self.accounts.take() {
-                    panel.update(cx, |p, cx| p.flush(cx));
-                }
-                None
+        let before = self.open.take();
+        if let Some(Open::Accounts(panel)) = &before {
+            panel.update(cx, |p, cx| p.flush(cx));
+        }
+        let state = self.state.clone();
+        self.open = match (top, before) {
+            // It holds the settings to put back on Cancel.
+            (Some(Overlay::Appearance { .. }), Some(open @ Open::Appearance(_))) => Some(open),
+            (Some(Overlay::Appearance { fonts }), _) => {
+                Some(Open::Appearance(cx.new(|cx| Appearance::new(state, fonts, window, cx))))
             }
+            (Some(Overlay::Accounts), _) => {
+                Some(Open::Accounts(cx.new(|cx| AccountsPanel::new(state, window, cx))))
+            }
+            (Some(Overlay::SyncDetails), _) => {
+                Some(Open::SyncDetails(cx.new(|cx| SyncDetails::new(state, window, cx))))
+            }
+            (Some(overlay), _) => palette::open(&overlay, &state, window, cx)
+                .map(|picker| Open::Picker(overlay, picker)),
+            (None, _) => None,
         };
-        self.sync_details = matches!(top, Some(Overlay::SyncDetails))
-            .then(|| cx.new(|cx| SyncDetails::new(self.state.clone(), window, cx)));
-        self.picker =
-            top.and_then(|o| palette::open(&o, &self.state, window, cx).map(|picker| (o, picker)));
-        if !self.overlay_shown() {
+        if self.open.is_none() {
             match self.compose_focus.take().filter(|_| self.compose.is_some()) {
                 Some(field) => field.focus(window, cx),
                 None => self.focus.focus(window, cx),
@@ -260,22 +242,9 @@ impl Shell {
         cx.notify();
     }
 
-    /// An overlay has the focus: the single-key shortcuts are off.
-    fn overlay_shown(&self) -> bool {
-        self.picker.is_some()
-            || self.appearance.is_some()
-            || self.accounts.is_some()
-            || self.sync_details.is_some()
-    }
-
     /// Show a toast for its lifetime (replaces the current one).
     fn show_toast(&mut self, toast: Toast, window: &mut Window, cx: &mut Context<Self>) {
-        let timing = Toast {
-            text: SharedString::default(),
-            undo: toast.undo.clone(),
-            tone: toast.tone,
-            offer: toast.offer.clone(),
-        };
+        let (lifetime, has_undo) = (toast.lifetime(), toast.undo.is_some());
         self.toast = Some(toast);
         self.toast_timer = Some(cx.spawn_in(window, async move |this, cx| {
             let executor = cx.background_executor().clone();
@@ -283,7 +252,7 @@ impl Shell {
                 this.update_in(cx, |_, window, _| window.is_window_active())
                     .unwrap_or(true)
             };
-            palette::toast::expire(&timing, executor, active).await;
+            palette::toast::expire(lifetime, has_undo, executor, active).await;
             let _ = this.update(cx, |this, cx| this.close_toast(cx));
         }));
         cx.notify();
@@ -345,19 +314,12 @@ impl Shell {
             id => Some(id),
         };
         let Some(account_id) = account else {
-            self.show_toast(
-                Toast {
-                    text: if self.state.read(cx).accounts.is_empty() {
-                        "Add a Gmail account first (Ctrl+K, Add account…)".into()
-                    } else {
-                        "Sign in to an account first (Ctrl+K, Sign in)".into()
-                    },
-                    undo: None,
-                    tone: Tone::Info,
-                    offer: None,
-                },
-                window, cx,
-            );
+            let text = if self.state.read(cx).accounts.is_empty() {
+                "Add a Gmail account first (Ctrl+K, Add account…)"
+            } else {
+                "Sign in to an account first (Ctrl+K, Sign in)"
+            };
+            self.show_toast(Toast::new(Tone::Info, text), window, cx);
             return;
         };
         let mail = OutgoingMail { account_id, ..mail };
@@ -391,15 +353,7 @@ impl Shell {
         let kept = compose.update(cx, |c, cx| c.save(cx));
         self.close_compose(window, cx);
         if kept {
-            self.show_toast(
-                Toast {
-                    text: "Draft saved".into(),
-                    undo: None,
-                    tone: Tone::Info,
-                    offer: None,
-                },
-                window, cx,
-            );
+            self.show_toast(Toast::new(Tone::Info, "Draft saved"), window, cx);
         }
     }
 
@@ -463,8 +417,10 @@ impl Shell {
         let Some(top) = self.state.read(cx).top_overlay().cloned() else {
             return false;
         };
-        match (&top, self.appearance.clone()) {
-            (Overlay::Appearance { .. }, Some(a)) => a.update(cx, |a, cx| a.cancel(window, cx)),
+        match (&top, &self.open) {
+            (Overlay::Appearance { .. }, Some(Open::Appearance(a))) => {
+                a.update(cx, |a, cx| a.cancel(window, cx))
+            }
             _ => self.state.update(cx, |s, cx| s.close_overlay(&top, cx)),
         }
         true
@@ -506,6 +462,21 @@ impl Shell {
         s.active.then(|| s.results.clone())
     }
 
+    /// Run the method of the list on screen: the results, Drafts or the threads.
+    fn on_list(
+        &self,
+        results: fn(&mut Results, &mut Context<Results>),
+        drafts: fn(&mut DraftList, &mut Context<DraftList>),
+        list: fn(&mut ThreadList, &mut Context<ThreadList>),
+        cx: &mut Context<Self>,
+    ) {
+        match (self.results(cx), self.in_drafts(cx)) {
+            (Some(r), _) => r.update(cx, results),
+            (None, true) => self.drafts.update(cx, drafts),
+            (None, false) => self.list.update(cx, list),
+        }
+    }
+
     /// Current row of the search results while a query is active, else of the list.
     fn current_row(&self, cx: &App) -> Option<tidemail_db::types::ThreadRow> {
         match self.results(cx) {
@@ -541,7 +512,7 @@ impl Render for Shell {
         let mut context = KeyContext::default();
         // While a picker or the search input has focus the single-key
         // bindings must not match: the shell context is replaced.
-        context.add(if self.overlay_shown() {
+        context.add(if self.open.is_some() {
             PICKER_CONTEXT
         } else if self.search.read(cx).focused || composing {
             SEARCH_CONTEXT
@@ -563,25 +534,13 @@ impl Render for Shell {
             .font_family(theme.font_family.clone())
             .text_size(theme.font_size)
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| {
-                match (this.results(cx), this.in_drafts(cx)) {
-                    (Some(r), _) => r.update(cx, |r, cx| r.select_next(cx)),
-                    (None, true) => this.drafts.update(cx, |l, cx| l.select_next(cx)),
-                    (None, false) => this.list.update(cx, |l, cx| l.select_next(cx)),
-                }
+                this.on_list(Results::select_next, DraftList::select_next, ThreadList::select_next, cx)
             }))
             .on_action(cx.listener(|this, _: &SelectPrev, _, cx| {
-                match (this.results(cx), this.in_drafts(cx)) {
-                    (Some(r), _) => r.update(cx, |r, cx| r.select_prev(cx)),
-                    (None, true) => this.drafts.update(cx, |l, cx| l.select_prev(cx)),
-                    (None, false) => this.list.update(cx, |l, cx| l.select_prev(cx)),
-                }
+                this.on_list(Results::select_prev, DraftList::select_prev, ThreadList::select_prev, cx)
             }))
             .on_action(cx.listener(|this, _: &OpenThread, _, cx| {
-                match (this.results(cx), this.in_drafts(cx)) {
-                    (Some(r), _) => r.update(cx, |r, cx| r.open_current(cx)),
-                    (None, true) => this.drafts.update(cx, |l, cx| l.open_current(cx)),
-                    (None, false) => this.list.update(cx, |l, cx| l.open_current(cx)),
-                }
+                this.on_list(Results::open_current, DraftList::open_current, ThreadList::open_current, cx)
             }))
             .on_action(cx.listener(|this, _: &DiscardDraft, window, cx| {
                 this.discard_draft(window, cx)
@@ -748,10 +707,7 @@ impl Render for Shell {
             .child(self.title_bar(window, cx))
             .child(self.body(window, cx))
             .when(spec.hint_bar, |d| d.child(self.hint_bar(cx)))
-            .when_some(self.picker.as_ref(), |d, (_, p)| d.child(p.clone()))
-            .when_some(self.appearance.clone(), |d, a| d.child(a))
-            .when_some(self.accounts.clone(), |d, a| d.child(a))
-            .when_some(self.sync_details.clone(), |d, s| d.child(s))
+            .when_some(self.open.as_ref(), |d, open| d.child(open.view()))
     }
 }
 

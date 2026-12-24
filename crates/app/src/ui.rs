@@ -75,6 +75,28 @@ pub fn icon_button_in(
         .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
 }
 
+/// A small icon button inside a line (close, remove): the box and the icon in
+/// px at 100 %.
+pub fn small_icon_button(
+    id: impl Into<ElementId>,
+    path: &'static str,
+    size: f32,
+    icon_size: f32,
+    c: &Colors,
+) -> Stateful<Div> {
+    let hover = c.hover;
+    div()
+        .id(id)
+        .size(rem(size))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(RADIUS_SM))
+        .cursor_pointer()
+        .hover(move |d| d.bg(hover))
+        .child(icon(path, icon_size, c.muted_fg))
+}
+
 /// A key as a small box.
 pub fn key(k: &'static str, c: &Colors) -> Div {
     div()
@@ -211,12 +233,44 @@ pub fn button(
         .child(label.into())
 }
 
-/// Empty state of the list and Drafts panes while no account is signed in:
-/// what to do, and the button that starts Google sign-in (`on_add`).
-pub fn no_accounts(
-    on_add: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    cx: &App,
-) -> Div {
+/// A word in the accent colour that is a button, inside a line of text. The
+/// caller may add a [`key_hint`].
+pub fn text_button(id: impl Into<ElementId>, label: &'static str, c: &Colors) -> Stateful<Div> {
+    let hover = c.hover;
+    div()
+        .id(id)
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_1()
+        .px_1()
+        .rounded(px(RADIUS_SM))
+        .cursor_pointer()
+        .hover(move |d| d.bg(hover))
+        .text_color(c.accent)
+        .font_weight(FontWeight::MEDIUM)
+        .child(label)
+}
+
+/// The box of an overlay: a column with a border and a shadow. The caller sets
+/// the size and the layer behind it. Clicks inside must not reach that layer,
+/// which closes the overlay.
+pub fn panel(id: impl Into<ElementId>, c: &Colors) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .rounded(px(RADIUS_LG))
+        .border_1()
+        .border_color(c.border)
+        .bg(c.bg)
+        .text_color(c.fg)
+        .shadow_lg()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+/// Empty state of a pane: a title and one line under it, in the middle.
+pub fn empty(title: &'static str, body: impl Into<SharedString>, cx: &App) -> Div {
     let c = colors(cx);
     div()
         .size_full()
@@ -226,15 +280,23 @@ pub fn no_accounts(
         .justify_center()
         .gap_2()
         .text_color(c.muted_fg)
-        .child(div().text_lg().text_color(c.fg).child("No accounts"))
-        .child("Add a Gmail account to see your mail here.")
-        .child(
-            div().mt_2().child(
-                button("add-account", "Add account", true, c)
-                    .debug_selector(|| "add-account".into())
-                    .on_click(on_add),
-            ),
-        )
+        .child(div().text_lg().text_color(c.fg).child(title))
+        .child(body.into())
+}
+
+/// Empty state of the list and Drafts panes while no account is signed in:
+/// what to do, and the button that starts Google sign-in (`on_add`).
+pub fn no_accounts(
+    on_add: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
+    empty("No accounts", "Add a Gmail account to see your mail here.", cx).child(
+        div().mt_2().child(
+            button("add-account", "Add account", true, colors(cx))
+                .debug_selector(|| "add-account".into())
+                .on_click(on_add),
+        ),
+    )
 }
 
 #[cfg(test)]

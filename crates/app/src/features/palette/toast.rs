@@ -46,7 +46,6 @@ pub enum Tone {
     Error,
 }
 
-#[derive(Clone)]
 pub enum Undo {
     /// Action queue rows (`AppState::undo`).
     Actions(Vec<i64>),
@@ -62,6 +61,25 @@ pub enum Undo {
 }
 
 impl Toast {
+    pub fn new(tone: Tone, text: impl Into<SharedString>) -> Self {
+        Self {
+            text: text.into(),
+            undo: None,
+            tone,
+            offer: None,
+        }
+    }
+
+    pub fn undo(mut self, undo: Undo) -> Self {
+        self.undo = Some(undo);
+        self
+    }
+
+    pub fn offer(mut self, offer: Option<RuleOffer>) -> Self {
+        self.offer = offer;
+        self
+    }
+
     pub fn lifetime(&self) -> Duration {
         if self.offer.is_some() {
             return SEND_LIFETIME;
@@ -75,17 +93,17 @@ impl Toast {
     }
 }
 
-/// Wait until a toast expires. Undo toasts run on wall-clock time (the
+/// Wait until a toast with this lifetime expires. Undo toasts run on wall-clock time (the
 /// engine's undo window). Notices and errors count only while `active()`,
 /// so one that arrives while the user is in the browser (sign-in) or the
 /// window is in the tray is still there when they come back.
 pub async fn expire(
-    toast: &Toast,
+    lifetime: Duration,
+    has_undo: bool,
     executor: BackgroundExecutor,
     mut active: impl FnMut() -> bool,
 ) {
-    let lifetime = toast.lifetime();
-    if toast.undo.is_some() {
+    if has_undo {
         executor.timer(lifetime).await;
         return;
     }
@@ -134,45 +152,15 @@ pub fn content(
         .text_color(if toast.tone == Tone::Error { c.danger } else { c.fg })
         .child(toast.text.clone());
     let offer_btn = toast.offer.is_some().then(|| {
-        div()
-            .id("toast-offer")
-            .flex_none()
-            .px_1()
-            .rounded(px(ui::RADIUS_SM))
-            .cursor_pointer()
-            .hover(|d| d.bg(c.hover))
-            .text_color(c.accent)
-            .font_weight(FontWeight::MEDIUM)
-            .child("Always for this sender")
-            .on_click(on_offer)
+        ui::text_button("toast-offer", "Always for this sender", c).on_click(on_offer)
     });
     let undo_btn = toast.undo.is_some().then(|| {
-        div()
-            .id("toast-undo")
-            .flex()
-            .items_center()
-            .gap_1()
-            .px_1()
-            .rounded(px(ui::RADIUS_SM))
-            .cursor_pointer()
-            .hover(|d| d.bg(c.hover))
-            .text_color(c.accent)
-            .font_weight(FontWeight::MEDIUM)
-            .child("Undo")
+        ui::text_button("toast-undo", "Undo", c)
             .child(ui::key_hint(&["Ctrl", "Z"], "", cx))
             .on_click(on_undo)
     });
-    let close_btn = div()
-        .id("toast-close")
+    let close_btn = ui::small_icon_button("toast-close", "icons/tide-close.svg", 20., 14., c)
         .flex_none()
-        .size(ui::rem(20.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(ui::RADIUS_SM))
-        .cursor_pointer()
-        .hover(|d| d.bg(c.hover))
-        .child(ui::icon("icons/tide-close.svg", 14., c.muted_fg))
         .on_click(on_close);
     if stacked && offer_btn.is_some() {
         return div()
@@ -262,7 +250,7 @@ mod tests {
         let (d, executor) = (done.clone(), cx.executor());
         cx.foreground_executor()
             .spawn(async move {
-                expire(&toast, executor, move || active.get()).await;
+                expire(toast.lifetime(), toast.undo.is_some(), executor, move || active.get()).await;
                 d.set(true);
             })
             .detach();
@@ -277,12 +265,7 @@ mod tests {
     #[gpui_kit::test]
     fn notices_count_only_active_time(cx: &mut TestAppContext) {
         let active = Rc::new(Cell::new(false));
-        let notice = Toast {
-            text: "Signed in".into(),
-            undo: None,
-            tone: Tone::Info,
-            offer: None,
-        };
+        let notice = Toast::new(Tone::Info, "Signed in");
         let done = run(notice, active.clone(), cx);
         wait(60., cx);
         assert!(!done.get());
@@ -295,12 +278,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn undo_toasts_keep_the_undo_window(cx: &mut TestAppContext) {
-        let undo = Toast {
-            text: "Archived".into(),
-            undo: Some(Undo::Actions(vec![1])),
-            tone: Tone::Info,
-            offer: None,
-        };
+        let undo = Toast::new(Tone::Info, "Archived").undo(Undo::Actions(vec![1]));
         let done = run(undo, Rc::new(Cell::new(false)), cx);
         wait(4.9, cx);
         assert!(!done.get());
