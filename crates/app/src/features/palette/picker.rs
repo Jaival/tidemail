@@ -227,20 +227,9 @@ impl Render for Picker {
             .enumerate()
             .map(|(ix, &i)| self.render_item(ix, &self.items[i], cx))
             .collect();
-        let panel = div()
-            .id("picker")
+        let panel = ui::panel("picker", c)
             .w(ui::rem(560.))
-            .flex()
-            .flex_col()
             .overflow_hidden()
-            .rounded(px(ui::RADIUS_LG))
-            .border_1()
-            .border_color(c.border)
-            .bg(c.bg)
-            .shadow_lg()
-            .text_color(c.fg)
-            // Clicks inside must not reach the backdrop, which closes.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .px_3()

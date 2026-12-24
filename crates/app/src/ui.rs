@@ -211,6 +211,23 @@ pub fn button(
         .child(label.into())
 }
 
+/// The box of an overlay: a column with a border and a shadow. The caller sets
+/// the size and the layer behind it. Clicks inside must not reach that layer,
+/// which closes the overlay.
+pub fn panel(id: impl Into<ElementId>, c: &Colors) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .rounded(px(RADIUS_LG))
+        .border_1()
+        .border_color(c.border)
+        .bg(c.bg)
+        .text_color(c.fg)
+        .shadow_lg()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
 /// Empty state of the list and Drafts panes while no account is signed in:
 /// what to do, and the button that starts Google sign-in (`on_add`).
 pub fn no_accounts(

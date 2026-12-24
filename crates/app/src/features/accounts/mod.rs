@@ -324,22 +324,12 @@ impl Render for AccountsPanel {
                     .child(div().flex_1().min_w_0().child(line))
             }));
         let max_h = window.viewport_size().height - px(72.);
-        let panel = div()
-            .id("accounts")
+        let panel = ui::panel("accounts", &c)
             .key_context("TidemailAccounts")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &OpenThread, _, cx| this.close(cx)))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .w(ui::rem(560.))
             .max_h(max_h)
-            .flex()
-            .flex_col()
-            .rounded(px(ui::RADIUS_LG))
-            .border_1()
-            .border_color(c.border)
-            .bg(c.bg)
-            .text_color(c.fg)
-            .shadow_lg()
             .child(
                 div()
                     .p(px(18.))
