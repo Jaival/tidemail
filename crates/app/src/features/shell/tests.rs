@@ -4,7 +4,7 @@
 
 // No glob: it would shadow the `#[test]` that `#[gpui_kit::test]` expands to.
 use gpui_kit::{
-    App, AppContext, Entity, EntityId, Modifiers, TestAppContext, VisualTestContext,
+    px, App, AppContext, Entity, EntityId, Modifiers, TestAppContext, VisualTestContext,
 };
 use tidemail_db::{
     read,
@@ -421,6 +421,24 @@ fn result_keys_open_only_while_reading_in_command(cx: &mut TestAppContext) {
     }
 }
 
+/// Command draws no reader before a result opens: the mail and the words of the
+/// search reach it in one frame.
+#[gpui_kit::test]
+fn a_result_opens_at_its_top_with_the_quote_that_has_the_word(cx: &mut TestAppContext) {
+    let text = format!("{}On Tuesday, Ann wrote:\n> A zebra?", "Noon works.\n".repeat(200));
+    let mail = format!(
+        "{MAIL} INSERT INTO bodies (message_id, text, sanitizer_version) VALUES (3, '{text}', 1);"
+    );
+    let (shell, cx) = shell_with(Preset::Command, &mail, 0, cx);
+    search(&shell, cx);
+    walk(&shell, &[("j", 3, false), ("enter", 3, true)], cx);
+    shell.read_with(cx, |s, cx| {
+        let text = s.reader.read(cx).text();
+        assert!(text.quote().is_some_and(|(_, open)| open));
+        assert_eq!(text.top(cx), px(0.));
+    });
+}
+
 fn go_drafts(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     let nav = Nav {
         view: View { label_key: DRAFT.into(), account_id: None },
@@ -505,6 +523,25 @@ fn a_click_opens_the_thread_of_the_row(cx: &mut TestAppContext) {
     search(&shell, cx);
     click(3, cx);
     assert_eq!(current(&shell, cx), (Some(3), true));
+}
+
+#[gpui_kit::test]
+fn a_click_downloads_the_attachment(cx: &mut TestAppContext) {
+    let mail = format!(
+        "{MAIL}
+        UPDATE messages SET has_attachment = 1 WHERE id = 4;
+        INSERT INTO attachments (id, message_id, part_id, filename, mime_type, size, is_inline)
+        VALUES (7, 4, '1', 'plan.pdf', 'application/pdf', 3, 0),
+               (8, 4, '2', 'logo.png', 'image/png', 3, 1);"
+    );
+    let (_, cx) = shell_with(Preset::Tide, &mail, 0, cx);
+    click(4, cx);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("attachment-8").is_none(), "part of the mail's text");
+    assert!(cx.debug_bounds("notice").is_none());
+    let card = cx.debug_bounds("attachment-7").expect("attachment drawn");
+    cx.simulate_click(card.center(), Modifiers::none());
+    assert!(cx.debug_bounds("notice").is_some(), "the reader says that it downloads");
 }
 
 #[gpui_kit::test]

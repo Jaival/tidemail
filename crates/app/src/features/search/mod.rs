@@ -103,7 +103,11 @@ impl Search {
             self.open_first = false;
         }
         let active = self.active;
-        self.state.update(cx, |s, _| s.searching = active);
+        let words = tidemail_search::words(&query);
+        self.state.update(cx, |s, _| {
+            s.searching = active;
+            s.search_words = words;
+        });
         if !self.active {
             self.task = None;
             self.results.update(cx, |r, cx| r.set(Ok(Vec::new()), true, cx));
