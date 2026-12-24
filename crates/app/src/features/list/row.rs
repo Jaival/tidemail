@@ -2,6 +2,8 @@
 //! tinted, rounded fill; unread is an accent dot and bold text; in unified
 //! views a 2 px bar on the left shows the account colour.
 
+use std::ops::Range;
+
 use gpui_kit::{prelude::FluentBuilder, *};
 use tidemail_db::types::ThreadRow;
 
@@ -10,7 +12,6 @@ use crate::{
         Archive, Forward, PickGroup, PickLabel, PickMove, PickProject, Reply, ReplyAll,
         ToggleRead, ToggleStar, Trash,
     },
-    features::search::Snippet,
     format,
     preset::RowStyle,
     state::AppState,
@@ -18,29 +19,42 @@ use crate::{
     ui,
 };
 
+/// What a row draws: a thread fills it with [`Row::of`], a draft sets only what
+/// it has.
+#[derive(Default)]
 pub struct Row<'a> {
-    pub thread: &'a ThreadRow,
-    pub selected: bool,
-    /// Account colour, in unified views only.
-    pub account: Option<Hsla>,
-    /// Search results: the matched snippet replaces the thread snippet and
-    /// its marked runs are highlighted.
-    pub snippet: Option<&'a Snippet>,
+    /// Of the thread or the draft.
+    pub id: i64,
+    pub sender: &'a str,
+    pub subject: &'a str,
+    pub snippet: &'a str,
+    /// Search results: the byte ranges of `snippet` that match.
+    pub marks: &'a [Range<usize>],
+    pub date: i64,
+    pub messages: u32,
+    pub unread: bool,
+    pub starred: bool,
+    /// A local draft answers the thread (or the row is one).
+    pub draft: bool,
     /// Project name tag (hidden when viewing that project itself).
     pub project: Option<&'a str>,
+    /// Account colour, in unified views only.
+    pub account: Option<Hsla>,
+    pub selected: bool,
 }
 
-/// A row of the thread list or the results: `on_click` opens the thread, a
-/// right click shows its menu.
+/// The `row` of `thread` in the thread list or the results: `on_click` opens the
+/// thread, a right click shows its menu.
 pub fn thread(
     id: impl Into<ElementId>,
     row: &Row,
+    thread: &ThreadRow,
     state: &Entity<AppState>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> Stateful<Div> {
     let spec = state.read(cx).spec();
-    let (state, thread) = (state.clone(), row.thread.clone());
+    let (state, thread) = (state.clone(), thread.clone());
     render(spec.row, spec.row_height, row, cx)
         .id(id)
         .on_click(on_click)
@@ -97,27 +111,40 @@ fn menu(state: &Entity<AppState>, thread: &ThreadRow, window: &Window, cx: &mut 
         .detach();
 }
 
-impl Row<'_> {
-    fn unread(&self) -> bool {
-        self.thread.unread_count > 0
-    }
-
-    fn sender(&self) -> SharedString {
-        match self.thread.participants.as_str() {
-            "" => "Unknown sender".into(),
-            p => p.to_string().into(),
+impl<'a> Row<'a> {
+    /// The values of `thread`. The caller sets the account, the project and the
+    /// selection, which depend on the view.
+    pub fn of(thread: &'a ThreadRow) -> Self {
+        Self {
+            id: thread.id,
+            sender: match thread.participants.as_str() {
+                "" => "Unknown sender",
+                p => p,
+            },
+            subject: &thread.subject,
+            snippet: &thread.snippet,
+            date: thread.last_date,
+            messages: thread.message_count,
+            unread: thread.unread_count > 0,
+            starred: thread.is_starred,
+            draft: thread.has_draft,
+            ..Self::default()
         }
     }
 
+    fn sender(&self) -> SharedString {
+        self.sender.to_owned().into()
+    }
+
     fn subject(&self) -> SharedString {
-        match self.thread.subject.as_str() {
+        match self.subject {
             "" => "(no subject)".into(),
-            s => s.to_string().into(),
+            s => s.to_owned().into(),
         }
     }
 
     fn weight(&self) -> FontWeight {
-        if self.unread() {
+        if self.unread {
             FontWeight::SEMIBOLD
         } else {
             FontWeight::NORMAL
@@ -127,36 +154,34 @@ impl Row<'_> {
 
 /// Unread dot column (keeps text aligned when read).
 fn unread_dot(row: &Row, c: &Colors) -> Div {
-    ui::dot(row.unread().then_some(c.accent), 7.)
+    ui::dot(row.unread.then_some(c.accent), 7.)
 }
 
 fn date(row: &Row, c: &Colors) -> Div {
     div()
         .flex_none()
         .text_size(ui::rem(ui::TEXT_XS))
-        .text_color(if row.unread() { c.fg } else { c.muted_fg })
-        .child(format::list_date(row.thread.last_date))
+        .text_color(if row.unread { c.fg } else { c.muted_fg })
+        .child(format::list_date(row.date))
 }
 
 fn star(row: &Row, c: &Colors) -> Option<Svg> {
-    row.thread
-        .is_starred
+    row.starred
         .then(|| ui::icon("icons/tide-star-fill.svg", 13., c.warning))
 }
 
 fn count(row: &Row, c: &Colors) -> Option<Div> {
-    (row.thread.message_count > 1).then(|| {
+    (row.messages > 1).then(|| {
         div()
             .flex_none()
             .text_size(ui::rem(ui::TEXT_XS))
             .text_color(c.muted_fg)
-            .child(row.thread.message_count.to_string())
+            .child(row.messages.to_string())
     })
 }
 
-/// "Draft": a local draft answers the thread (or the row is one).
 fn draft(row: &Row, c: &Colors) -> Option<Div> {
-    row.thread.has_draft.then(|| {
+    row.draft.then(|| {
         div()
             .flex_none()
             .text_size(ui::rem(ui::TEXT_XS))
@@ -189,17 +214,14 @@ fn project(row: &Row, c: &Colors) -> Option<Div> {
 
 /// The snippet after `prefix`; marked runs (search results) in the accent colour.
 fn snippet_text(row: &Row, prefix: &str, c: &Colors) -> StyledText {
-    let Some(s) = row.snippet else {
-        return StyledText::new(format!("{prefix}{}", row.thread.snippet));
-    };
     let style = HighlightStyle {
         color: Some(c.accent),
         font_weight: Some(FontWeight::SEMIBOLD),
         ..Default::default()
     };
     let n = prefix.len();
-    StyledText::new(format!("{prefix}{}", s.text))
-        .with_highlights(s.marks.iter().map(|m| (m.start + n..m.end + n, style)))
+    StyledText::new(format!("{prefix}{}", row.snippet))
+        .with_highlights(row.marks.iter().map(|m| (m.start + n..m.end + n, style)))
 }
 
 /// Tide: sender and date, then subject — snippet. 56 px.
@@ -230,7 +252,7 @@ fn two_line(row: &Row, height: f32, c: &Colors) -> Div {
                 .flex_none()
                 .max_w(relative(0.7))
                 .truncate()
-                .when(row.unread(), |d| d.font_weight(FontWeight::MEDIUM))
+                .when(row.unread, |d| d.font_weight(FontWeight::MEDIUM))
                 .child(row.subject()),
         )
         .child(
@@ -337,5 +359,5 @@ pub fn render(style: RowStyle, height: f32, row: &Row, cx: &App) -> Div {
         RowStyle::TwoLine => two_line(row, height, c),
         RowStyle::OneLine => one_line(row, height, c),
     }
-    .debug_selector(|| format!("row-{}", row.thread.id))
+    .debug_selector(|| format!("row-{}", row.id))
 }

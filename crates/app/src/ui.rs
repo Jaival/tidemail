@@ -296,7 +296,7 @@ pub fn empty(title: &'static str, body: impl Into<SharedString>, cx: &App) -> Di
         .justify_center()
         .gap_2()
         .text_color(c.muted_fg)
-        .child(div().text_lg().text_color(c.fg).child(title))
+        .child(div().text_size(rem(TEXT_LG)).text_color(c.fg).child(title))
         .child(body.into())
 }
 
