@@ -527,7 +527,7 @@ impl Compose {
 
     /// An address field, with its suggestion list when it has one.
     fn address(&self, field: &Entity<InputState>, cx: &mut Context<Self>) -> AnyElement {
-        let input = Input::new(field).appearance(false);
+        let input = field_input(field);
         let Some(s) = self.suggest.as_ref().filter(|s| &s.field == field) else {
             return input.into_any_element();
         };
@@ -543,9 +543,9 @@ impl Compose {
             .flex_col()
             .rounded(px(ui::RADIUS))
             .border_1()
-            .border_color(c.border)
-            .bg(c.bg)
-            .shadow_md()
+            .border_color(c.line)
+            .bg(c.lightest)
+            .shadow_lg()
             .occlude()
             .children(s.items.iter().enumerate().map(|(i, item)| {
                 div()
@@ -991,6 +991,8 @@ impl Compose {
         div()
             .flex_none()
             .pt_2()
+            // The first icon, not its button, stands under the labels.
+            .ml(ui::rem(-6.))
             .flex()
             .items_center()
             .gap_0p5()
@@ -1000,67 +1002,9 @@ impl Compose {
             }))
     }
 
-    fn row(&self, label: &'static str, field: AnyElement, cx: &App) -> Div {
-        let c = colors(cx);
-        div()
-            .flex_none()
-            .h(ui::rem(36.))
-            .flex()
-            .items_center()
-            .gap_2()
-            .border_b_1()
-            .border_color(c.line)
-            .child(
-                div()
-                    .w(ui::rem(56.))
-                    .flex_none()
-                    .text_size(ui::rem(ui::TEXT_SM))
-                    .text_color(c.muted_fg)
-                    .child(label),
-            )
-            .child(div().flex_1().min_w_0().child(field))
-    }
-}
-
-impl Render for Compose {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let attachments = self.attachment_row(cx);
-        let format_bar = self.format_bar(cx);
-        let (to, cc, bcc) = (
-            self.address(&self.to.clone(), cx),
-            self.address(&self.cc.clone(), cx),
-            self.address(&self.bcc.clone(), cx),
-        );
-        let c = colors(cx);
-        let drop_bg = c.hover;
-        let font = cx.theme().font_family.clone();
-        let input = |i: &Entity<InputState>| Input::new(i).appearance(false).into_any_element();
-        let s = self.state.read(cx);
-        let from = s
-            .account(self.account_id)
-            .map(|a| a.email.clone())
-            .unwrap_or_default();
-        let many = s.accounts.len() > 1;
-        let painted = self.painted.clone();
-        let me = cx.weak_entity();
-        let (title, inline) = match self.reply.as_ref().map(|r| r.kind) {
-            None => ("New message", false),
-            Some(ReplyKind::Reply) => ("Reply", true),
-            Some(ReplyKind::ReplyAll) => ("Reply all", true),
-            Some(ReplyKind::Forward) => ("Forward", true),
-        };
-        let quote = self
-            .reply
-            .as_ref()
-            .is_some_and(|r| !r.quote.is_empty());
-        div()
-            .id("compose")
-            .key_context(CONTEXT)
-            .track_focus(&self.focus)
-            .size_full()
-            .flex()
-            .justify_center()
-            .on_action(cx.listener(|this, _: &SendMail, _, cx| this.send(cx)))
+    /// The keys of the form.
+    fn on_actions(&self, form: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        form.on_action(cx.listener(|this, _: &SendMail, _, cx| this.send(cx)))
             // Inputs propagate Escape when they have nothing to dismiss.
             .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(ComposeEvent::Close)))
             .on_action(cx.listener(|this, _: &FocusNextField, window, cx| {
@@ -1092,199 +1036,272 @@ impl Render for Compose {
             .on_action(cx.listener(|this, _: &FormatItalic, window, cx| {
                 this.format_key(format::Style::Italic, window, cx)
             }))
+    }
+
+    fn title(&self) -> Div {
+        let (title, height, size) = match self.reply.as_ref().map(|r| r.kind) {
+            None => ("New message", 52., ui::TEXT_XL),
+            Some(ReplyKind::Reply) => ("Reply", 36., ui::TEXT_LG),
+            Some(ReplyKind::ReplyAll) => ("Reply all", 36., ui::TEXT_LG),
+            Some(ReplyKind::Forward) => ("Forward", 36., ui::TEXT_LG),
+        };
+        div()
+            .h(ui::rem(height))
+            .flex_none()
+            .flex()
+            .items_center()
+            .text_size(ui::rem(size))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(title)
+    }
+
+    /// From, To, Cc and Bcc (behind a button), Subject.
+    fn fields(&self, cx: &mut Context<Self>) -> Div {
+        let subject = field_input(&self.subject).into_any_element();
+        let mut rows = vec![("From", self.sender_field(cx)), ("To", self.recipients_field(cx))];
+        if self.show_cc {
+            rows.push(("Cc", self.address(&self.cc, cx)));
+            rows.push(("Bcc", self.address(&self.bcc, cx)));
+        }
+        rows.push(("Subject", subject));
+        div()
+            .flex_none()
+            .children(rows.into_iter().map(|(label, field)| self.row(label, field, cx)))
+    }
+
+    /// The account; with more than one, a button that takes the next.
+    fn sender_field(&self, cx: &mut Context<Self>) -> AnyElement {
+        let c = *colors(cx);
+        let s = self.state.read(cx);
+        let from = s.account(self.account_id).map(|a| a.email.clone()).unwrap_or_default();
+        let many = s.accounts.len() > 1;
+        let field = div()
+            .id("compose-from")
+            .debug_selector(|| "compose-from".into())
+            // The text lines up with the inputs below.
+            .ml_1()
+            .h(ui::rem(26.))
+            .px_1p5()
+            .flex()
+            .items_center()
+            .gap_1()
+            .rounded(px(ui::RADIUS_SM))
+            .border_1()
+            .border_color(transparent_black())
+            .text_size(ui::rem(ui::TEXT_SM))
+            .child(from)
+            .when(many, |d| {
+                d.key_context(COMPOSE_FROM)
+                    .track_focus(&self.from)
+                    .focus(|d| d.border_color(c.accent))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(c.hover))
+                    .child(ui::icon("icons/tide-chevron-down.svg", 14., c.muted_fg))
+                    .on_click(cx.listener(|this, _, window, cx| this.cycle_account(window, cx)))
+            });
+        div().flex().child(field).into_any_element()
+    }
+
+    /// The recipients, and the button that shows Cc and Bcc.
+    fn recipients_field(&self, cx: &mut Context<Self>) -> AnyElement {
+        let c = *colors(cx);
+        div()
+            .flex()
+            .items_center()
+            .child(div().flex_1().min_w_0().child(self.address(&self.to, cx)))
+            .when(!self.show_cc, |d| {
+                d.child(
+                    div()
+                        .id("compose-cc-toggle")
+                        .debug_selector(|| "compose-cc-toggle".into())
+                        .flex_none()
+                        .px_1()
+                        .rounded(px(ui::RADIUS_SM))
+                        .cursor_pointer()
+                        .text_size(ui::rem(ui::TEXT_SM))
+                        .text_color(c.muted_fg)
+                        .hover(|d| d.bg(c.hover))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.show_cc = true;
+                            this.cc.update(cx, |i, cx| i.focus(window, cx));
+                            cx.notify();
+                        }))
+                        .child("Cc Bcc"),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn row(&self, label: &'static str, field: AnyElement, cx: &App) -> Div {
+        let c = colors(cx);
+        // A reply has less room: at the lowest window its text must fit.
+        let height = if self.reply.is_some() { 36. } else { 42. };
+        div()
+            .flex_none()
+            .h(ui::rem(height))
+            .flex()
+            .items_center()
+            .gap_2()
+            .border_b_1()
+            .border_color(c.line)
+            .child(
+                div()
+                    .w(ui::rem(52.))
+                    .flex_none()
+                    .text_size(ui::rem(ui::TEXT_SM))
+                    .text_color(c.muted_fg)
+                    .child(label),
+            )
+            .child(div().flex_1().min_w_0().child(field))
+    }
+
+    fn editor(&self, cx: &mut Context<Self>) -> Div {
+        let me = cx.weak_entity();
+        div()
+            .flex_1()
+            .min_h(ui::rem(EDITOR_MIN))
+            .debug_selector(|| "compose-body".into())
+            .mx(px(-ui::EDITOR_INSET))
+            .pt_1()
+            .child(
+                Editor::new(&self.body)
+                    .appearance(false)
+                    .bordered(false)
+                    .context_menu(move |menu, _, cx| match me.upgrade() {
+                        Some(c) => c.read(cx).spell_menu(cx),
+                        None => menu,
+                    })
+                    .font_family(cx.theme().font_family.clone())
+                    .text_size(ui::rem(ui::TEXT_LG))
+                    .h_full(),
+            )
+    }
+
+    /// The quoted original, collapsed (Gmail's "…").
+    fn quote_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let c = *colors(cx);
+        self.reply.as_ref().filter(|r| !r.quote.is_empty())?;
+        Some(
+            div()
+                .id("compose-quote")
+                .debug_selector(|| "compose-quote".into())
+                .flex_none()
+                .mt_2()
+                .self_start()
+                .px_2()
+                .h(ui::rem(18.))
+                .flex()
+                .items_center()
+                .rounded(px(ui::RADIUS_SM))
+                .bg(c.hover)
+                .cursor_pointer()
+                .text_size(ui::rem(ui::TEXT_SM))
+                .text_color(c.muted_fg)
+                .hover(|d| d.text_color(c.fg))
+                .on_click(cx.listener(|this, _, window, cx| this.expand_quote(window, cx)))
+                .child("…"),
+        )
+    }
+
+    /// Send, Attach, the keys, and why the message did not go.
+    fn footer(&self, cx: &mut Context<Self>) -> Div {
+        let c = *colors(cx);
+        div()
+            .flex_none()
+            .pt_3()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(
+                ui::button("compose-send", "Send", true, &c)
+                    .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
+            )
+            .child(
+                ui::button("compose-attach", "Attach", false, &c)
+                    .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
+            )
+            // Hints that do not fit wrap out of sight.
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(ui::rem(28.))
+                    .flex()
+                    .flex_wrap()
+                    .gap_x_3()
+                    .overflow_hidden()
+                    .children([
+                        ui::key_hint(&["Ctrl", "Enter"], "Send", cx).h_full(),
+                        ui::key_hint(&["Esc"], "Save draft", cx).h_full(),
+                        ui::key_hint(&["Ctrl", "Shift", "D"], "Discard", cx).h_full(),
+                    ]),
+            )
+            .when_some(self.error.clone(), |d, e| {
+                d.child(
+                    div()
+                        .text_size(ui::rem(ui::TEXT_SM))
+                        .text_color(c.danger)
+                        .child(e),
+                )
+            })
+    }
+}
+
+/// An input in a row of the form.
+fn field_input(state: &Entity<InputState>) -> Input {
+    Input::new(state).appearance(false).text_size(ui::rem(ui::TEXT_SM))
+}
+
+impl Render for Compose {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = *colors(cx);
+        // Inline, the reader's column gives the width and padding.
+        let inline = self.reply.is_some();
+        let painted = self.painted.clone();
+        let form = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .when(!inline, |d| {
+                d.max_w(ui::rem(ui::COLUMN_MAX + 2. * ui::SHEET_PAD))
+                    .px(px(ui::SHEET_PAD))
+                    .pb_4()
+            })
+            .when(inline, |d| {
+                d.px_3()
+                    .pb_3()
+                    .rounded(px(ui::RADIUS))
+                    .border_1()
+                    .border_color(c.line)
+            })
+            .child(self.title())
+            .child(self.fields(cx))
+            .when(self.simplified, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .pt_2()
+                        .text_size(ui::rem(ui::TEXT_SM))
+                        .text_color(c.muted_fg)
+                        .child("Edited outside Tidemail; formatting simplified."),
+                )
+            })
+            .child(self.format_bar(cx))
+            .child(self.editor(cx))
+            .children(self.quote_button(cx))
+            .children(self.attachment_row(cx))
+            .child(self.footer(cx));
+        self.on_actions(div().id("compose"), cx)
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .justify_center()
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.add_files(paths.paths().to_vec(), cx)
             }))
-            .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_bg))
-            .child(
-                div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    // Inline the reader's column gives the width and padding.
-                    .when(!inline, |d| {
-                        d.max_w(ui::rem(ui::COLUMN_MAX + 2. * ui::SHEET_PAD))
-                            .px(px(ui::SHEET_PAD))
-                            .pb_4()
-                    })
-                    .when(inline, |d| {
-                        d.px_3()
-                            .pb_3()
-                            .rounded(px(ui::RADIUS))
-                            .border_1()
-                            .border_color(c.line)
-                    })
-                    .child(
-                        div()
-                            .h(ui::rem(if inline { 36. } else { 48. }))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .text_size(ui::rem(if inline { ui::TEXT_LG } else { ui::TEXT_LG + 2. }))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
-                    .child(self.row(
-                        "From",
-                        div()
-                            .flex()
-                            .child(
-                                div()
-                                    .id("compose-from")
-                                    // The text lines up with the inputs below.
-                                    .ml_1()
-                                    .h(ui::rem(26.))
-                                    .px_1p5()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .rounded(px(ui::RADIUS_SM))
-                                    .border_1()
-                                    .border_color(transparent_black())
-                                    // The size of the inputs below.
-                                    .text_sm()
-                                    .child(from)
-                                    .when(many, |d| {
-                                        d.key_context(COMPOSE_FROM)
-                                            .track_focus(&self.from)
-                                            .focus(|d| d.border_color(c.accent))
-                                            .cursor_pointer()
-                                            .hover(|d| d.bg(c.hover))
-                                            .child(ui::icon("icons/tide-chevron-down.svg", 14., c.muted_fg))
-                                            .on_click(cx.listener(|this, _, window, cx| this.cycle_account(window, cx)))
-                                    }),
-                            )
-                            .into_any_element(),
-                        cx,
-                    ))
-                    .child(
-                        self.row(
-                            "To",
-                            div()
-                                .flex()
-                                .items_center()
-                                .child(div().flex_1().min_w_0().child(to))
-                                .when(!self.show_cc, |d| {
-                                    d.child(
-                                        div()
-                                            .id("compose-cc-toggle")
-                                            .flex_none()
-                                            .px_1()
-                                            .rounded(px(ui::RADIUS_SM))
-                                            .cursor_pointer()
-                                            .text_size(ui::rem(ui::TEXT_SM))
-                                            .text_color(c.muted_fg)
-                                            .hover(|d| d.bg(c.hover))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.show_cc = true;
-                                                this.cc.update(cx, |i, cx| i.focus(window, cx));
-                                                cx.notify();
-                                            }))
-                                            .child("Cc Bcc"),
-                                    )
-                                })
-                                .into_any_element(),
-                            cx,
-                        ),
-                    )
-                    .when(self.show_cc, |d| {
-                        d.child(self.row("Cc", cc, cx))
-                            .child(self.row("Bcc", bcc, cx))
-                    })
-                    .child(self.row("Subject", input(&self.subject), cx))
-                    .when(self.simplified, |d| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .pt_2()
-                                .text_size(ui::rem(ui::TEXT_SM))
-                                .text_color(c.muted_fg)
-                                .child("Edited outside Tidemail; formatting simplified."),
-                        )
-                    })
-                    .child(format_bar)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h(ui::rem(EDITOR_MIN))
-                            .pt_1()
-                            .child(
-                                Editor::new(&self.body)
-                                    .context_menu(move |menu, _, cx| match me.upgrade() {
-                                        Some(c) => c.read(cx).spell_menu(cx),
-                                        None => menu,
-                                    })
-                                    .font_family(font)
-                                    .text_size(ui::rem(ui::TEXT_LG))
-                                    .h_full(),
-                            ),
-                    )
-                    // The quoted original, collapsed (Gmail's "…").
-                    .when(quote, |d| {
-                        d.child(
-                            div()
-                                .id("compose-quote")
-                                .flex_none()
-                                .mt_2()
-                                .self_start()
-                                .px_2()
-                                .h(ui::rem(18.))
-                                .flex()
-                                .items_center()
-                                .rounded(px(ui::RADIUS_SM))
-                                .bg(c.hover)
-                                .cursor_pointer()
-                                .text_size(ui::rem(ui::TEXT_SM))
-                                .text_color(c.muted_fg)
-                                .hover(|d| d.text_color(c.fg))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.expand_quote(window, cx)
-                                }))
-                                .child("…"),
-                        )
-                    })
-                    .children(attachments)
-                    .child(
-                        div()
-                            .flex_none()
-                            .pt_3()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(
-                                ui::button("compose-send", "Send", true, c)
-                                    .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
-                            )
-                            .child(
-                                ui::button("compose-attach", "Attach", false, c)
-                                    .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
-                            )
-                            // Hints that do not fit wrap out of sight.
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h(ui::rem(28.))
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap_x_3()
-                                    .overflow_hidden()
-                                    .children([
-                                        ui::key_hint(&["Ctrl", "Enter"], "Send", cx).h_full(),
-                                        ui::key_hint(&["Esc"], "Save draft", cx).h_full(),
-                                        ui::key_hint(&["Ctrl", "Shift", "D"], "Discard", cx).h_full(),
-                                    ]),
-                            )
-                            .when_some(self.error.clone(), |d, e| {
-                                d.child(
-                                    div()
-                                        .text_size(ui::rem(ui::TEXT_SM))
-                                        .text_color(c.danger)
-                                        .child(e),
-                                )
-                            }),
-                    ),
-            )
+            .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(c.hover))
+            .child(form)
             // Painted after the form (and its caret).
             .child(
                 canvas(
@@ -1303,24 +1320,33 @@ impl Render for Compose {
 #[cfg(test)]
 mod tests {
     // No glob: it would shadow the `#[test]` that `#[gpui_kit::test]` expands to.
-    use gpui_kit::{AppContext, Entity, Focusable, TestAppContext, VisualTestContext};
-    use tidemail_db::types::OutgoingMail;
+    use gpui_kit::{
+        px, size, AppContext, Entity, Focusable, Modifiers, TestAppContext, VisualTestContext,
+    };
+    use tidemail_db::types::{OutgoingAttachment, OutgoingMail, ReplyKind, ReplyRef};
 
     use super::Compose;
-    use crate::{actions, settings::Settings, state, theme};
+    use crate::{actions, settings::Settings, state, theme, ui};
 
     fn compose(cx: &mut TestAppContext) -> (Entity<Compose>, &mut VisualTestContext) {
+        let mail = OutgoingMail {
+            to: "ann@example.test".into(),
+            body: "hello world".into(),
+            ..Default::default()
+        };
+        compose_with(mail, cx)
+    }
+
+    fn compose_with(
+        mail: OutgoingMail,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Compose>, &mut VisualTestContext) {
         crate::spell::disable_for_tests();
         cx.update(|cx| {
             gpui_kit::init(cx);
             actions::bind_keys(cx);
         });
         let state = cx.new(|_| state::for_test().0);
-        let mail = OutgoingMail {
-            to: "ann@example.test".into(),
-            body: "hello world".into(),
-            ..Default::default()
-        };
         let (view, cx) = cx.add_window_view(|window, cx| {
             theme::apply(&Settings::default(), window, cx);
             Compose::new(state, mail, window, cx)
@@ -1329,17 +1355,125 @@ mod tests {
         (view, cx)
     }
 
-    #[gpui_kit::test]
-    fn from_changes_with_the_keyboard(cx: &mut TestAppContext) {
-        let (view, cx) = compose(cx);
-        let account = |id| tidemail_db::types::Account {
+    fn click(selector: &'static str, cx: &mut VisualTestContext) {
+        let bounds = cx.debug_bounds(selector).expect(selector);
+        cx.simulate_click(bounds.center(), Modifiers::none());
+    }
+
+    fn account(id: i64) -> tidemail_db::types::Account {
+        tidemail_db::types::Account {
             id,
             email: format!("{id}@x.test"),
             display_name: None,
             color: "#888888".into(),
             signature: String::new(),
             signed_out: false,
+        }
+    }
+
+    /// A reply with a quote of the original.
+    fn reply() -> OutgoingMail {
+        OutgoingMail {
+            to: "ann@example.test".into(),
+            body: "Yes.".into(),
+            reply: Some(ReplyRef {
+                kind: ReplyKind::Reply,
+                thread_id: 1,
+                quote: "> Coming?".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[gpui_kit::test]
+    fn send_needs_a_recipient(cx: &mut TestAppContext) {
+        let (view, cx) = compose_with(OutgoingMail::default(), cx);
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = sent.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, e: &super::ComposeEvent, _| {
+                if let super::ComposeEvent::Send(mail) = e {
+                    log.borrow_mut().push(mail.to.clone());
+                }
+            })
+        });
+        click("compose-send", cx);
+        assert!(view.read_with(cx, |c, _| c.error.is_some()));
+        assert!(sent.borrow().is_empty());
+        view.update_in(cx, |c, window, cx| {
+            c.to.update(cx, |i, cx| i.replace_all("ann@example.test", window, cx))
+        });
+        click("compose-send", cx);
+        assert_eq!(*sent.borrow(), ["ann@example.test"]);
+    }
+
+    #[gpui_kit::test]
+    fn the_cc_button_shows_the_fields_and_leaves(cx: &mut TestAppContext) {
+        let (view, cx) = compose(cx);
+        click("compose-cc-toggle", cx);
+        let cc_focused =
+            view.update_in(cx, |c, window, cx| c.show_cc && c.cc.focus_handle(cx).is_focused(window));
+        assert!(cc_focused);
+        assert!(cx.debug_bounds("compose-cc-toggle").is_none());
+    }
+
+    #[gpui_kit::test]
+    fn the_quote_button_moves_the_quote_into_the_body(cx: &mut TestAppContext) {
+        let (view, cx) = compose_with(reply(), cx);
+        click("compose-quote", cx);
+        assert_eq!(body(&view, cx), "Yes.\n\n> Coming?");
+        assert!(cx.debug_bounds("compose-quote").is_none());
+    }
+
+    #[gpui_kit::test]
+    fn a_click_on_from_takes_the_next_account(cx: &mut TestAppContext) {
+        let (view, cx) = compose(cx);
+        let set = |accounts: Vec<_>, cx: &mut VisualTestContext| {
+            view.update(cx, |c, cx| {
+                c.state.update(cx, |s, _| s.accounts = accounts);
+                c.account_id = 1;
+                cx.notify();
+            });
+            cx.run_until_parked();
         };
+        let from = |cx: &mut VisualTestContext| view.read_with(cx, |c, _| c.account_id);
+        set(vec![account(1)], cx);
+        click("compose-from", cx);
+        assert_eq!(from(cx), 1);
+        set(vec![account(1), account(2)], cx);
+        click("compose-from", cx);
+        assert_eq!(from(cx), 2);
+    }
+
+    /// A window as low as `min_height` shows three lines of text and Send.
+    #[gpui_kit::test]
+    fn the_smallest_inline_form_shows_send(cx: &mut TestAppContext) {
+        let (view, cx) = compose_with(reply(), cx);
+        cx.update(|window, _| window.set_rem_size(px(ui::REM)));
+        let file = OutgoingAttachment { filename: "Plan.pdf".into(), size: 2048, ..Default::default() };
+        for (show_cc, simplified, files) in
+            [(false, false, 0), (true, false, 0), (false, true, 0), (false, false, 1), (true, true, 1)]
+        {
+            let height = view.update(cx, |c, cx| {
+                (c.show_cc, c.simplified) = (show_cc, simplified);
+                c.attachments = vec![file.clone(); files];
+                cx.notify();
+                c.min_height()
+            });
+            cx.simulate_resize(size(px(700.), px(height)));
+            cx.run_until_parked();
+            let send = cx.debug_bounds("compose-send").expect("Send drawn");
+            let text = cx.debug_bounds("compose-body").expect("body drawn");
+            let case = (show_cc, simplified, files);
+            assert!(send.bottom() <= px(height), "{case:?}: {:?} of {height}", send.bottom());
+            assert!(text.size.height >= px(super::EDITOR_MIN), "{case:?}: {:?}", text.size.height);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn from_changes_with_the_keyboard(cx: &mut TestAppContext) {
+        let (view, cx) = compose(cx);
         view.update_in(cx, |c, window, cx| {
             c.state.update(cx, |s, _| s.accounts = vec![account(1), account(2)]);
             c.account_id = 1;

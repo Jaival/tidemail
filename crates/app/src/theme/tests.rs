@@ -62,10 +62,6 @@ fn check(name: &str, p: &Palette, dark: bool, r: &Rules) -> Vec<String> {
     if sheet != window {
         need("sheet/window", sheet, window, 1.05);
     }
-    // The search placeholder. High contrast's border is too bright to be a
-    // field: `Colors::new` uses its `bg`.
-    let field = if r.muted > NORMAL.muted { p.bg } else { p.border };
-    need("muted/field", p.muted_fg, field, NORMAL.muted);
     need("muted/chip", p.muted_fg, blend(p.muted_fg, sheet, CHIP_ALPHA), NORMAL.muted);
     let marked = blend(p.accent, sheet, TEXT_SELECTION_ALPHA);
     need("fg/selected text", p.fg, marked, 4.5);
@@ -75,6 +71,7 @@ fn check(name: &str, p: &Palette, dark: bool, r: &Rules) -> Vec<String> {
         ("chrome", p.chrome),
         ("window", window),
         ("sheet", sheet),
+        ("raised", raised),
     ] {
         need(&format!("warning/{pane}"), p.warning, bg, 3.);
         need(&format!("danger/{pane}"), p.danger, bg, 4.5);

@@ -245,6 +245,20 @@ impl ThreadList {
         cx.notify();
     }
 
+    /// The view has no mail.
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty() && self.loading.is_none()
+    }
+
+    /// The inbox group of the view, if it has no mail and its first sync is done.
+    pub fn clear_group(&self, cx: &App) -> Option<InboxGroup> {
+        let s = self.state.read(cx);
+        // The engine reports at the start how far each account is.
+        let synced = !s.status.accounts.is_empty() && s.first_sync_done(self.view.account_id);
+        InboxGroup::from_key(&self.view.label_key)
+            .filter(|_| self.is_empty() && self.error.is_none() && !s.accounts.is_empty() && synced)
+    }
+
     /// The rows before `end` are on screen or were passed.
     fn painted_to(&mut self, end: usize, cx: &mut Context<Self>) {
         if end + LOAD_AHEAD >= self.rows.len() {
@@ -382,17 +396,19 @@ pub fn step(current: Option<usize>, by: isize, len: usize) -> usize {
 impl Render for ThreadList {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(error) = &self.error {
-            return crate::ui::empty("Could not open mailbox", error.clone(), cx).into_any_element();
+            return ui::empty("Could not open the mailbox.", cx)
+                .child(error.clone())
+                .into_any_element();
         }
         if self.state.read(cx).accounts.is_empty() {
             let state = self.state.clone();
-            return crate::ui::no_accounts(
+            return ui::no_accounts(
                 move |_, _, cx| state.update(cx, |s, cx| s.add_account(cx)),
                 cx,
             )
             .into_any_element();
         }
-        if self.rows.is_empty() && self.loading.is_none() {
+        if self.is_empty() {
             let s = self.state.read(cx);
             let text = if s.first_sync_done(self.view.account_id) {
                 match InboxGroup::from_key(&self.view.label_key) {
@@ -403,7 +419,7 @@ impl Render for ThreadList {
             } else {
                 "Messages will appear here after sync starts.".into()
             };
-            return crate::ui::empty("Nothing here", text, cx).into_any_element();
+            return ui::empty(text, cx).into_any_element();
         }
         self.follow_layout(cx);
         let dots = self.view.account_id.is_none();
