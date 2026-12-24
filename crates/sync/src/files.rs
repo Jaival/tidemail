@@ -3,7 +3,8 @@
 //! forward and a Gmail draft, when its bytes arrive), so the draft and the
 //! queued send never depend on the original staying where it was. The
 //! draft row lists them in `draft_attachments`; the send builder reads the
-//! copies. Folders of drafts that are gone are deleted by `sweep`.
+//! copies. Folders of drafts that are gone are deleted by `sweep`, and so are
+//! the downloaded attachments of deleted accounts.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -152,21 +153,26 @@ pub(crate) fn load(conn: &Connection, draft_id: i64) -> Result<Vec<OutgoingAttac
         .collect::<std::result::Result<_, _>>()?)
 }
 
-/// Delete the folders of drafts that no longer exist. `fresh`: keys that
-/// got files this session but have no row yet (compose saves 500 ms later).
+/// Delete the folders of drafts and accounts that no longer exist. A file
+/// that is open stays until the next sweep. `fresh`: keys that got files this
+/// session but have no row yet (compose saves 500 ms later).
 pub(crate) fn sweep(base: &Path, conn: &Connection, fresh: &HashSet<String>) -> Result<()> {
-    let dir = base.join(OUTBOX);
-    let Ok(entries) = std::fs::read_dir(&dir) else {
+    let mut draft = conn.prepare_cached("SELECT 1 FROM drafts WHERE key = ?1")?;
+    sweep_dir(&base.join(OUTBOX), |key| Ok(fresh.contains(key) || draft.exists([key])?))?;
+    let mut account = conn.prepare_cached("SELECT 1 FROM accounts WHERE id = ?1")?;
+    sweep_dir(&tidemail_render::attachments_dir(base), |id| Ok(account.exists([id])?))
+}
+
+fn sweep_dir(dir: &Path, mut keep: impl FnMut(&str) -> Result<bool>) -> Result<()> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return Ok(());
     };
-    let mut exists = conn.prepare_cached("SELECT 1 FROM drafts WHERE key = ?1")?;
     for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if fresh.contains(&name) || exists.exists([&name])? {
+        if keep(&entry.file_name().to_string_lossy())? {
             continue;
         }
         if let Err(e) = std::fs::remove_dir_all(entry.path()) {
-            eprintln!("tidemail-sync: outbox files of {name} not deleted: {e}");
+            eprintln!("tidemail-sync: {} not deleted: {e}", entry.path().display());
         }
     }
     Ok(())

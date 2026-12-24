@@ -278,7 +278,7 @@ impl Engine {
             handle: handle.clone(),
             fresh_keys: Mutex::default(),
         });
-        // Files of drafts that went while the app was closed.
+        // What an earlier run could not delete, e.g. a file that was open.
         inner.sweep_files(&inner.fg());
         if inner.provider.is_some() {
             let i = inner.clone();
@@ -552,11 +552,11 @@ impl Inner {
         self.db_path.parent().map(PathBuf::from).unwrap_or_default()
     }
 
-    /// Delete outbox files of drafts that are gone. Logged, never fatal.
+    /// Delete the files of drafts and accounts that are gone. Logged, never fatal.
     pub fn sweep_files(&self, conn: &Connection) {
         let fresh = self.fresh_keys.lock().expect("lock").clone();
         if let Err(e) = files::sweep(&self.data_dir(), conn, &fresh) {
-            eprintln!("tidemail-sync: outbox sweep: {e}");
+            eprintln!("tidemail-sync: file sweep: {e}");
         }
     }
 
@@ -938,21 +938,11 @@ impl Inner {
         };
         {
             let mut conn = self.fg();
-            // Downloaded attachments of its mail go too.
-            let files: Vec<String> = conn
-                .prepare_cached(
-                    "SELECT a.local_path FROM attachments a JOIN messages m ON m.id = a.message_id \
-                     WHERE m.account_id = ?1 AND a.local_path IS NOT NULL",
-                )?
-                .query_map([account_id], |r| r.get(0))?
-                .collect::<std::result::Result<_, _>>()?;
-            for f in files {
-                let _ = std::fs::remove_file(f);
-            }
             let tx = conn.transaction()?;
             store::delete_account_fts(&tx, account_id)?;
             tx.execute("DELETE FROM accounts WHERE id = ?1", params![account_id])?;
             tx.commit()?;
+            self.sweep_files(&conn);
         }
         self.states.lock().expect("lock").remove(&account_id);
         self.notifier.data_changed(vec![], vec![]);
