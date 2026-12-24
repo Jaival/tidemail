@@ -141,14 +141,7 @@ pub async fn run_account(inner: Arc<Inner>, account_id: i64) {
                 }
             }
             Err(e) => {
-                let (state, wait) = match &e {
-                    Error::Api(ApiError::Offline(_)) => (AccountSyncState::Offline, backoff),
-                    Error::Api(ApiError::Auth(_)) => (
-                        AccountSyncState::AuthError,
-                        backoff.max(Duration::from_secs(60)),
-                    ),
-                    _ => (AccountSyncState::Idle, backoff),
-                };
+                let (state, wait) = after_error(&e, backoff);
                 eprintln!("tidemail-sync: account {account_id}: {e}");
                 let at = inner.clock.now_ms();
                 let error = SyncError { text: error_text(&e), at };
@@ -166,6 +159,18 @@ pub async fn run_account(inner: Arc<Inner>, account_id: i64) {
                 backoff = (backoff * 2).min(Duration::from_secs(300));
             }
         }
+    }
+}
+
+/// What a failed step does to the account: the state to show and the time to
+/// wait. `backoff` grows with every failure in a row.
+fn after_error(e: &Error, backoff: Duration) -> (AccountSyncState, Duration) {
+    match e {
+        Error::Api(ApiError::Offline(_)) => (AccountSyncState::Offline, backoff),
+        Error::Api(ApiError::Auth(_)) => {
+            (AccountSyncState::AuthError, backoff.max(Duration::from_secs(60)))
+        }
+        _ => (AccountSyncState::Idle, backoff),
     }
 }
 
@@ -596,7 +601,7 @@ impl AccountLoop {
         // notification too, but the first poll after start or sign-in only
         // catches up.
         let fresh = self.unknown(added.difference(&deleted))?;
-        let unseen = if self.last_poll.is_some() { fresh.clone() } else { Vec::new() };
+        let quiet = self.last_poll.is_none();
         // Newest first.
         let mut fetch: Vec<String> =
             added.iter().rev().filter(|id| !deleted.contains(*id)).cloned().collect();
@@ -610,13 +615,19 @@ impl AccountLoop {
         for chunk in fetch.chunks(BATCH) {
             self.apply_remote(api, chunk, &[]).await?;
         }
-        self.set_history(&newest)?;
-        self.apply_project_rules(&fresh)?;
-        if !unseen.is_empty() {
-            let mail = self.new_inbox_mail(&unseen)?;
-            if !mail.is_empty() {
-                self.inner.notifier.new_mail(mail);
-            }
+        self.finish_sync(&newest, &fresh, quiet)
+    }
+
+    /// The end of a poll and of a full diff, when their mail is stored:
+    /// project rules for the new mail (`fresh`), the history id, notifications
+    /// (not when `quiet`). A failure before the history id moves makes the
+    /// next try list the same changes again.
+    fn finish_sync(&self, history_id: &str, fresh: &[String], quiet: bool) -> Result<()> {
+        self.apply_project_rules(fresh)?;
+        let mail = if quiet { Vec::new() } else { self.new_inbox_mail(fresh)? };
+        self.set_history(history_id)?;
+        if !mail.is_empty() {
+            self.inner.notifier.new_mail(mail);
         }
         self.mark_synced()
     }
@@ -793,9 +804,7 @@ impl AccountLoop {
             let ids = st.query_map([self.id], |r| r.get(0))?;
             ids.collect::<std::result::Result<_, _>>()?
         };
-        self.apply_project_rules(&fresh)?;
-        self.set_history(&history_id)?;
-        self.mark_synced()
+        self.finish_sync(&history_id, &fresh, true)
     }
 }
 
@@ -952,4 +961,19 @@ async fn prefetch(inner: &Inner, db: &Db, ids: &[i64]) -> Result<()> {
         inner.notifier.data_changed(threads, vec![]);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn state_and_wait_after_an_error() {
+        let secs = Duration::from_secs;
+        let of = |e: ApiError, backoff| after_error(&Error::Api(e), secs(backoff));
+        assert_eq!(of(ApiError::Offline("x".into()), 5), (AccountSyncState::Offline, secs(5)));
+        assert_eq!(of(ApiError::Auth("x".into()), 5), (AccountSyncState::AuthError, secs(60)));
+        assert_eq!(of(ApiError::Auth("x".into()), 160), (AccountSyncState::AuthError, secs(160)));
+        assert_eq!(of(ApiError::RateLimited, 160), (AccountSyncState::Idle, secs(160)));
+    }
 }
