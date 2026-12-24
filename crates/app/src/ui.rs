@@ -233,8 +233,9 @@ pub fn button(
         .child(label.into())
 }
 
-/// A word in the accent colour that is a button, inside a line of text. The
-/// caller may add a [`key_hint`].
+/// A word in the accent colour that is a button, inside a line of text. It is
+/// underlined where the accent is the text colour (Graphite). The caller may
+/// add a [`key_hint`].
 pub fn text_button(id: impl Into<ElementId>, label: &'static str, c: &Colors) -> Stateful<Div> {
     let hover = c.hover;
     div()
@@ -249,7 +250,7 @@ pub fn text_button(id: impl Into<ElementId>, label: &'static str, c: &Colors) ->
         .hover(move |d| d.bg(hover))
         .text_color(c.accent)
         .font_weight(FontWeight::MEDIUM)
-        .child(label)
+        .child(div().when(c.accent_is_text(), |d| d.underline()).child(label))
 }
 
 /// The box of an overlay: a column with a border and a shadow. The caller sets

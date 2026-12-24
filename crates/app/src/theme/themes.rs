@@ -1,8 +1,8 @@
-//! The built-in themes. Values: the "Theme options" board
-//! (`docs/design/themes-canvas-values.md`), copied as CSS HSL. The board has
-//! no danger colour; each mode gets one here. The two Paper themes are the
-//! colours of the removed Paper layout (ADR 0002). Daylight and Linen have
-//! muted text 1 % darker than the board, so it reads on the search field.
+//! The built-in themes (ADR 0003). Midnight, Rosé, High contrast and Daylight:
+//! the "Theme options" board (`docs/design/themes-canvas-values.md`), copied as
+//! CSS HSL. The board has no danger colour; each mode gets one here. Daylight
+//! has muted text 1 % darker than the board, so it reads on the search field.
+//! Graphite is grey only: its accent is its text colour.
 
 use serde::{Deserialize, Serialize};
 
@@ -14,14 +14,10 @@ use super::Palette;
 pub enum ThemeId {
     Midnight,
     Graphite,
-    Fjord,
-    Forest,
     Rose,
     HighContrast,
-    PaperDark,
     Daylight,
-    Linen,
-    PaperLight,
+    GraphiteLight,
 }
 
 /// CSS `hsl(h, s%, l%)` as `0xRRGGBB`.
@@ -64,42 +60,30 @@ const MIDNIGHT: Palette = Palette {
 };
 
 const GRAPHITE: Palette = Palette {
-    bg: hsl(30., 4., 10.),
-    chrome: hsl(30., 4., 7.5),
-    fg: hsl(40., 10., 91.),
-    muted_fg: hsl(35., 5., 61.),
-    border: hsl(30., 4., 17.),
-    accent: hsl(36., 92., 60.),
-    accent_fg: hsl(30., 40., 10.),
-    selected: Some(hsl(36., 32., 16.)),
-    warning: hsl(48., 95., 60.),
-    danger: DANGER_DARK,
+    bg: 0x151515,
+    chrome: 0x0e0e0e,
+    fg: 0xededed,
+    muted_fg: 0xa0a0a0,
+    border: 0x272727,
+    accent: 0xededed,
+    accent_fg: 0x111111,
+    // Not a tint: muted text does not read on a tint of the white accent.
+    selected: Some(0x2a2a2a),
+    warning: 0xe8b04a,
+    danger: 0xef6b6b,
 };
 
-const FJORD: Palette = Palette {
-    bg: hsl(218., 22., 15.),
-    chrome: hsl(220., 23., 12.),
-    fg: hsl(215., 25., 90.),
-    muted_fg: hsl(215., 14., 66.),
-    border: hsl(218., 18., 22.),
-    accent: hsl(193., 60., 62.),
-    accent_fg: hsl(218., 30., 12.),
-    selected: Some(hsl(205., 35., 23.)),
-    warning: hsl(40., 85., 66.),
-    danger: DANGER_DARK,
-};
-
-const FOREST: Palette = Palette {
-    bg: hsl(160., 14., 9.),
-    chrome: hsl(160., 16., 6.5),
-    fg: hsl(150., 12., 91.),
-    muted_fg: hsl(155., 7., 61.),
-    border: hsl(160., 10., 16.),
-    accent: hsl(152., 60., 52.),
-    accent_fg: hsl(160., 40., 8.),
-    selected: Some(hsl(155., 35., 16.)),
-    warning: hsl(45., 90., 60.),
-    danger: DANGER_DARK,
+const GRAPHITE_LIGHT: Palette = Palette {
+    bg: WHITE,
+    chrome: 0xf4f4f4,
+    fg: 0x171717,
+    muted_fg: 0x636363,
+    border: 0xe4e4e4,
+    accent: 0x171717,
+    accent_fg: WHITE,
+    selected: Some(0xececec),
+    warning: 0xb47a0e,
+    danger: 0xc93c3c,
 };
 
 const ROSE: Palette = Palette {
@@ -128,19 +112,6 @@ const HIGH_CONTRAST: Palette = Palette {
     danger: hsl(0., 100., 72.),
 };
 
-const PAPER_DARK: Palette = Palette {
-    bg: 0x1b1816,
-    chrome: 0x151210,
-    fg: 0xece4da,
-    muted_fg: 0xa39787,
-    border: 0x2e2823,
-    accent: 0xdc7b4e,
-    accent_fg: 0x2a1206,
-    selected: None,
-    warning: 0xe2a948,
-    danger: 0xe8695f,
-};
-
 const DAYLIGHT: Palette = Palette {
     bg: WHITE,
     chrome: hsl(225., 25., 97.),
@@ -154,80 +125,38 @@ const DAYLIGHT: Palette = Palette {
     danger: DANGER_LIGHT,
 };
 
-const LINEN: Palette = Palette {
-    bg: hsl(40., 30., 98.),
-    chrome: hsl(40., 22., 94.),
-    fg: hsl(30., 15., 14.),
-    muted_fg: hsl(30., 8., 37.),
-    border: hsl(40., 14., 86.),
-    accent: hsl(178., 65., 30.),
-    accent_fg: WHITE,
-    selected: Some(hsl(178., 40., 90.)),
-    warning: hsl(36., 95., 38.),
-    danger: DANGER_LIGHT,
-};
-
-const PAPER_LIGHT: Palette = Palette {
-    bg: 0xfaf7f2,
-    chrome: 0xf1eae0,
-    fg: 0x2a211b,
-    muted_fg: 0x6e5f52,
-    border: 0xe5dccd,
-    accent: 0xb5532a,
-    accent_fg: 0xffffff,
-    selected: None,
-    warning: 0xa06f12,
-    danger: 0xb9382f,
-};
-
 impl ThemeId {
-    pub const ALL: [ThemeId; 10] = [
+    pub const ALL: [ThemeId; 6] = [
         ThemeId::Midnight,
         ThemeId::Graphite,
-        ThemeId::Fjord,
-        ThemeId::Forest,
         ThemeId::Rose,
         ThemeId::HighContrast,
-        ThemeId::PaperDark,
         ThemeId::Daylight,
-        ThemeId::Linen,
-        ThemeId::PaperLight,
+        ThemeId::GraphiteLight,
     ];
 
     pub fn palette(self) -> Palette {
         match self {
             ThemeId::Midnight => MIDNIGHT,
             ThemeId::Graphite => GRAPHITE,
-            ThemeId::Fjord => FJORD,
-            ThemeId::Forest => FOREST,
             ThemeId::Rose => ROSE,
             ThemeId::HighContrast => HIGH_CONTRAST,
-            ThemeId::PaperDark => PAPER_DARK,
             ThemeId::Daylight => DAYLIGHT,
-            ThemeId::Linen => LINEN,
-            ThemeId::PaperLight => PAPER_LIGHT,
+            ThemeId::GraphiteLight => GRAPHITE_LIGHT,
         }
     }
 
     pub fn is_dark(self) -> bool {
-        !matches!(
-            self,
-            ThemeId::Daylight | ThemeId::Linen | ThemeId::PaperLight
-        )
+        !matches!(self, ThemeId::Daylight | ThemeId::GraphiteLight)
     }
 
     pub fn title(self) -> &'static str {
         match self {
             ThemeId::Midnight => "Midnight",
-            ThemeId::Graphite => "Graphite",
-            ThemeId::Fjord => "Fjord",
-            ThemeId::Forest => "Forest",
+            ThemeId::Graphite | ThemeId::GraphiteLight => "Graphite",
             ThemeId::Rose => "Rosé",
             ThemeId::HighContrast => "High contrast",
-            ThemeId::PaperDark => "Paper dark",
             ThemeId::Daylight => "Daylight",
-            ThemeId::Linen => "Linen",
-            ThemeId::PaperLight => "Paper",
         }
     }
 }
