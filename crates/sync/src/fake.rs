@@ -40,6 +40,7 @@ pub struct FakeState {
     /// Go offline after this many more `get_messages` calls.
     pub offline_after_gets: Option<usize>,
     pub fail_modify: Option<ApiError>,
+    pub fail_drafts_list: Option<ApiError>,
     /// `threads_modify` fails for this thread only, `messages_modify` for any
     /// call with one of its messages.
     pub bad_thread: Option<String>,
@@ -98,6 +99,7 @@ impl FakeGmail {
             offline: false,
             offline_after_gets: None,
             fail_modify: None,
+            fail_drafts_list: None,
             bad_thread: None,
             batch_calls: vec![],
             modify_calls: vec![],
@@ -538,6 +540,9 @@ impl GmailApi for FakeGmail {
     async fn drafts_list(&self) -> ApiResult<Vec<RemoteDraft>> {
         let s = self.st();
         Self::check_online(&s)?;
+        if let Some(e) = s.fail_drafts_list.clone() {
+            return Err(e);
+        }
         Ok(s.drafts
             .iter()
             .map(|(d, m)| RemoteDraft {

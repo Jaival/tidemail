@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tidemail_db::rusqlite::{params, Connection, OptionalExtension};
-use tidemail_db::types::{AccountSyncState, ActionKind, ActionRequest, SyncError};
+use tidemail_db::types::{is_local_label, AccountSyncState, ActionKind, ActionRequest, SyncError};
 use tidemail_db::{rules, write};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -28,6 +28,11 @@ const LABEL_BATCH: usize = 500;
 /// Bodies per step: they cost three times the metadata, and a poll waits for
 /// the step to end.
 const BODY_BATCH: usize = 20;
+/// Longest wait while offline. A try without a connection costs no quota, and
+/// new mail must come soon after the connection is back.
+const OFFLINE_WAIT: Duration = Duration::from_secs(30);
+/// Time until a failed draft import runs again.
+const IMPORT_RETRY: Duration = Duration::from_secs(60);
 
 fn lock(db: &Db) -> std::sync::MutexGuard<'_, Connection> {
     db.lock().expect("db connection poisoned")
@@ -89,6 +94,12 @@ struct AccountLoop {
     /// Gmail drafts may have changed: run `drafts::import` (set at start,
     /// and when the sync sees a draft message change).
     drafts_stale: AtomicBool,
+    /// The last import failed: not before this.
+    import_after: Option<Instant>,
+    /// Gmail ids of mail that polls found new, until its notifications are
+    /// done. A poll that stops half way has stored a part: the next try does
+    /// not see that part as new.
+    arrived: BTreeSet<String>,
     /// Next draft push / delete (engine clock, ms).
     next_draft: Option<i64>,
 }
@@ -110,6 +121,8 @@ pub async fn run_account(inner: Arc<Inner>, account_id: i64) {
         last_poll: None,
         last_labels: None,
         drafts_stale: AtomicBool::new(true),
+        import_after: None,
+        arrived: BTreeSet::new(),
         next_draft: None,
     };
     let mut backoff = Duration::from_secs(5);
@@ -166,7 +179,7 @@ pub async fn run_account(inner: Arc<Inner>, account_id: i64) {
 /// wait. `backoff` grows with every failure in a row.
 fn after_error(e: &Error, backoff: Duration) -> (AccountSyncState, Duration) {
     match e {
-        Error::Api(ApiError::Offline(_)) => (AccountSyncState::Offline, backoff),
+        Error::Api(ApiError::Offline(_)) => (AccountSyncState::Offline, backoff.min(OFFLINE_WAIT)),
         Error::Api(ApiError::Auth(_)) => {
             (AccountSyncState::AuthError, backoff.max(Duration::from_secs(60)))
         }
@@ -313,10 +326,20 @@ impl AccountLoop {
 
     async fn drafts(&mut self, api: &dyn GmailApi) -> Result<()> {
         let inner = &self.inner;
-        if self.drafts_stale.swap(false, Ordering::Relaxed) {
+        let may_import = self.import_after.is_none_or(|t| Instant::now() >= t);
+        if may_import && self.drafts_stale.swap(false, Ordering::Relaxed) {
+            self.import_after = None;
             if let Err(e) = drafts::import(inner, &self.db, self.id, api).await {
                 self.drafts_stale.store(true, Ordering::Relaxed);
-                return Err(e);
+                if matches!(e, Error::Api(ApiError::Offline(_) | ApiError::Auth(_))) {
+                    return Err(e);
+                }
+                // Mail goes on without the drafts.
+                eprintln!("tidemail-sync: account {}: draft import: {e}", self.id);
+                self.import_after = Some(Instant::now() + IMPORT_RETRY);
+                let error = SyncError { text: error_text(&e), at: inner.clock.now_ms() };
+                inner.checks.lock().expect("lock").entry(self.id).or_default().1 = Some(error);
+                inner.notifier.status_changed(inner.status());
             }
         }
         drafts::delete_due(inner, &self.db, self.id, api).await?;
@@ -565,7 +588,7 @@ impl AccountLoop {
     }
 
     /// `history.list` since the stored id; 404 means a full id diff.
-    async fn poll(&self, api: &dyn GmailApi) -> Result<()> {
+    async fn poll(&mut self, api: &dyn GmailApi) -> Result<()> {
         let start: Option<String> = lock(&self.db).query_row(
             "SELECT history_id FROM sync_state WHERE account_id = ?1",
             [self.id],
@@ -597,11 +620,12 @@ impl AccountLoop {
                 }
             }
         }
-        // Added and not stored before: project rules apply to it. A
-        // notification too, but the first poll after start or sign-in only
-        // catches up.
-        let fresh = self.unknown(added.difference(&deleted))?;
-        let quiet = self.last_poll.is_none();
+        // Project rules: all of it. A try that failed before the rules, also
+        // one before a quit, may have stored a part.
+        let fresh: Vec<String> = added.difference(&deleted).cloned().collect();
+        // Notifications: what was not stored before.
+        let unknown = self.unknown(&fresh)?;
+        self.arrived.extend(unknown);
         // Newest first.
         let mut fetch: Vec<String> =
             added.iter().rev().filter(|id| !deleted.contains(*id)).cloned().collect();
@@ -615,17 +639,21 @@ impl AccountLoop {
         for chunk in fetch.chunks(BATCH) {
             self.apply_remote(api, chunk, &[]).await?;
         }
-        self.finish_sync(&newest, &fresh, quiet)
+        // The first poll after start or sign-in only catches up.
+        self.finish_sync(&newest, &fresh, self.last_poll.is_none())
     }
 
     /// The end of a poll and of a full diff, when their mail is stored:
     /// project rules for the new mail (`fresh`), the history id, notifications
-    /// (not when `quiet`). A failure before the history id moves makes the
-    /// next try list the same changes again.
-    fn finish_sync(&self, history_id: &str, fresh: &[String], quiet: bool) -> Result<()> {
+    /// for `arrived` (not when `quiet`). A failure before the history id moves
+    /// makes the next try list the same changes again, with `arrived` still
+    /// full. When the id has moved, `arrived` is empty: nothing is announced
+    /// twice.
+    fn finish_sync(&mut self, history_id: &str, fresh: &[String], quiet: bool) -> Result<()> {
         self.apply_project_rules(fresh)?;
-        let mail = if quiet { Vec::new() } else { self.new_inbox_mail(fresh)? };
+        let mail = if quiet { Vec::new() } else { self.new_inbox_mail(&self.arrived)? };
         self.set_history(history_id)?;
+        self.arrived.clear();
         if !mail.is_empty() {
             self.inner.notifier.new_mail(mail);
         }
@@ -648,7 +676,7 @@ impl AccountLoop {
     }
 
     /// Gmail ids not in the local store.
-    fn unknown<'a>(&self, ids: impl Iterator<Item = &'a String>) -> Result<Vec<String>> {
+    fn unknown(&self, ids: &[String]) -> Result<Vec<String>> {
         let conn = lock(&self.db);
         let mut st = conn
             .prepare_cached("SELECT 1 FROM messages WHERE account_id = ?1 AND gmail_id = ?2")?;
@@ -710,7 +738,7 @@ impl AccountLoop {
 
     /// Of these stored messages, the unread ones in Main, oldest first. Updates
     /// and Bulk are quiet (ADR 0005).
-    fn new_inbox_mail(&self, ids: &[String]) -> Result<Vec<crate::NewMail>> {
+    fn new_inbox_mail(&self, ids: &BTreeSet<String>) -> Result<Vec<crate::NewMail>> {
         let conn = lock(&self.db);
         let mut st = conn.prepare_cached(
             "SELECT m.thread_id, m.from_name, m.from_email, m.subject, m.internal_date \
@@ -744,7 +772,7 @@ impl AccountLoop {
 
     /// History expired: list all ids, fetch new, delete removed, refetch
     /// messages whose label membership differs for the tracked labels.
-    async fn full_diff(&self, api: &dyn GmailApi) -> Result<()> {
+    async fn full_diff(&mut self, api: &dyn GmailApi) -> Result<()> {
         self.inner.set_state(self.id, AccountSyncState::Syncing);
         let history_id = api.get_profile().await?.history_id;
         let from = self.sync_from()?;
@@ -773,25 +801,29 @@ impl AccountLoop {
         let mut fetch: BTreeSet<String> = remote.difference(&local).cloned().collect();
         let removed: Vec<String> = in_window.difference(&remote).cloned().collect();
         for label in DIFF_LABELS {
-            let remote_l = list_all(api, Some(label), query.as_deref()).await?;
-            let local_l: HashSet<String> = {
-                let conn = lock(&self.db);
-                let mut st = conn.prepare_cached(
-                    "SELECT m.gmail_id FROM messages m JOIN message_labels ml ON ml.message_id = m.id \
-                     JOIN labels l ON l.id = ml.label_id WHERE m.account_id = ?1 AND l.gmail_id = ?2",
-                )?;
-                let rows = st.query_map(params![self.id, label], |r| r.get(0))?;
-                rows.collect::<std::result::Result<_, _>>()?
-            };
-            fetch.extend(
-                remote_l
-                    .symmetric_difference(&local_l)
-                    .filter(|id| remote.contains(*id))
-                    .cloned(),
-            );
+            let differs = self.label_diff(api, label, query.as_deref()).await?;
+            fetch.extend(differs.into_iter().filter(|id| remote.contains(id)));
         }
         let fetch: Vec<String> = fetch.into_iter().collect();
         self.apply_remote(api, &fetch, &removed).await?;
+        // The user's labels after that: the inbox is right first. The stored
+        // list can be minutes old, and a deleted label cannot be listed.
+        self.sync_labels(api).await?;
+        let own: Vec<String> = {
+            let conn = lock(&self.db);
+            let mut st = conn.prepare_cached(
+                "SELECT gmail_id FROM labels WHERE account_id = ?1 AND is_system = 0",
+            )?;
+            let ids = st.query_map([self.id], |r| r.get(0))?;
+            ids.collect::<std::result::Result<_, _>>()?
+        };
+        let mut fetch = BTreeSet::new();
+        for label in own.iter().filter(|l| !is_local_label(l)) {
+            let differs = self.label_diff(api, label, query.as_deref()).await?;
+            fetch.extend(differs.into_iter().filter(|id| remote.contains(id)));
+        }
+        let fetch: Vec<String> = fetch.into_iter().collect();
+        self.apply_remote(api, &fetch, &[]).await?;
         // Project rules: mail since the last good sync. By date, not by what
         // this run stored: a failed try may have stored a part, and the diff
         // can also list old mail that the backfill has not reached.
@@ -805,6 +837,24 @@ impl AccountLoop {
             ids.collect::<std::result::Result<_, _>>()?
         };
         self.finish_sync(&history_id, &fresh, true)
+    }
+
+    /// Messages that have `label` only in Gmail or only here.
+    async fn label_diff(
+        &self,
+        api: &dyn GmailApi,
+        label: &str,
+        query: Option<&str>,
+    ) -> Result<Vec<String>> {
+        let remote = list_all(api, Some(label), query).await?;
+        let conn = lock(&self.db);
+        let mut st = conn.prepare_cached(
+            "SELECT m.gmail_id FROM messages m JOIN message_labels ml ON ml.message_id = m.id \
+             JOIN labels l ON l.id = ml.label_id WHERE m.account_id = ?1 AND l.gmail_id = ?2",
+        )?;
+        let rows = st.query_map(params![self.id, label], |r| r.get(0))?;
+        let local: HashSet<String> = rows.collect::<std::result::Result<_, _>>()?;
+        Ok(remote.symmetric_difference(&local).cloned().collect())
     }
 }
 
@@ -972,6 +1022,7 @@ mod tests {
         let secs = Duration::from_secs;
         let of = |e: ApiError, backoff| after_error(&Error::Api(e), secs(backoff));
         assert_eq!(of(ApiError::Offline("x".into()), 5), (AccountSyncState::Offline, secs(5)));
+        assert_eq!(of(ApiError::Offline("x".into()), 160), (AccountSyncState::Offline, secs(30)));
         assert_eq!(of(ApiError::Auth("x".into()), 5), (AccountSyncState::AuthError, secs(60)));
         assert_eq!(of(ApiError::Auth("x".into()), 160), (AccountSyncState::AuthError, secs(160)));
         assert_eq!(of(ApiError::RateLimited, 160), (AccountSyncState::Idle, secs(160)));
