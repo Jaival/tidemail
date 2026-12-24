@@ -1561,6 +1561,22 @@ async fn add_and_remove_account() {
     .unwrap();
 }
 
+/// Also the files of mail that went before the account, and of its drafts.
+#[tokio::test(start_paused = true)]
+async fn deleted_account_leaves_no_files() {
+    let h = backfilled().await;
+    let a = h.engine.attach_file("k".into(), src_file(&h, "a.txt", b"a")).await.unwrap();
+    let mail = tidemail_db::types::OutgoingMail {
+        attachments: vec![a],
+        ..draft("k", 1, "hi")
+    };
+    h.engine.save_draft(&mail).unwrap();
+    tidemail_render::save_attachment_in(&h.dir, 1, 999, 999, "old.pdf", b"old").unwrap();
+    h.engine.remove_account(1).await.unwrap();
+    assert!(!outbox_dir(&h, "k").exists());
+    assert!(!h.dir.join("attachments").join("1").exists());
+}
+
 /// Google refused the sign-in: the account waits for minutes. A new sign-in
 /// ends the wait.
 #[tokio::test(start_paused = true)]
@@ -3159,6 +3175,37 @@ async fn project_active_in_one_account_allows_hidden_account_and_refuses_all_hid
     assert!(matches!(err, crate::Error::Invalid(_)), "{err}");
 }
 
+/// One account cannot rename: the others get the old name back, so the project
+/// stays whole and the next try is not refused because of the name.
+#[tokio::test(start_paused = true)]
+async fn failed_project_rename_changes_no_account() {
+    let g = FakeGmail::new();
+    g.st().user_labels.push(user_label("Label_H1", "Projects/House", false));
+    let h = setup(cfg(), true, g);
+    until(|| backfill_done(&h.ro)).await;
+    {
+        let conn = h.engine.inner.fg();
+        let other = NewAccount {
+            email: "other@example.com",
+            display_name: None,
+            color: "#2266aa",
+            sort_order: 1,
+        };
+        let other = write::insert_account(&conn, &other).unwrap();
+        // Gmail does not have this label.
+        write::upsert_label(&conn, other, "Label_H2", "Projects/House", false, None).unwrap();
+    }
+    let named = |name: &str| {
+        count(&h.ro, &format!("SELECT count(*) FROM labels WHERE name = 'Projects/{name}'"))
+    };
+    for _ in 0..2 {
+        let err = h.engine.rename_project("p:house".into(), "Home".into()).await.unwrap_err();
+        assert!(matches!(err, crate::Error::Api(_)), "{err}");
+        assert_eq!((named("House"), named("Home")), (2, 0));
+        assert!(h.gmail.st().user_labels.iter().any(|l| l.name == "Projects/House"));
+    }
+}
+
 /// If `sync_labels` promotes a `local-` project label between `send_one` reading
 /// the queue row and `resolve_local_labels` looking up the row, `resolve_local_labels`
 /// re-reads the updated queue payload and keeps the promoted Gmail id.
@@ -3207,6 +3254,25 @@ async fn resolve_local_labels_recovers_id_after_concurrent_sync_promotion() {
         .unwrap();
     assert_eq!(add, vec!["Label_99".to_string()]);
     assert!(remove.is_empty());
+}
+
+/// The queue creates a project's label in Gmail after a rename has listed the
+/// labels (another account answers first): the new name goes to Gmail too.
+#[tokio::test(start_paused = true)]
+async fn project_rename_reaches_a_label_created_meanwhile() {
+    let h = backfilled().await;
+    h.gmail.st().offline = true;
+    act(&h, &[thread_id(&h.ro, "t1")], ActionKind::SetProject { name: Some("House".into()) });
+    let inner = &h.engine.inner;
+    let labels = inner.project_labels(&inner.fg(), "p:house").unwrap();
+    h.gmail.st().offline = false;
+    until(|| count(&h.ro, "SELECT count(*) FROM action_queue") == 0).await;
+    let mut changed = Default::default();
+    inner
+        .patch_project_label(&labels[0], Some("Projects/Home"), None, &mut changed)
+        .await
+        .unwrap();
+    assert!(h.gmail.st().user_labels.iter().any(|l| l.name == "Projects/Home"));
 }
 
 /// A confirmed rule puts new mail from its sender in the project, through

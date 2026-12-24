@@ -77,6 +77,15 @@ fn args() -> Args {
     }
 }
 
+/// Tidemail cannot start: say why in the log and, as a release build has no
+/// console, in a box. A bench run has nobody to close it.
+fn start_failed(why: &str, bench: bool) {
+    eprintln!("tidemail: {why}");
+    if !bench {
+        win::error_box(why);
+    }
+}
+
 fn main() {
     let args = args();
     log_file::redirect_stderr(args.db.parent().unwrap_or(std::path::Path::new(".")));
@@ -84,9 +93,10 @@ fn main() {
         return;
     };
     let (tx, mut rx) = events::channel();
+    let bench = args.bench.is_some();
 
     let preload = {
-        let (path, tx, bench) = (args.db.clone(), tx.clone(), args.bench.is_some());
+        let (path, tx) = (args.db.clone(), tx.clone());
         std::thread::spawn(move || {
             let pre = data::preload(path.clone())?;
             // The bench runs on a copy of the fake mailbox: no Gmail.
@@ -109,7 +119,8 @@ fn main() {
             let (pre, engine) = match preload.join().expect("preload thread") {
                 Ok(v) => v,
                 Err(e) => {
-                    eprintln!("tidemail: cannot open database: {e}");
+                    let why = format!("Cannot open the mail database.\n{}\n\n{e}", args.db.display());
+                    start_failed(&why, bench);
                     cx.quit();
                     return;
                 }
@@ -172,7 +183,7 @@ fn main() {
             let window = match opened {
                 Ok((window, _)) => window,
                 Err(e) => {
-                    eprintln!("tidemail: cannot open window: {e:#}");
+                    start_failed(&format!("Cannot open the window.\n\n{e:#}"), bench);
                     cx.quit();
                     return;
                 }
