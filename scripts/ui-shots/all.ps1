@@ -5,6 +5,8 @@
 param([string]$Only = "", [string]$Tag = "base", [string]$Exe = "target\release\tidemail.exe",
       [string]$BenchDb = "bench.db", [switch]$Fresh)
 $open = @{ tide = "send:j"; command = "send:{ENTER}" }
+# Back to the list: in Command the reader covers it.
+$list = @{ tide = "wait:0"; command = "send:{ESC}" }
 foreach ($preset in "tide", "command") {
   foreach ($mode in "dark", "light") {
     $name = "$Tag-$preset-$mode"
@@ -36,7 +38,7 @@ foreach ($preset in "tide", "command") {
       "send:p", "wait:500", "text:shots", "wait:300", "send:{ENTER}", "wait:700", "shot:23-toast-offer",
       "send:c", "wait:800", "shot:24-compose", "send:^k", "wait:500", "shot:25-palette-over-compose",
       "send:{ESC}", "wait:300", "send:{ESC}", "wait:500",
-      "rclick:500,300", "sshot:26-row-menu", "send:{ESC}"
+      $list[$preset], "wait:500", "fg", "rclick:500,300", "sshot:26-row-menu", "send:{ESC}"
     ) -join "|"
     & $PSScriptRoot\drive.ps1 -Preset $preset -Mode $mode -Name $name -Exe $Exe -BenchDb $BenchDb -Fresh:$Fresh -Steps $steps | Out-Null
     Write-Output "done $name"
