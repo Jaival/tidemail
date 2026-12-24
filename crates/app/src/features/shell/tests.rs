@@ -11,7 +11,7 @@ use tidemail_db::{
     types::{OutgoingMail, ThreadSender, View},
 };
 
-use super::Shell;
+use super::{Open, Shell};
 use crate::{
     actions, data,
     features::drafts::DRAFT,
@@ -92,20 +92,14 @@ fn push(shell: &Entity<Shell>, overlay: Overlay, cx: &mut VisualTestContext) {
 
 /// The overlay whose view the shell draws.
 fn shown(shell: &Entity<Shell>, cx: &VisualTestContext) -> Option<Overlay> {
-    shell.read_with(cx, |s, cx| {
-        let views = [
-            s.picker.as_ref().map(|(o, _)| o.clone()),
-            s.appearance.as_ref().map(|a| a.read(cx).overlay()),
-            s.accounts.as_ref().map(|_| Overlay::Accounts),
-            s.sync_details.as_ref().map(|_| Overlay::SyncDetails),
-        ];
-        assert!(views.iter().flatten().count() <= 1, "two overlays: {views:?}");
-        views.into_iter().flatten().next()
-    })
+    shell.read_with(cx, |s, cx| s.open.as_ref().map(|open| open.overlay(cx)))
 }
 
 fn appearance(s: &Shell) -> Option<EntityId> {
-    s.appearance.as_ref().map(|a| a.entity_id())
+    match &s.open {
+        Some(Open::Appearance(a)) => Some(a.entity_id()),
+        _ => None,
+    }
 }
 
 fn shell_focused(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
@@ -146,11 +140,11 @@ fn esc_closes_each_overlay_and_focus_returns_to_the_shell(cx: &mut TestAppContex
     for overlay in overlays() {
         push(&shell, overlay.clone(), cx);
         assert_eq!(shown(&shell, cx), Some(overlay.clone()));
-        assert!(shell.read_with(cx, |s, _| s.overlay_shown()), "{overlay:?}");
+        assert!(shell.read_with(cx, |s, _| s.open.is_some()), "{overlay:?}");
         assert!(!shell_focused(&shell, cx), "{overlay:?}");
         cx.simulate_keystrokes("escape");
         assert_eq!(shown(&shell, cx), None, "{overlay:?}");
-        assert!(!shell.read_with(cx, |s, _| s.overlay_shown()), "{overlay:?}");
+        assert!(!shell.read_with(cx, |s, _| s.open.is_some()), "{overlay:?}");
         assert!(shell_focused(&shell, cx), "{overlay:?}");
     }
 }
@@ -235,7 +229,9 @@ fn accounts_saves_a_typed_signature_when_it_closes(cx: &mut TestAppContext) {
         push(&shell, Overlay::Accounts, cx);
         let before = signature(cx);
         shell.update_in(cx, |s, window, cx| {
-            let panel = s.accounts.clone().unwrap();
+            let Some(Open::Accounts(panel)) = &s.open else {
+                panic!("Accounts is not open")
+            };
             panel.update(cx, |p, cx| p.focus_signature(1, window, cx));
         });
         cx.simulate_input(text);

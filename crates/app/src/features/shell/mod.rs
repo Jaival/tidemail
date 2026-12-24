@@ -41,6 +41,34 @@ use crate::{
 /// inbox tabs.
 const MARK_ALL_MIN: f32 = 380.0;
 
+/// The view of the top overlay.
+enum Open {
+    Picker(Overlay, Entity<Picker>),
+    Appearance(Entity<Appearance>),
+    Accounts(Entity<AccountsPanel>),
+    SyncDetails(Entity<SyncDetails>),
+}
+
+impl Open {
+    fn overlay(&self, cx: &App) -> Overlay {
+        match self {
+            Open::Picker(overlay, _) => overlay.clone(),
+            Open::Appearance(a) => a.read(cx).overlay(),
+            Open::Accounts(_) => Overlay::Accounts,
+            Open::SyncDetails(_) => Overlay::SyncDetails,
+        }
+    }
+
+    fn view(&self) -> AnyView {
+        match self {
+            Open::Picker(_, view) => view.clone().into(),
+            Open::Appearance(view) => view.clone().into(),
+            Open::Accounts(view) => view.clone().into(),
+            Open::SyncDetails(view) => view.clone().into(),
+        }
+    }
+}
+
 pub struct Shell {
     pub state: Entity<AppState>,
     pub list: Entity<ThreadList>,
@@ -49,14 +77,9 @@ pub struct Shell {
     pub reader: Entity<Reader>,
     pub search: Entity<Search>,
     focus: FocusHandle,
-    /// The picker for the top overlay.
-    picker: Option<(Overlay, Entity<Picker>)>,
-    /// The Appearance overlay, while it is the top overlay.
-    appearance: Option<Entity<Appearance>>,
-    /// The Accounts and sync overlay, while it is the top overlay.
-    accounts: Option<Entity<AccountsPanel>>,
-    /// The Sync details overlay, while it is the top overlay.
-    sync_details: Option<Entity<SyncDetails>>,
+    /// The top overlay. While it is open it has the focus: the single-key
+    /// shortcuts are off.
+    open: Option<Open>,
     toast: Option<Toast>,
     toast_timer: Option<Task<()>>,
     /// Compose form: a new message in the reader's place, a reply / forward
@@ -87,7 +110,7 @@ impl Shell {
             | StateEvent::ReadingChanged
             | StateEvent::ComposeChanged
             | StateEvent::SettingsChanged => cx.notify(),
-            StateEvent::OverlaysChanged => this.sync_picker(window, cx),
+            StateEvent::OverlaysChanged => this.sync_open(window, cx),
             StateEvent::ActionDone { text, action_ids, offer } => this.show_toast(
                 Toast {
                     text: text.clone(),
@@ -203,10 +226,7 @@ impl Shell {
             reader,
             search,
             focus,
-            picker: None,
-            appearance: None,
-            accounts: None,
-            sync_details: None,
+            open: None,
             toast: None,
             toast_timer: None,
             compose: None,
@@ -215,59 +235,45 @@ impl Shell {
         }
     }
 
-    /// Open or close the picker to match the top overlay; focus goes back to
-    /// the shell when no picker is left.
-    fn sync_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Open or close the overlay's view to match the top overlay; focus goes
+    /// back to the shell when no overlay is left.
+    fn sync_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let top = self.state.read(cx).top_overlay().cloned();
-        let shown = match (&self.picker, &self.appearance, &self.accounts) {
-            (Some((o, _)), ..) => Some(o.clone()),
-            (None, Some(a), _) => Some(a.read(cx).overlay()),
-            (None, None, Some(_)) => Some(Overlay::Accounts),
-            (None, None, None) => self.sync_details.as_ref().map(|_| Overlay::SyncDetails),
-        };
-        if shown == top {
+        if self.open.as_ref().map(|o| o.overlay(cx)) == top {
             return;
         }
-        if shown.is_none() {
+        if self.open.is_none() {
             let focused = self.compose().is_some_and(|c| c.read(cx).focused(window, cx));
             self.compose_focus = window.focused(cx).filter(|_| focused);
         }
-        self.appearance = match top {
-            Some(Overlay::Appearance { fonts }) => Some(self.appearance.take().unwrap_or_else(|| {
-                cx.new(|cx| Appearance::new(self.state.clone(), fonts, window, cx))
-            })),
-            _ => None,
-        };
-        self.accounts = match top {
-            Some(Overlay::Accounts) => Some(self.accounts.take().unwrap_or_else(|| {
-                cx.new(|cx| AccountsPanel::new(self.state.clone(), window, cx))
-            })),
-            _ => {
-                if let Some(panel) = self.accounts.take() {
-                    panel.update(cx, |p, cx| p.flush(cx));
-                }
-                None
+        let before = self.open.take();
+        if let Some(Open::Accounts(panel)) = &before {
+            panel.update(cx, |p, cx| p.flush(cx));
+        }
+        let state = self.state.clone();
+        self.open = match (top, before) {
+            // It holds the settings to put back on Cancel.
+            (Some(Overlay::Appearance { .. }), Some(open @ Open::Appearance(_))) => Some(open),
+            (Some(Overlay::Appearance { fonts }), _) => {
+                Some(Open::Appearance(cx.new(|cx| Appearance::new(state, fonts, window, cx))))
             }
+            (Some(Overlay::Accounts), _) => {
+                Some(Open::Accounts(cx.new(|cx| AccountsPanel::new(state, window, cx))))
+            }
+            (Some(Overlay::SyncDetails), _) => {
+                Some(Open::SyncDetails(cx.new(|cx| SyncDetails::new(state, window, cx))))
+            }
+            (Some(overlay), _) => palette::open(&overlay, &state, window, cx)
+                .map(|picker| Open::Picker(overlay, picker)),
+            (None, _) => None,
         };
-        self.sync_details = matches!(top, Some(Overlay::SyncDetails))
-            .then(|| cx.new(|cx| SyncDetails::new(self.state.clone(), window, cx)));
-        self.picker =
-            top.and_then(|o| palette::open(&o, &self.state, window, cx).map(|picker| (o, picker)));
-        if !self.overlay_shown() {
+        if self.open.is_none() {
             match self.compose_focus.take().filter(|_| self.compose.is_some()) {
                 Some(field) => field.focus(window, cx),
                 None => self.focus.focus(window, cx),
             }
         }
         cx.notify();
-    }
-
-    /// An overlay has the focus: the single-key shortcuts are off.
-    fn overlay_shown(&self) -> bool {
-        self.picker.is_some()
-            || self.appearance.is_some()
-            || self.accounts.is_some()
-            || self.sync_details.is_some()
     }
 
     /// Show a toast for its lifetime (replaces the current one).
@@ -465,8 +471,10 @@ impl Shell {
         let Some(top) = self.state.read(cx).top_overlay().cloned() else {
             return false;
         };
-        match (&top, self.appearance.clone()) {
-            (Overlay::Appearance { .. }, Some(a)) => a.update(cx, |a, cx| a.cancel(window, cx)),
+        match (&top, &self.open) {
+            (Overlay::Appearance { .. }, Some(Open::Appearance(a))) => {
+                a.update(cx, |a, cx| a.cancel(window, cx))
+            }
             _ => self.state.update(cx, |s, cx| s.close_overlay(&top, cx)),
         }
         true
@@ -543,7 +551,7 @@ impl Render for Shell {
         let mut context = KeyContext::default();
         // While a picker or the search input has focus the single-key
         // bindings must not match: the shell context is replaced.
-        context.add(if self.overlay_shown() {
+        context.add(if self.open.is_some() {
             PICKER_CONTEXT
         } else if self.search.read(cx).focused || composing {
             SEARCH_CONTEXT
@@ -750,10 +758,7 @@ impl Render for Shell {
             .child(self.title_bar(window, cx))
             .child(self.body(window, cx))
             .when(spec.hint_bar, |d| d.child(self.hint_bar(cx)))
-            .when_some(self.picker.as_ref(), |d, (_, p)| d.child(p.clone()))
-            .when_some(self.appearance.clone(), |d, a| d.child(a))
-            .when_some(self.accounts.clone(), |d, a| d.child(a))
-            .when_some(self.sync_details.clone(), |d, s| d.child(s))
+            .when_some(self.open.as_ref(), |d, open| d.child(open.view()))
     }
 }
 
