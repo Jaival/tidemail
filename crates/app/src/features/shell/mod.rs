@@ -112,12 +112,9 @@ impl Shell {
             | StateEvent::SettingsChanged => cx.notify(),
             StateEvent::OverlaysChanged => this.sync_open(window, cx),
             StateEvent::ActionDone { text, action_ids, offer } => this.show_toast(
-                Toast {
-                    text: text.clone(),
-                    undo: Some(Undo::Actions(action_ids.clone())),
-                    tone: Tone::Info,
-                    offer: offer.clone(),
-                },
+                Toast::new(Tone::Info, text.clone())
+                    .undo(Undo::Actions(action_ids.clone()))
+                    .offer(offer.clone()),
                 window, cx,
             ),
             StateEvent::GroupSet {
@@ -125,71 +122,40 @@ impl Shell {
                 pattern,
                 before,
             } => this.show_toast(
-                Toast {
-                    text: text.clone(),
-                    undo: Some(Undo::Group {
-                        pattern: pattern.clone(),
-                        before: *before,
-                    }),
-                    tone: Tone::Info,
-                    offer: None,
-                },
+                Toast::new(Tone::Info, text.clone()).undo(Undo::Group {
+                    pattern: pattern.clone(),
+                    before: *before,
+                }),
                 window, cx,
             ),
             StateEvent::SendQueued { outbox_id } => this.show_toast(
-                Toast {
-                    text: "Sending…".into(),
-                    undo: Some(Undo::Send(*outbox_id)),
-                    tone: Tone::Info,
-                    offer: None,
-                },
+                Toast::new(Tone::Info, "Sending…").undo(Undo::Send(*outbox_id)),
                 window, cx,
             ),
             StateEvent::ReopenCompose(mail) => this.open_compose((**mail).clone(), window, cx),
             StateEvent::DraftDiscarded { key, reopen } => this.show_toast(
-                Toast {
-                    text: "Draft discarded".into(),
-                    undo: Some(Undo::Draft {
-                        key: key.clone(),
-                        reopen: *reopen,
-                    }),
-                    tone: Tone::Info,
-                    offer: None,
-                },
+                Toast::new(Tone::Info, "Draft discarded").undo(Undo::Draft {
+                    key: key.clone(),
+                    reopen: *reopen,
+                }),
                 window, cx,
             ),
-            StateEvent::ActionFailed { text } => this.show_toast(
-                Toast {
-                    text: text.clone(),
-                    undo: None,
-                    tone: Tone::Error,
-                    offer: None,
-                },
-                window, cx,
-            ),
+            StateEvent::ActionFailed { text } => {
+                this.show_toast(Toast::new(Tone::Error, text.clone()), window, cx)
+            }
             StateEvent::SendFinished { sent } => this.show_toast(
-                Toast {
-                    text: if *sent {
-                        "Message sent".into()
-                    } else {
-                        "Message not sent. It is in Drafts: open it to try again.".into()
-                    },
-                    undo: None,
-                    tone: if *sent { Tone::Success } else { Tone::Error },
-                    offer: None,
-                },
-                window,
-                cx,
-            ),
-            StateEvent::Notice { text } => this.show_toast(
-                Toast {
-                    text: text.clone(),
-                    undo: None,
-                    tone: Tone::Info,
-                    offer: None,
+                match sent {
+                    true => Toast::new(Tone::Success, "Message sent"),
+                    false => Toast::new(
+                        Tone::Error,
+                        "Message not sent. It is in Drafts: open it to try again.",
+                    ),
                 },
                 window, cx,
             ),
+            StateEvent::Notice { text } => {
+                this.show_toast(Toast::new(Tone::Info, text.clone()), window, cx)
+            }
             _ => {}
         });
         // The "Synced N s ago" text ages: repaint now and then.
@@ -278,12 +244,7 @@ impl Shell {
 
     /// Show a toast for its lifetime (replaces the current one).
     fn show_toast(&mut self, toast: Toast, window: &mut Window, cx: &mut Context<Self>) {
-        let timing = Toast {
-            text: SharedString::default(),
-            undo: toast.undo.clone(),
-            tone: toast.tone,
-            offer: toast.offer.clone(),
-        };
+        let (lifetime, has_undo) = (toast.lifetime(), toast.undo.is_some());
         self.toast = Some(toast);
         self.toast_timer = Some(cx.spawn_in(window, async move |this, cx| {
             let executor = cx.background_executor().clone();
@@ -291,7 +252,7 @@ impl Shell {
                 this.update_in(cx, |_, window, _| window.is_window_active())
                     .unwrap_or(true)
             };
-            palette::toast::expire(&timing, executor, active).await;
+            palette::toast::expire(lifetime, has_undo, executor, active).await;
             let _ = this.update(cx, |this, cx| this.close_toast(cx));
         }));
         cx.notify();
@@ -353,19 +314,12 @@ impl Shell {
             id => Some(id),
         };
         let Some(account_id) = account else {
-            self.show_toast(
-                Toast {
-                    text: if self.state.read(cx).accounts.is_empty() {
-                        "Add a Gmail account first (Ctrl+K, Add account…)".into()
-                    } else {
-                        "Sign in to an account first (Ctrl+K, Sign in)".into()
-                    },
-                    undo: None,
-                    tone: Tone::Info,
-                    offer: None,
-                },
-                window, cx,
-            );
+            let text = if self.state.read(cx).accounts.is_empty() {
+                "Add a Gmail account first (Ctrl+K, Add account…)"
+            } else {
+                "Sign in to an account first (Ctrl+K, Sign in)"
+            };
+            self.show_toast(Toast::new(Tone::Info, text), window, cx);
             return;
         };
         let mail = OutgoingMail { account_id, ..mail };
@@ -399,15 +353,7 @@ impl Shell {
         let kept = compose.update(cx, |c, cx| c.save(cx));
         self.close_compose(window, cx);
         if kept {
-            self.show_toast(
-                Toast {
-                    text: "Draft saved".into(),
-                    undo: None,
-                    tone: Tone::Info,
-                    offer: None,
-                },
-                window, cx,
-            );
+            self.show_toast(Toast::new(Tone::Info, "Draft saved"), window, cx);
         }
     }
 
