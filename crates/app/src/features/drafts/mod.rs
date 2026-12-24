@@ -12,7 +12,7 @@ use tidemail_db::{
 };
 
 use crate::{
-    features::list::row,
+    features::list::{row, step},
     format,
     state::{AppState, StateEvent},
 };
@@ -94,15 +94,11 @@ impl DraftList {
     }
 
     pub fn select_next(&mut self, cx: &mut Context<Self>) {
-        let ix = self
-            .index()
-            .map_or(0, |i| (i + 1).min(self.rows.len().saturating_sub(1)));
-        self.select(ix, cx);
+        self.select(step(self.index(), 1, self.rows.len()), cx);
     }
 
     pub fn select_prev(&mut self, cx: &mut Context<Self>) {
-        let ix = self.index().map_or(0, |i| i.saturating_sub(1));
-        self.select(ix, cx);
+        self.select(step(self.index(), -1, self.rows.len()), cx);
     }
 
     /// Open the selected draft (or the first) in compose.

@@ -462,6 +462,21 @@ impl Shell {
         s.active.then(|| s.results.clone())
     }
 
+    /// Run the method of the list on screen: the results, Drafts or the threads.
+    fn on_list(
+        &self,
+        results: fn(&mut Results, &mut Context<Results>),
+        drafts: fn(&mut DraftList, &mut Context<DraftList>),
+        list: fn(&mut ThreadList, &mut Context<ThreadList>),
+        cx: &mut Context<Self>,
+    ) {
+        match (self.results(cx), self.in_drafts(cx)) {
+            (Some(r), _) => r.update(cx, results),
+            (None, true) => self.drafts.update(cx, drafts),
+            (None, false) => self.list.update(cx, list),
+        }
+    }
+
     /// Current row of the search results while a query is active, else of the list.
     fn current_row(&self, cx: &App) -> Option<tidemail_db::types::ThreadRow> {
         match self.results(cx) {
@@ -519,25 +534,13 @@ impl Render for Shell {
             .font_family(theme.font_family.clone())
             .text_size(theme.font_size)
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| {
-                match (this.results(cx), this.in_drafts(cx)) {
-                    (Some(r), _) => r.update(cx, |r, cx| r.select_next(cx)),
-                    (None, true) => this.drafts.update(cx, |l, cx| l.select_next(cx)),
-                    (None, false) => this.list.update(cx, |l, cx| l.select_next(cx)),
-                }
+                this.on_list(Results::select_next, DraftList::select_next, ThreadList::select_next, cx)
             }))
             .on_action(cx.listener(|this, _: &SelectPrev, _, cx| {
-                match (this.results(cx), this.in_drafts(cx)) {
-                    (Some(r), _) => r.update(cx, |r, cx| r.select_prev(cx)),
-                    (None, true) => this.drafts.update(cx, |l, cx| l.select_prev(cx)),
-                    (None, false) => this.list.update(cx, |l, cx| l.select_prev(cx)),
-                }
+                this.on_list(Results::select_prev, DraftList::select_prev, ThreadList::select_prev, cx)
             }))
             .on_action(cx.listener(|this, _: &OpenThread, _, cx| {
-                match (this.results(cx), this.in_drafts(cx)) {
-                    (Some(r), _) => r.update(cx, |r, cx| r.open_current(cx)),
-                    (None, true) => this.drafts.update(cx, |l, cx| l.open_current(cx)),
-                    (None, false) => this.list.update(cx, |l, cx| l.open_current(cx)),
-                }
+                this.on_list(Results::open_current, DraftList::open_current, ThreadList::open_current, cx)
             }))
             .on_action(cx.listener(|this, _: &DiscardDraft, window, cx| {
                 this.discard_draft(window, cx)

@@ -17,7 +17,7 @@ use gpui_kit::*;
 use tidemail_db::types::{SearchHit, ThreadRow};
 
 use crate::{
-    features::list::row,
+    features::list::{row, step},
     format,
     state::{AppState, StateEvent},
     theme::colors,
@@ -231,42 +231,28 @@ impl Results {
             return;
         };
         self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
-        if open {
-            let n = self.state.read(cx).settings.prefetch as usize;
-            let next: Vec<i64> = self
-                .hits
-                .iter()
-                .skip(ix + 1)
-                .take(n)
-                .map(|h| h.thread.id)
-                .collect();
-            self.state.update(cx, |s, cx| {
-                s.open(&thread, cx);
-                s.prefetch(next, cx);
-            });
-        } else {
-            self.state.update(cx, |s, cx| s.select(&thread, cx));
-        }
+        self.state.update(cx, |s, cx| match open {
+            true => {
+                let after = self.hits.iter().skip(ix + 1).map(|h| h.thread.id);
+                s.open_in_list(&thread, after, cx)
+            }
+            false => s.select(&thread, cx),
+        });
         cx.notify();
     }
 
-    fn opens_on_move(&self, cx: &App) -> bool {
-        let s = self.state.read(cx);
-        s.spec().open_on_move || s.reading
+    fn move_by(&mut self, by: isize, cx: &mut Context<Self>) {
+        let ix = step(self.selected_index(cx), by, self.hits.len());
+        let open = self.state.read(cx).opens_on_move();
+        self.move_to(ix, open, cx);
     }
 
     pub fn select_next(&mut self, cx: &mut Context<Self>) {
-        let ix = self
-            .selected_index(cx)
-            .map_or(0, |i| (i + 1).min(self.hits.len().saturating_sub(1)));
-        let open = self.opens_on_move(cx);
-        self.move_to(ix, open, cx);
+        self.move_by(1, cx);
     }
 
     pub fn select_prev(&mut self, cx: &mut Context<Self>) {
-        let ix = self.selected_index(cx).map_or(0, |i| i.saturating_sub(1));
-        let open = self.opens_on_move(cx);
-        self.move_to(ix, open, cx);
+        self.move_by(-1, cx);
     }
 
     /// Open the current result, or the first one if none.
@@ -277,7 +263,6 @@ impl Results {
 
     fn render_rows(&self, range: Range<usize>, cx: &Context<Self>) -> Vec<AnyElement> {
         let state = self.state.read(cx);
-        let spec = state.spec();
         range
             .map(|ix| {
                 let hit = &self.hits[ix];
@@ -292,18 +277,12 @@ impl Results {
                     project: hit.thread.project.as_deref(),
                 };
                 let id = hit.thread.id;
-                row::render(spec.row, spec.row_height, &r, cx)
-                    .id(("hit", id as u64))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(ix) = this.hits.iter().position(|h| h.thread.id == id) {
-                            this.move_to(ix, true, cx);
-                        }
-                    }))
-                    .on_mouse_down(MouseButton::Right, {
-                        let (state, thread) = (self.state.clone(), hit.thread.clone());
-                        move |_, window, cx| row::menu(&state, &thread, window, cx)
-                    })
-                    .into_any_element()
+                let open = cx.listener(move |this, _, _, cx| {
+                    if let Some(ix) = this.hits.iter().position(|h| h.thread.id == id) {
+                        this.move_to(ix, true, cx);
+                    }
+                });
+                row::thread(("hit", id as u64), &r, &self.state, open, cx).into_any_element()
             })
             .collect()
     }

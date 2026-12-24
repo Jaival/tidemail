@@ -30,9 +30,28 @@ pub struct Row<'a> {
     pub project: Option<&'a str>,
 }
 
+/// A row of the thread list or the results: `on_click` opens the thread, a
+/// right click shows its menu.
+pub fn thread(
+    id: impl Into<ElementId>,
+    row: &Row,
+    state: &Entity<AppState>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Stateful<Div> {
+    let spec = state.read(cx).spec();
+    let (state, thread) = (state.clone(), row.thread.clone());
+    render(spec.row, spec.row_height, row, cx)
+        .id(id)
+        .on_click(on_click)
+        .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+            menu(&state, &thread, window, cx)
+        })
+}
+
 /// Right-click on a row: select it (it stays unread), then a menu with the
 /// actions for the selected thread.
-pub fn menu(state: &Entity<AppState>, thread: &ThreadRow, window: &Window, cx: &mut App) {
+fn menu(state: &Entity<AppState>, thread: &ThreadRow, window: &Window, cx: &mut App) {
     state.update(cx, |s, cx| s.select(thread, cx));
     let star = if thread.is_starred { "Unstar\ts" } else { "Star\ts" };
     let read = if thread.unread_count > 0 { "Mark read\tu" } else { "Mark unread\tu" };

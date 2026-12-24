@@ -422,6 +422,25 @@ impl AppState {
         }
     }
 
+    /// Open a thread and prefetch the next N of its list; `after` are the ids
+    /// that follow it.
+    pub fn open_in_list(
+        &mut self,
+        thread: &ThreadRow,
+        after: impl Iterator<Item = i64>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open(thread, cx);
+        let next = after.take(self.settings.prefetch as usize).collect();
+        self.prefetch(next, cx);
+    }
+
+    /// j/k open the thread with `open_on_move` or while reading; else they
+    /// only move the selection.
+    pub fn opens_on_move(&self) -> bool {
+        self.spec().open_on_move || self.reading
+    }
+
     /// Leave the reader; the selection stays.
     pub fn close_reader(&mut self, cx: &mut Context<Self>) {
         if self.reading {
@@ -592,7 +611,7 @@ impl AppState {
     }
 
     /// Fetch missing bodies of these threads (the next N in the list) in the background.
-    pub fn prefetch(&self, thread_ids: Vec<i64>, cx: &App) {
+    fn prefetch(&self, thread_ids: Vec<i64>, cx: &App) {
         if thread_ids.is_empty() {
             return;
         }
