@@ -318,4 +318,5 @@ pub fn render(style: RowStyle, height: f32, row: &Row, cx: &App) -> Div {
         RowStyle::TwoLine => two_line(row, height, c),
         RowStyle::OneLine => one_line(row, height, c),
     }
+    .debug_selector(|| format!("row-{}", row.thread.id))
 }

@@ -118,6 +118,13 @@ impl AccountsPanel {
             .update(cx, |s, cx| s.set_signature(account_id, text, cx));
     }
 
+    /// Focus the signature field of an account.
+    #[cfg(test)]
+    pub fn focus_signature(&self, account_id: i64, window: &mut Window, cx: &mut App) {
+        let field = self.signatures.iter().find(|(id, _)| *id == account_id);
+        field.unwrap().1.update(cx, |f, cx| f.focus(window, cx));
+    }
+
     /// Save signatures now (the panel is closing).
     pub fn flush(&mut self, cx: &mut Context<Self>) {
         if self.save.take().is_some() {

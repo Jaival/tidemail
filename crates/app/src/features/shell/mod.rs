@@ -5,6 +5,8 @@ mod groups;
 pub mod nav;
 mod sidebar;
 mod tabs;
+#[cfg(test)]
+mod tests;
 
 use gpui_kit::component::{input::Escape, ActiveTheme, TitleBar};
 use gpui_kit::{prelude::FluentBuilder, *};
