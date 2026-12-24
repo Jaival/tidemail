@@ -129,6 +129,16 @@ fn mailbox() -> Connection {
 }
 
 #[test]
+fn words_are_the_free_text_of_a_query() {
+    assert_eq!(words("from:ann Noon \"Harbour View\" is:unread lun"), ["noon", "harbour view", "lun"]);
+    assert_eq!(words("from:ann"), [""; 0]);
+    // One letter: still typing.
+    assert_eq!(words("noon w"), ["noon"]);
+    // A phrase that is just begun.
+    assert_eq!(words("\""), [""; 0]);
+}
+
+#[test]
 fn free_text_threads_newest_first_deduped() {
     let c = mailbox();
     assert_eq!(subjects(&c, "budget"), ["Quarterly budget", "Old news"]);

@@ -4,7 +4,7 @@
 
 // No glob: it would shadow the `#[test]` that `#[gpui_kit::test]` expands to.
 use gpui_kit::{
-    App, AppContext, Entity, EntityId, Modifiers, TestAppContext, VisualTestContext,
+    px, App, AppContext, Entity, EntityId, Modifiers, TestAppContext, VisualTestContext,
 };
 use tidemail_db::{
     read,
@@ -419,6 +419,24 @@ fn result_keys_open_only_while_reading_in_command(cx: &mut TestAppContext) {
         clear(&shell, cx);
         walk(&shell, &[(key, 3, reading)], cx);
     }
+}
+
+/// Command draws no reader before a result opens: the mail and the words of the
+/// search reach it in one frame.
+#[gpui_kit::test]
+fn a_result_opens_at_its_top_with_the_quote_that_has_the_word(cx: &mut TestAppContext) {
+    let text = format!("{}On Tuesday, Ann wrote:\n> A zebra?", "Noon works.\n".repeat(200));
+    let mail = format!(
+        "{MAIL} INSERT INTO bodies (message_id, text, sanitizer_version) VALUES (3, '{text}', 1);"
+    );
+    let (shell, cx) = shell_with(Preset::Command, &mail, 0, cx);
+    search(&shell, cx);
+    walk(&shell, &[("j", 3, false), ("enter", 3, true)], cx);
+    shell.read_with(cx, |s, cx| {
+        let text = s.reader.read(cx).text();
+        assert!(text.quote().is_some_and(|(_, open)| open));
+        assert_eq!(text.top(cx), px(0.));
+    });
 }
 
 fn go_drafts(shell: &Entity<Shell>, cx: &mut VisualTestContext) {

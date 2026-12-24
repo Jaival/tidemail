@@ -1,18 +1,20 @@
 //! What the reader draws around and in the open mail: toolbar, subject,
 //! message strip, sender, attachments, drafts and the body area.
 
+use std::path::Path;
+
 use gpui_kit::component::{tooltip::Tooltip, ActiveTheme};
 use gpui_kit::{prelude::FluentBuilder, *};
 use tidemail_db::types::{Attachment, DraftRow, MessageMeta, ProjectSuggestion, SendState, ThreadDetail};
 
-use super::{page, Reader, STRIP_INSET};
+use super::{page, text::QUOTE_BUTTON, Reader, STRIP_INSET};
 use crate::{
     actions::{
         Archive, Forward, PickLabel, PickMove, PickProject, Reply, ReplyAll, ToggleStar, Trash,
     },
     fonts::Fonts,
     format,
-    theme::colors,
+    theme::{colors, CHIP_ALPHA},
     ui,
 };
 
@@ -28,6 +30,12 @@ fn sender(m: &MessageMeta) -> &str {
     } else {
         &m.from_name
     }
+}
+
+/// The file extension, if it is short enough for the tile of a card.
+fn file_type(name: &str) -> Option<String> {
+    let ext = Path::new(name).extension()?.to_str()?;
+    (ext.chars().count() <= 4).then(|| ext.to_lowercase())
 }
 
 impl Reader {
@@ -391,6 +399,11 @@ impl Reader {
             .when(!attachments.is_empty(), |d| {
                 d.child(
                     div()
+                        .id("attachments")
+                        // Two rows of cards and half of the third: the mail
+                        // keeps its room.
+                        .max_h(ui::rem(140.))
+                        .overflow_y_scroll()
                         .flex()
                         .flex_wrap()
                         .gap_2()
@@ -408,30 +421,108 @@ impl Reader {
             })
     }
 
-    /// An attachment of the open message; click downloads and opens it.
+    /// Card of an attachment of the open message; click downloads and opens it.
     fn attachment(&self, a: &Attachment, cx: &Context<Self>) -> impl IntoElement {
         let c = colors(cx);
         let (id, name, size) = (a.id, a.filename.clone(), a.size);
+        let full_name = SharedString::from(name.clone());
         div()
             .id(("att", id as usize))
             .debug_selector(|| format!("attachment-{id}"))
-            .h(ui::rem(26.))
-            .px_2()
+            .w(ui::rem(216.))
+            .max_w_full()
+            .p(px(7.))
+            .pr(px(10.))
             .flex()
             .items_center()
-            .gap_1()
-            .rounded(px(ui::RADIUS))
-            .border_1()
-            .border_color(c.line)
+            .gap(px(10.))
+            .rounded(px(ui::RADIUS_LG))
+            .bg(c.raised)
             .cursor_pointer()
-            .hover(|d| d.bg(c.hover))
-            .text_size(ui::rem(ui::TEXT_SM))
+            .hover(|d| d.bg(c.raised.blend(c.hover)))
+            // The card can cut a long name.
+            .tooltip(move |window, cx| Tooltip::new(full_name.clone()).build(window, cx))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.open_attachment(id, name.clone(), size, cx)
             }))
-            .child(ui::icon("icons/tide-attach.svg", 14., c.muted_fg))
-            .child(a.filename.clone())
-            .child(div().text_color(c.muted_fg).child(page::size(a.size)))
+            .child(
+                div()
+                    .size(ui::rem(36.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(ui::RADIUS))
+                    .bg(Hsla { a: CHIP_ALPHA, ..c.accent })
+                    .text_size(ui::rem(ui::TEXT_XS))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c.accent)
+                    .child(match file_type(&a.filename) {
+                        Some(ext) => ext.into_any_element(),
+                        None => ui::icon("icons/tide-attach.svg", 16., c.accent).into_any_element(),
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(ui::rem(ui::TEXT_SM))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(a.filename.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(ui::rem(ui::TEXT_XS))
+                            .text_color(c.muted_fg)
+                            .child(page::size(a.size)),
+                    ),
+            )
+    }
+
+    /// Under a plain-text mail that ends in a quote: opens it in place.
+    fn quote_button(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let c = colors(cx);
+        let (quote, open) = self.text.quote()?;
+        let (icon, verb) = if open {
+            ("icons/tide-chevron-down.svg", "Hide")
+        } else {
+            ("icons/tide-chevron-right.svg", "Show")
+        };
+        let label = match &quote.name {
+            Some(name) => format!("{verb} quote from {name}"),
+            None => format!("{verb} quote"),
+        };
+        Some(
+            div()
+                .id("quote")
+                .debug_selector(|| "quote".into())
+                .flex_none()
+                .self_start()
+                .max_w_full()
+                .h(ui::rem(QUOTE_BUTTON))
+                // The icon lines up with the text; the hover fill reaches out.
+                .ml(px(-6.))
+                .pl(px(6.))
+                .pr(px(10.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .rounded(px(ui::RADIUS))
+                .cursor_pointer()
+                .hover(|d| d.bg(c.hover).text_color(c.fg))
+                .text_size(ui::rem(ui::TEXT_SM))
+                .text_color(c.muted_fg)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.text.toggle_quote(window, cx);
+                    cx.notify();
+                }))
+                .child(ui::icon(icon, 13., c.muted_fg))
+                .child(div().min_w_0().truncate().child(label))
+                .into_any_element(),
+        )
     }
 
     /// "Draft" line at the end of the thread; click opens it in compose.
@@ -479,7 +570,7 @@ impl Reader {
 
     /// The webview on light paper, or native text on the sheet when the
     /// message has no HTML.
-    pub(super) fn body_area(&self, cx: &App) -> impl IntoElement {
+    pub(super) fn body_area(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let c = colors(cx);
         let area = div().flex_1().min_h_0();
         match (&self.host, self.html_mode) {
@@ -545,8 +636,9 @@ impl Reader {
                 let zero = fonts
                     .ch_advance(fonts.resolve_font(&font(family.clone())), px(size))
                     .map_or(size * 0.6, f32::from);
+                let button = self.quote_button(cx);
                 area.max_w(ui::rem(zero * columns))
-                    .child(self.text.element(family, size, c.fg))
+                    .child(self.text.element(family, size, c.fg, button, window, cx))
             }
         }
     }
