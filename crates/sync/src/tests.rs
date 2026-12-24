@@ -2,6 +2,7 @@
 //! engine time cost nothing. The DB is a temp file (several connections
 //! need a shared WAL file; `:memory:` cannot be shared).
 
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -57,19 +58,34 @@ struct H {
     ro: Connection,
 }
 
-impl Drop for H {
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
-fn setup(cfg: Config, with_account: bool, gmail: Arc<FakeGmail>) -> H {
+thread_local! {
+    /// The folders of the test on this thread. They are deleted when the
+    /// thread ends: only then is the runtime gone, whose tasks have the
+    /// database open (Windows does not delete an open file).
+    static DIRS: RefCell<Vec<TempDir>> = const { RefCell::new(Vec::new()) };
+}
+
+fn temp_dir() -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "tidemail-sync-test-{}-{}",
         std::process::id(),
         N.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&dir).unwrap();
+    DIRS.with_borrow_mut(|d| d.push(TempDir(dir.clone())));
+    dir
+}
+
+fn setup(cfg: Config, with_account: bool, gmail: Arc<FakeGmail>) -> H {
+    let dir = temp_dir();
     let path = dir.join("mail.db");
     {
         let conn = tidemail_db::open(&path).unwrap();
@@ -1473,9 +1489,7 @@ async fn remote_change_keeps_pending_action_on_top() {
 
 #[tokio::test(start_paused = true)]
 async fn action_write_works_without_a_provider() {
-    let dir = std::env::temp_dir().join(format!("tidemail-sync-test-np-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("mail.db");
+    let path = temp_dir().join("mail.db");
     let t;
     {
         let conn = tidemail_db::open(&path).unwrap();
@@ -1531,8 +1545,6 @@ async fn action_write_works_without_a_provider() {
     assert_eq!(count(&c, "SELECT unread_count FROM threads"), 0);
     engine.undo_action(&tk.action_ids).unwrap();
     assert_eq!(count(&c, "SELECT unread_count FROM threads"), 1);
-    drop(c);
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 // ---- accounts, attachments ----

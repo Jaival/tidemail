@@ -50,8 +50,8 @@ pub struct SignedIn {
     pub display_name: Option<String>,
 }
 
-/// Open `url` in the default browser. Library crates cannot use `tauri-plugin-opener`;
-/// the app can pass its own opener to [`sign_in_with`].
+/// Open `url` in the default browser. [`sign_in_with`] takes any opener, for
+/// the tests.
 pub fn open_in_browser(url: &str) -> std::io::Result<()> {
     // rundll32 takes the URL as one argument; `cmd /c start` would mangle `&`.
     std::process::Command::new("rundll32")

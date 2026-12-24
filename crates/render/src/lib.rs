@@ -16,7 +16,7 @@ pub const SANITIZER_VERSION: u32 = 2;
 /// Custom URI scheme for inline images, registered by the app crate.
 pub const CID_SCHEME: &str = "tidemail-cid";
 
-/// Origin that WebView2 uses for `CID_SCHEME`. On Windows, Tauri serves a
+/// Origin that WebView2 uses for `CID_SCHEME`. On Windows, `wry` serves a
 /// custom scheme as `http://<scheme>.localhost/`, not as `<scheme>://`.
 /// `cid:` URLs are rewritten to `{CID_ORIGIN}/<message_id>/<percent-encoded content_id>`.
 pub const CID_ORIGIN: &str = "http://tidemail-cid.localhost";

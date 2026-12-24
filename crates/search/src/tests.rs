@@ -186,11 +186,12 @@ fn operator_without_free_text_returns_best_message() {
         )
         .unwrap();
     assert_eq!(subj, "Quarterly budget");
-    assert_eq!(hits[0].snippet_html, "plain &lt;b&gt;snippet&lt;/b&gt;");
+    assert_eq!(hits[0].snippet.text, "plain <b>snippet</b>");
+    assert!(hits[0].snippet.marks.is_empty());
 }
 
 #[test]
-fn snippet_has_marks_and_is_escaped() {
+fn snippet_is_plain_text_with_marks() {
     let c = seed(&[msg(
         "t",
         "Hi",
@@ -198,12 +199,23 @@ fn snippet_has_marks_and_is_escaped() {
         MARCH,
     )]);
     let hits = search(&c, "needle", 10).unwrap();
-    let s = &hits[0].snippet_html;
-    assert!(s.contains("<mark>needle</mark>"), "{s}");
-    assert!(s.contains("&lt;script&gt;"), "{s}");
-    assert!(s.contains("&amp;"), "{s}");
-    assert!(!s.contains("<script>"), "{s}");
-    assert!(!s.contains('\u{1}') && !s.contains('\u{2}'));
+    let s = &hits[0].snippet;
+    assert_eq!(s.text, "before <script>alert(1)</script> & the needle in a haystack");
+    assert_eq!(marked(s), ["needle"]);
+}
+
+#[test]
+fn snippet_is_one_line() {
+    let s = snippet("Item Qty\r\n\n  … \u{1}é\u{2} \u{1}budget\u{2}\tend");
+    assert_eq!(s.text, "Item Qty … é budget end");
+    assert_eq!(marked(&s), ["é", "budget"]);
+    // A mark that is not closed is dropped.
+    let s = snippet("a \u{1}b");
+    assert_eq!((s.text.as_str(), s.marks.len()), ("a b", 0));
+}
+
+fn marked(s: &Snippet) -> Vec<&str> {
+    s.marks.iter().map(|m| &s.text[m.clone()]).collect()
 }
 
 #[test]
@@ -369,7 +381,7 @@ fn dense_strategy_matches_small_strategy() {
         hits[0].thread.last_date,
         MARCH + (DENSE as i64 + 299) * 1000
     );
-    assert!(hits[0].snippet_html.contains("<mark>needle</mark>"));
+    assert_eq!(marked(&hits[0].snippet), ["needle"]);
     let hits = search(&c, "needle is:unread", 50).unwrap();
     assert_eq!(hits.len(), 50);
     assert!(hits.iter().all(|h| h.thread.unread_count > 0));

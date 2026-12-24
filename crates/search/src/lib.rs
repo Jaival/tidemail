@@ -11,7 +11,7 @@ use tidemail_db::read::{thread_row, THREAD_COLS};
 
 use tidemail_db::rusqlite::types::Value;
 use tidemail_db::rusqlite::{params_from_iter, Connection};
-use tidemail_db::types::{SearchHit, ThreadRow};
+use tidemail_db::types::{SearchHit, Snippet, ThreadRow};
 
 use query::Parsed;
 
@@ -22,7 +22,7 @@ pub enum Error {
 }
 
 /// Marker chars `snippet()` puts around matches. They are replaced by
-/// `<mark>` after the text is HTML-escaped.
+/// [`Snippet::marks`].
 const OPEN: char = '\u{1}';
 const CLOSE: char = '\u{2}';
 
@@ -31,9 +31,7 @@ const DENSE: usize = 2000;
 
 /// Thread results for a query, newest first. Free text needs >= 2
 /// characters; operator-only queries run at once. Each hit carries the
-/// newest matching message of the thread and its snippet
-/// (`SearchHit::snippet_html`: matches in `<mark>`, everything else
-/// HTML-escaped).
+/// newest matching message of the thread and its snippet.
 ///
 /// Strategy (every probe is an index lookup; `messages` is never scanned):
 /// - no FTS terms: walk threads newest first, keep those with a message that
@@ -107,9 +105,7 @@ pub fn search(conn: &Connection, query: &str, limit: u32) -> Result<Vec<SearchHi
         .map(|(thread, message_id, stored)| SearchHit {
             thread,
             message_id,
-            snippet_html: marked
-                .get(&message_id)
-                .map_or_else(|| escape(&stored), |s| highlight(s)),
+            snippet: snippet(marked.get(&message_id).unwrap_or(&stored)),
         })
         .collect())
 }
@@ -240,37 +236,20 @@ fn match_threads(
     Ok((ids, matching))
 }
 
-fn escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
+/// Text with marker chars -> plain text and the ranges between the markers. A
+/// row shows one line, so every whitespace run becomes one space.
+fn snippet(marked: &str) -> Snippet {
+    let mut out = Snippet::default();
+    let mut start = None;
+    for c in marked.chars() {
         match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            OPEN | CLOSE => {}
-            c => out.push(c),
+            OPEN => start = Some(out.text.len()),
+            CLOSE => out.marks.extend(start.take().map(|s| s..out.text.len())),
+            c if !c.is_whitespace() => out.text.push(c),
+            _ if !out.text.ends_with(' ') => out.text.push(' '),
+            _ => {}
         }
     }
-    out
-}
-
-/// HTML-escape `snippet()` output and turn its marker chars into `<mark>`.
-fn highlight(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 16);
-    let mut plain = String::new();
-    for c in s.chars() {
-        match c {
-            OPEN | CLOSE => {
-                out.push_str(&escape(&plain));
-                plain.clear();
-                out.push_str(if c == OPEN { "<mark>" } else { "</mark>" });
-            }
-            c => plain.push(c),
-        }
-    }
-    out.push_str(&escape(&plain));
     out
 }
 
