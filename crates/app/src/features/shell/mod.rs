@@ -778,9 +778,10 @@ impl Shell {
             div()
                 .flex_1()
                 .min_w_0()
-                // Room for the window buttons: the title bar never gets
-                // narrower than its content.
-                .max_w(window.viewport_size().width - px(112.))
+                // Room for the title bar's left padding (12 px) and three
+                // window buttons (34 px each): it never gets narrower than
+                // its content.
+                .max_w(window.viewport_size().width - px(114.))
                 .flex()
                 .items_center()
                 .gap_3()

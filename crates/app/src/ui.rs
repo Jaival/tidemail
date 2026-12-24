@@ -29,8 +29,9 @@ pub fn rem(px: f32) -> Rems {
     rems(px / REM)
 }
 
-/// The window rem at 100 % text size.
-pub const REM: f32 = 16.0;
+/// The window rem at 100 % text size. Not free to choose: the library's `Root`
+/// sets the rem to the theme font size on every frame.
+pub const REM: f32 = crate::theme::FONT_SIZE;
 
 /// Icon from the asset source, e.g. `"icons/tide-inbox.svg"`.
 pub fn icon(path: &'static str, size: f32, color: Hsla) -> Svg {
@@ -253,7 +254,9 @@ mod no_accounts_tests {
     use std::{cell::Cell, rc::Rc};
 
     // No glob: it would shadow the `#[test]` that `#[gpui_kit::test]` expands to.
-    use gpui_kit::{Context, IntoElement, Modifiers, Render, TestAppContext, Window};
+    use gpui_kit::{
+        base::Root, AppContext, Context, IntoElement, Modifiers, Render, TestAppContext, Window,
+    };
 
     struct Harness(Rc<Cell<u32>>);
 
@@ -278,12 +281,14 @@ mod no_accounts_tests {
         assert_eq!(clicks.get(), 1);
     }
 
+    /// In a `Root`, like the app window: it sets the rem on every frame.
     #[gpui_kit::test]
     fn controls_grow_with_the_text_size(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let (_, cx) = cx.add_window_view(|window, cx| {
             crate::theme::apply(&crate::settings::Settings::default(), window, cx);
-            Harness(Rc::default())
+            let view = cx.new(|_| Harness(Rc::default()));
+            Root::new(view, window, cx)
         });
         cx.run_until_parked();
         let height = |cx: &mut gpui_kit::VisualTestContext| {

@@ -13,11 +13,13 @@ Phase 4 (inbox groups, projects; ADR 0005) is built. History up to 2026-12-16 (P
 - PR #23, merged 2026-12-20: both sign-out choices revoke the grant at Google (`revoke` in `crates/gmail/src/auth.rs`), which also signs out the account's other PCs (ADR 0004). "Sign out and delete" removes the token before the mail. Checked by the user with a real account. Not checked: the offline toast on screen.
 - Attachment download percentage: PR #26, merged 2026-12-20. Not yet checked with a large download from real Gmail.
 - Installer (`installer/tidemail.iss`, Inno Setup 6, per user; steps in `README.md`). Tested on fake mail: install, update, uninstall, and the block while Tidemail runs. Not cross-checked (reviewer limit reached).
-- Text size setting (90-150 %: Appearance > Fonts, `Ctrl+=` / `Ctrl+-` / `Ctrl+0`, palette): branch `text-size`, stacked on `installer`. Sizes use `ui::rem`; HTML bodies use the WebView2 zoom. Checked by eye on fake mail. Not cross-checked (Gemini quota). Open: in one run, three fast `Ctrl+=` presses moved two steps; cause not found.
+- Text size setting (90-150 %: Appearance > Fonts, `Ctrl+=` / `Ctrl+-` / `Ctrl+0`, palette): PR #28. Sizes use `ui::rem`; HTML bodies use the WebView2 zoom. Cross-check (Gemini 4 Neon): 5 found, 5 fixed. The base of `ui::rem` must be `theme::FONT_SIZE`, because the library's `Root` sets the window rem to the theme font size on every frame. The missing `Ctrl+=` step was an older `settings.json` write that finished last; writes now run in order. Known: at 125-150 % in the smallest window, the last reader toolbar buttons are cut off (keys and `Ctrl+K` work).
 
 ## Next
 
 Nothing is planned. Pick from the open decisions below.
+
+Found 2026-12-24, not fixed: if the app stops during an upgrade from a schema before 21, the next start skips `regroup_all`, `mark_all_archived` and `index_all_projects` (`migrate` in `crates/db/src/lib.rs` runs them only with the last migration, and decides by the version at start). The inbox groups, Archive and projects then look empty; no mail is lost.
 
 ## Open decisions
 

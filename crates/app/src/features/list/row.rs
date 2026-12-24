@@ -297,7 +297,7 @@ fn content(row: &Row, height: f32, c: &Colors, build: impl FnOnce(Div) -> Div) -
                 div()
                     .absolute()
                     .left(px(2.))
-                    .top(ui::rem(6.))
+                    .top(px(6.))
                     .bottom(px(6.))
                     .w(px(2.))
                     .rounded(px(1.))

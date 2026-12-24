@@ -26,6 +26,8 @@ type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 /// An entry made from the typed text ("Create label …"), after the matches.
 type Typed = Rc<dyn Fn(&str) -> Option<Item>>;
 
+/// Space above a picker.
+const TOP: f32 = 72.;
 const ROW_HEIGHT: f32 = 32.;
 /// Rows shown before the list scrolls; the half row shows there is more.
 const VISIBLE_ROWS: f32 = 10.5;
@@ -221,8 +223,13 @@ impl Picker {
 }
 
 impl Render for Picker {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = colors(cx);
+        let rem = window.rem_size();
+        // Large text in a low window: keep room for the input and the note.
+        let list_max = ui::rem(ROW_HEIGHT * VISIBLE_ROWS + 8.)
+            .to_pixels(rem)
+            .min(window.viewport_size().height - px(TOP) - ui::rem(100.).to_pixels(rem));
         let rows: Vec<_> = self
             .filtered
             .iter()
@@ -260,7 +267,7 @@ impl Render for Picker {
                     .id("picker-items")
                     // The list itself is capped: a `max_h` on the panel did not
                     // limit it, and the last row drew past the panel's edge.
-                    .max_h(ui::rem(ROW_HEIGHT * VISIBLE_ROWS + 8.))
+                    .max_h(list_max)
                     .py_1()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
@@ -297,7 +304,7 @@ impl Render for Picker {
                 .justify_center()
                 // Not stretched: the panel is as tall as its items.
                 .items_start()
-                .pt(px(72.))
+                .pt(px(TOP))
                 .bg(black().opacity(0.25))
                 .on_mouse_down(
                     MouseButton::Left,
