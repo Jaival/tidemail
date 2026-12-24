@@ -21,7 +21,8 @@ pub enum Error {
     Db(#[from] tidemail_db::Error),
 }
 
-/// Marker chars that SQLite's `snippet()` puts around matches ([`snippet`]).
+/// Marker chars `snippet()` puts around matches. They are replaced by
+/// [`Snippet::marks`].
 const OPEN: char = '\u{1}';
 const CLOSE: char = '\u{2}';
 
