@@ -10,8 +10,9 @@
 //!   401 / revoked tokens, `ApiError::HistoryExpired` for 404 on `history.list`,
 //!   `ApiError::NotFound` for 404 on `drafts.update` / `drafts.send` and on
 //!   the `threads.*` calls.
-//! - `drafts_send` returns `ApiError::MaybeSent` for a transport error after
-//!   the connection was made.
+//! - `drafts_send` returns `ApiError::MaybeSent` when the outcome is unknown: a
+//!   transport error after the connection was made, a 5xx, or a success answer
+//!   that cannot be read.
 //! - `get_messages` takes at most 50 ids (one batch request). Ids that Gmail
 //!   reports as 404 are left out of the result; any other per-id failure fails
 //!   the whole call.
@@ -28,9 +29,9 @@ pub use tidemail_gmail::Upload;
 pub enum ApiError {
     #[error("offline: {0}")]
     Offline(String),
-    /// Transport error after the request reached the network (timeout, reset):
-    /// a send may have been accepted. Only `drafts_send` returns it.
-    #[error("connection lost while sending: {0}")]
+    /// No clear answer after the request reached the network (timeout, reset,
+    /// 5xx): a send may have been accepted. Only `drafts_send` returns it.
+    #[error("no clear answer to the send: {0}")]
     MaybeSent(String),
     #[error("authorization failed: {0}")]
     Auth(String),
