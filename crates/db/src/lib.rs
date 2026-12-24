@@ -88,23 +88,29 @@ fn migrate(conn: &mut Connection) -> Result<()> {
             )),
         ));
     }
-    for (i, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
-        let tx = conn.transaction()?;
-        tx.execute_batch(sql)?;
-        // With the last migration, so the code sees the schema it expects.
-        if i + 1 == SCHEMA_VERSION && (current as usize) < GROUPS_VERSION {
-            write::regroup_all(&tx)?;
-        }
-        if i + 1 == SCHEMA_VERSION && (current as usize) < ARCHIVE_VERSION {
-            write::mark_all_archived(&tx)?;
-        }
-        if i + 1 == SCHEMA_VERSION && (current as usize) < PROJECTS_VERSION {
-            write::index_all_projects(&tx)?;
-        }
-        tx.pragma_update(None, "user_version", i as i64 + 1)?;
-        tx.commit()?;
+    let current = current as usize;
+    if current == SCHEMA_VERSION {
+        return Ok(());
     }
-    Ok(())
+    // One transaction for the whole upgrade. If the app stops in the middle,
+    // the next start sees the old version and does everything again; with a
+    // commit per migration it skipped the steps after the loop.
+    let tx = conn.transaction()?;
+    for sql in &MIGRATIONS[current..] {
+        tx.execute_batch(sql)?;
+    }
+    // After the last migration, so the code sees the schema it expects.
+    if current < GROUPS_VERSION {
+        write::regroup_all(&tx)?;
+    }
+    if current < ARCHIVE_VERSION {
+        write::mark_all_archived(&tx)?;
+    }
+    if current < PROJECTS_VERSION {
+        write::index_all_projects(&tx)?;
+    }
+    tx.pragma_update(None, "user_version", SCHEMA_VERSION as i64)?;
+    tx.commit()
 }
 
 /// Current time in ms since the Unix epoch.
@@ -346,5 +352,48 @@ mod tests {
         assert_eq!(page.items[0].id, 1);
         assert_eq!(page.items[0].project.as_deref(), Some("House"));
         assert_eq!(crate::read::get_thread(&conn, 2).unwrap().unwrap().thread.project, None);
+    }
+
+    /// An upgrade that stops in the middle leaves the old version, so the next
+    /// start also fills the groups, Archive and projects.
+    #[test]
+    fn stopped_upgrade_starts_again() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        super::configure(&conn).unwrap();
+        migrate_to(&mut conn, 17);
+        // Thread 1 is in the inbox, 2 is archived and in a project. The table
+        // makes migration 0022 fail.
+        conn.execute_batch(
+            "INSERT INTO accounts (id, email, color, sort_order) VALUES (1, 'me@x.io', '#1', 0);
+             INSERT INTO labels (id, account_id, gmail_id, label_key, name, is_system)
+               VALUES (1, 1, 'INBOX', 'INBOX', 'Inbox', 1),
+                      (2, 1, 'L1', 'u:1:L1', 'Projects/House', 0);
+             INSERT INTO threads VALUES (1, 1, 't1', 5, '', '', '', 1, 0, 0, 0),
+                                        (2, 1, 't2', 6, '', '', '', 1, 0, 0, 0);
+             INSERT INTO messages VALUES (1, 1, 'm1', 1, '', 'a@y.io', '', '', '', 5, 0, 0, 0, 0),
+                                         (2, 1, 'm2', 2, '', 'a@y.io', '', '', '', 6, 0, 0, 0, 0);
+             INSERT INTO message_labels VALUES (1, 1), (2, 2);
+             INSERT INTO thread_labels (label_key, last_date, thread_id, account_id)
+               VALUES ('INBOX', 5, 1, 1), ('u:1:L1', 6, 2, 1);
+             CREATE TABLE project_rules (x);",
+        )
+        .unwrap();
+        assert!(super::migrate(&mut conn).is_err());
+        conn.execute_batch("DROP TABLE project_rules").unwrap();
+
+        super::migrate(&mut conn).unwrap();
+
+        let keys: Vec<(i64, String)> = conn
+            .prepare(
+                "SELECT thread_id, label_key FROM thread_labels
+                 WHERE label_key NOT IN ('INBOX', 'u:1:L1') ORDER BY thread_id, label_key",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let want = [(1, "INBOX/main"), (2, "ARCHIVE"), (2, "p:house")];
+        assert_eq!(keys, want.map(|(id, k)| (id, k.to_string())));
     }
 }
