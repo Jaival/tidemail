@@ -56,5 +56,5 @@ Two layouts remain: Tide and Command. The text above keeps the original decision
 
 - **Why:** the user works in Tide. Paper hid labels, account names and sign-in, and made every UI change, capture run and benchmark cover a third layout.
 - **Gone:** `Preset::Paper`, `NavStyle::Rail`, `RowStyle::ThreeLine`, `PresetSpec::display_font`. Search is always in the title bar.
-- **Kept:** Paper's colours, as the themes `paper-dark` and `paper-light` (ADR 0003).
+- **Kept:** Paper's colours, as the themes `paper-dark` and `paper-light` (ADR 0003). Removed 2026-12-24.
 - `"preset": "paper"` in an old `settings.json` loads as Tide; the other settings stay.

@@ -4,7 +4,8 @@ Date: 2026-11-17. Status: built 2026-11-20 on branch `phase1g-u3`; the font
 picker, the 19 non-default fonts and the reader's code font on branch
 `phase1g-u3b` (see `docs/HANDOFF.md`, "Phase 1G-U3 status" and "Phase 1G-U3b
 status"). Board values as
-built: `docs/design/themes-canvas-values.md`.
+built: `docs/design/themes-canvas-values.md`. The theme set changed on
+2026-12-24: see ADR 0003.
 Mockups: the "Theme options" and "Custom accent" boards on the design canvas
 (https://claude.ai/artifact/KB3eRiBLYpyWRS8SiJBpcA).
 
