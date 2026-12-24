@@ -65,7 +65,7 @@ impl PresetSpec {
 const TIDE: PresetSpec = PresetSpec {
     nav: NavStyle::Sidebar,
     row: RowStyle::TwoLine,
-    row_height: 56.0,
+    row_height: 62.0,
     reader: ReaderPlacement::Split,
     open_on_move: true,
     hint_bar: false,
@@ -100,7 +100,7 @@ const TIDE: PresetSpec = PresetSpec {
 const COMMAND: PresetSpec = PresetSpec {
     nav: NavStyle::Tabs,
     row: RowStyle::OneLine,
-    row_height: 32.0,
+    row_height: 36.0,
     reader: ReaderPlacement::Replace,
     open_on_move: false,
     hint_bar: true,

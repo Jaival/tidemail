@@ -1,5 +1,5 @@
-//! Tabs over the inbox: Main, Updates, Bulk (ADR 0005). In Tide they take the
-//! place of the list's title; in Command they are a row above the list.
+//! Tabs over the inbox: Main, Updates, Bulk (ADR 0005). They take the place of
+//! the list's title.
 
 use gpui_kit::{prelude::FluentBuilder, *};
 use tidemail_db::types::{InboxGroup, View};
@@ -21,22 +21,30 @@ pub fn render(state: &Entity<AppState>, keys: bool, cx: &App) -> Option<Div> {
         let state = state.clone();
         div()
             .id(group.key())
-            .h(ui::rem(26.))
+            .relative()
+            .h(ui::rem(34.))
             .flex_none()
-            .px_2()
             .flex()
             .items_center()
-            .gap_1p5()
-            .rounded(px(ui::RADIUS))
+            .gap_1()
             .cursor_pointer()
-            .when(active, |d| {
-                d.bg(c.selection).text_color(c.fg).font_weight(FontWeight::SEMIBOLD)
-            })
-            .when(!active, |d| d.text_color(c.muted_fg).hover(|d| d.bg(c.hover)))
-            .when(keys, |d| d.child(ui::key(key, c)))
+            .when(keys, |d| d.child(ui::key(key, c).mr_0p5()))
             .child(group.name())
-            .when(unread > 0, |d| d.child(ui::count(unread, active, cx)))
+            .when(unread > 0, |d| d.child(ui::count(unread, false, cx)))
+            .map(|d| match active {
+                true => d.font_weight(FontWeight::SEMIBOLD).child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .h(px(2.))
+                        .rounded(px(1.))
+                        .bg(c.accent),
+                ),
+                false => d.text_color(c.muted_fg).hover(|d| d.text_color(c.fg)),
+            })
             .on_click(move |_, _, cx| state.update(cx, |s, cx| s.go_group(group, cx)))
     });
-    Some(div().flex().items_center().gap_0p5().children(tabs))
+    Some(div().flex().items_center().gap(px(16.)).children(tabs))
 }

@@ -242,11 +242,10 @@ impl ThreadList {
             .as_deref()
             .filter(|p| project_key(p) != self.view.label_key);
         let r = row::Row {
-            thread: row,
             selected: state.selected == Some(row.id),
             account,
-            snippet: None,
             project,
+            ..row::Row::of(row)
         };
         let id = row.id;
         let open = cx.listener(move |this, _, _, cx| {
@@ -254,7 +253,7 @@ impl ThreadList {
                 this.open_index(ix, cx)
             }
         });
-        row::thread(("row", id as u64), &r, &self.state, open, cx).into_any_element()
+        row::thread(("row", id as u64), &r, row, &self.state, open, cx).into_any_element()
     }
 }
 
