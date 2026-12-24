@@ -126,6 +126,7 @@ impl DraftList {
         let r = row::Row {
             id: d.id,
             sender: &to,
+            name: &d.to,
             subject: &d.subject,
             snippet: &d.snippet,
             date: d.updated_at,

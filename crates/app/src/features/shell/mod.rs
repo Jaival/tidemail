@@ -21,7 +21,7 @@ use crate::{
         appearance::Appearance,
         compose::{Compose, ComposeEvent},
         drafts::DraftList,
-        list::ThreadList,
+        list::{row, ThreadList},
         palette::{
             self,
             toast::{Tone, Toast, Undo},
@@ -42,6 +42,8 @@ use crate::{
 const MARK_ALL_MIN: f32 = 380.0;
 /// From the sheet to the window's edges, in px.
 const SHEET_GAP: f32 = 8.0;
+/// Widest sheet in Command, where it has the whole window; in px at 100 %.
+const SHEET_MAX: f32 = 780.0;
 
 /// The view of the top overlay.
 enum Open {
@@ -772,14 +774,16 @@ impl Shell {
         )
     }
 
-    /// Above the list (Tide), `width` px wide: the inbox tabs, or the view's
-    /// title and unread count.
+    /// Above the list, `width` px wide: the inbox tabs, or the view's title and
+    /// unread count.
     fn list_header(&self, width: f32, cx: &App) -> impl IntoElement {
         let s = self.state.read(cx);
         let c = colors(cx);
         // Drafts lists the drafts table: the DRAFT label count does not apply.
         let unread = if DraftList::active(s) { 0 } else { s.unread(&s.nav.view) };
-        let groups = groups::render(&self.state, false, cx);
+        let spec = s.spec();
+        let groups = groups::render(&self.state, spec.nav == NavStyle::Tabs, cx);
+        let (left, right) = row::inset(spec.row);
         // The three tabs with their counts need the whole of a narrow list.
         let fits = groups.is_none() || width >= MARK_ALL_MIN * s.settings.text_scale();
         let mark_all = unread > 0 && fits;
@@ -791,31 +795,18 @@ impl Shell {
             .flex()
             .items_center()
             .gap_2()
+            .pl(px(left))
+            .pr(px(right))
             .map(|d| match groups {
-                Some(tabs) => d.px_2().child(tabs),
+                Some(tabs) => d.child(tabs),
                 None => d
-                    .px_4()
                     .child(
                         div()
-                            .text_size(ui::rem(ui::TEXT_LG + 2.))
+                            .text_size(ui::rem(ui::TEXT_LG))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(s.nav.title.clone()),
                     )
-                    .when(ended_project, |d| {
-                        d.child(
-                            div()
-                                .px(px(6.))
-                                .h(ui::rem(18.))
-                                .flex()
-                                .items_center()
-                                .rounded(px(ui::RADIUS_SM))
-                                .border_1()
-                                .border_color(c.line)
-                                .text_size(ui::rem(ui::TEXT_XS))
-                                .text_color(c.muted_fg)
-                                .child("Ended"),
-                        )
-                    })
+                    .when(ended_project, |d| d.child(ui::tag("Ended", c)))
                     .when(unread > 0, |d| {
                         d.child(
                             div()
@@ -831,13 +822,11 @@ impl Shell {
                     div()
                         .id("mark-all-read")
                         .flex_none()
-                        .px_2()
                         .py_1()
-                        .rounded(px(ui::RADIUS))
                         .cursor_pointer()
                         .text_size(ui::rem(ui::TEXT_SM))
                         .text_color(c.muted_fg)
-                        .hover(|d| d.bg(c.hover).text_color(c.fg))
+                        .hover(|d| d.text_color(c.fg))
                         .on_click(|_, window, cx| {
                             window.dispatch_action(Box::new(MarkAllRead), cx)
                         })
@@ -861,20 +850,22 @@ impl Shell {
         let row = div().flex_1().min_h_0().flex();
         if spec.reader == ReaderPlacement::Replace {
             // Command: one pane; the reader replaces the list while reading.
-            let compose = self.compose_in_pane(cx);
-            return row.child(div().size_full().map(|d| match (compose, s.reading, searching) {
-                (Some(compose), ..) => d.px(px(SHEET_GAP)).child(sheet(compose.into())),
-                (None, true, _) => d.px(px(SHEET_GAP)).child(sheet(self.reader.clone().into())),
-                (None, false, true) => d.child(self.search.read(cx).results.clone()),
-                (None, false, false) => match groups::render(&self.state, true, cx) {
-                    Some(tabs) => d
-                        .flex()
-                        .flex_col()
-                        .child(tabs.h(ui::rem(36.)).flex_none().px_3())
-                        .child(div().flex_1().min_h_0().child(self.list_view(cx))),
-                    None => d.child(self.list_view(cx)),
-                },
-            }));
+            let open = match self.compose_in_pane(cx) {
+                Some(compose) => Some(compose.into()),
+                None => s.reading.then(|| self.reader.clone().into()),
+            };
+            let pane = div().size_full().flex();
+            return row.child(match (open, searching) {
+                (Some(view), _) => pane
+                    .justify_center()
+                    .px(px(SHEET_GAP))
+                    .child(sheet(view).max_w(ui::rem(SHEET_MAX))),
+                (None, true) => pane.child(self.search.read(cx).results.clone()),
+                (None, false) => pane
+                    .flex_col()
+                    .child(self.list_header(window.viewport_size().width.into(), cx))
+                    .child(div().flex_1().min_h_0().child(self.list_view(cx))),
+            });
         }
         let list_width = spec.list_width_in(
             window.viewport_size().width.into(),

@@ -39,7 +39,7 @@ fn row(item: Item, sub: bool, state: &Entity<AppState>, cx: &App) -> Stateful<Di
         .rounded(px(ui::RADIUS))
         .cursor_pointer()
         .when(item.active, |d| {
-            d.bg(c.selection).font_weight(FontWeight::MEDIUM)
+            d.bg(c.nav_selected).font_weight(FontWeight::SEMIBOLD)
         })
         .when(!item.active, |d| d.hover(|d| d.bg(c.hover)))
         .child(div().w(ui::rem(16.)).flex().justify_center().child(lead))
@@ -101,21 +101,26 @@ fn compose_button(c: &Colors) -> impl IntoElement {
         .flex_none()
         .mx_2()
         .mt_2()
-        .h(ui::rem(32.))
-        // With the border: the icon lines up with those of the rows below.
-        .px(px(7.))
+        .h(ui::rem(34.))
+        // The icon lines up with those of the rows below.
+        .px_2()
         .flex()
         .items_center()
         .gap_2()
         .rounded(px(ui::RADIUS))
-        .border_1()
-        .border_color(c.line)
-        .font_weight(FontWeight::MEDIUM)
+        .bg(c.accent)
+        .text_color(c.accent_fg)
+        .font_weight(FontWeight::SEMIBOLD)
         .cursor_pointer()
-        .hover(|d| d.bg(c.hover))
-        .child(ui::icon("icons/tide-compose.svg", 16., c.fg))
+        .hover(|d| d.bg(c.accent.opacity(0.9)))
+        .child(ui::icon("icons/tide-compose.svg", 16., c.accent_fg))
         .child(div().flex_1().child("Compose"))
-        .child(ui::key("c", c))
+        .child(
+            div()
+                .text_size(ui::rem(ui::TEXT_XS))
+                .font_weight(FontWeight::NORMAL)
+                .child("c"),
+        )
         .on_click(|_, window, cx| window.dispatch_action(Box::new(ComposeNew), cx))
 }
 
@@ -162,7 +167,7 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
         list = list.child(row(item, false, state, cx));
     }
     if !items.accounts.is_empty() {
-        list = list.child(heading("ACCOUNTS", Section::Accounts, accounts_collapsed, state, cx));
+        list = list.child(heading("Accounts", Section::Accounts, accounts_collapsed, state, cx));
     }
     for a in items.accounts {
         // Collapsed: only the account that holds the current view, and the
@@ -183,7 +188,7 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
     }
     let projects: Vec<_> = items.projects.into_iter().filter(|i| !i.hidden).collect();
     if !projects.is_empty() {
-        list = list.child(heading("PROJECTS", Section::Projects, projects_collapsed, state, cx));
+        list = list.child(heading("Projects", Section::Projects, projects_collapsed, state, cx));
     }
     for item in projects {
         if !projects_collapsed || item.active {
@@ -196,7 +201,7 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
     }
     let labels: Vec<_> = items.labels.into_iter().filter(|i| !i.hidden).collect();
     if !labels.is_empty() {
-        list = list.child(heading("LABELS", Section::Labels, labels_collapsed, state, cx));
+        list = list.child(heading("Labels", Section::Labels, labels_collapsed, state, cx));
     }
     for item in labels {
         if !labels_collapsed || item.active {

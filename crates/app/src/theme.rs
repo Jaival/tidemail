@@ -36,7 +36,7 @@ pub struct Palette {
     pub accent: u32,
     /// Text on an accent fill.
     pub accent_fg: u32,
-    /// Selected row, active nav item. `None`: the accent at a low alpha.
+    /// Selected item of an overlay. `None`: the accent at a low alpha.
     pub selected: Option<u32>,
     /// Star.
     pub warning: u32,
@@ -57,7 +57,7 @@ pub struct Colors {
     pub border: Hsla,
     pub accent: Hsla,
     pub accent_fg: Hsla,
-    /// Selected row, active nav item.
+    /// Selected item of an overlay.
     pub selection: Hsla,
     pub hover: Hsla,
     /// Text field fill: the border colour, or `bg` where a placeholder would not
@@ -69,12 +69,11 @@ pub struct Colors {
     pub paper_fg: Hsla,
     /// Behind the title bar, the navigation, the list and the hint bar.
     pub window: Hsla,
-    /// The open mail.
+    /// The open mail and its row.
     pub sheet: Hsla,
-    /// Buttons and cards on the sheet.
+    /// Buttons and cards on the sheet, tags and avatars in the list.
     pub raised: Hsla,
     /// Selected folder.
-    #[allow(dead_code)] // Unused until slice 3 of plan 024 (sidebar).
     pub nav_selected: Hsla,
     /// Hairline.
     pub line: Hsla,
