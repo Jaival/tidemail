@@ -1656,6 +1656,113 @@ async fn lost_answer_to_a_send_does_not_send_it_again() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn failed_send_that_may_have_reached_gmail_can_only_be_retried() {
+    let h = backfilled().await;
+    // Gmail sends the message, but no try gets a clear answer.
+    h.gmail.st().send_then_fail = Some(ApiError::MaybeSent("timed out".into()));
+    let ticket = h.engine.queue_send(mail("ann@example.com")).unwrap();
+    until(|| h.gmail.st().sent.len() == 1).await;
+    h.gmail.st().fail_send = Some(ApiError::MaybeSent("503".into()));
+    until_long(|| count(&h.ro, "SELECT attempts FROM outbox") == 2).await;
+    h.gmail.st().fail_send = Some(ApiError::Other("403 refused".into()));
+    until_long(|| !h.engine.status().failed_sends.is_empty()).await;
+    // Editing it would make a second copy.
+    let invalid = |r| matches!(r, Err(crate::Error::Invalid(_)));
+    assert!(invalid(h.engine.cancel_send(ticket.outbox_id)));
+    let draft = count(&h.ro, "SELECT id FROM drafts");
+    assert!(invalid(h.engine.open_draft(draft)));
+    // Retry finds the draft gone: it was sent.
+    h.gmail.st().fail_send = None;
+    h.engine.retry_send(ticket.outbox_id).unwrap();
+    assert!(h.engine.cancel_send(ticket.outbox_id).unwrap().is_none());
+    assert!(h.engine.open_draft(draft).unwrap().is_none());
+    until(|| count(&h.ro, "SELECT count(*) FROM outbox") == 0).await;
+    assert_eq!(h.gmail.st().sent.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn action_on_a_message_being_sent_waits_for_its_gmail_thread() {
+    let h = backfilled().await;
+    let ticket = h.engine.queue_send(mail("ann@example.com")).unwrap();
+    let star = ActionRequest { thread_ids: vec![ticket.thread_id], kind: ActionKind::Star };
+    let star = h.engine.apply_action(star).unwrap();
+    secs(8).await;
+    // Its undo window is over, but Gmail does not know the thread yet.
+    assert!(h.gmail.st().modify_calls.is_empty());
+    assert_eq!(h.engine.status().pending_actions, 1);
+    until(|| h.gmail.st().sent.len() == 1).await;
+    until(|| h.gmail.labels_of("st1").contains("STARRED")).await;
+    until(|| h.engine.status().pending_actions == 0).await;
+    // Undo after that goes to the same thread.
+    h.engine.undo_action(&star.action_ids).unwrap();
+    until(|| !h.gmail.labels_of("st1").contains("STARRED")).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn action_moves_to_the_copy_the_sync_stored_first() {
+    let h = backfilled().await;
+    let ticket = h.engine.queue_send(mail("ann@example.com")).unwrap();
+    let star = ActionRequest { thread_ids: vec![ticket.thread_id], kind: ActionKind::Star };
+    let star = h.engine.apply_action(star).unwrap();
+    // The sync stores Gmail's copy before the send gets its answer.
+    let mut copy = msg(950, 0, &["SENT"], 0, tidemail_db::now_ms());
+    (copy.id, copy.thread_id) = ("sent1".into(), "st1".into());
+    h.gmail.add(copy);
+    h.engine.sync_now();
+    until(|| count(&h.ro, "SELECT count(*) FROM threads WHERE gmail_id = 'st1'") == 1).await;
+    assert!(h.gmail.st().sent.is_empty());
+    until(|| h.gmail.st().sent.len() == 1).await;
+    until(|| h.gmail.labels_of("st1").contains("STARRED")).await;
+    let copy = thread_id(&h.ro, "st1");
+    assert!(copy != ticket.thread_id && in_label(&h.ro, copy, "STARRED"));
+    until(|| h.engine.status().pending_actions == 0).await;
+    h.engine.undo_action(&star.action_ids).unwrap();
+    assert!(!in_label(&h.ro, copy, "STARRED"));
+    until(|| !h.gmail.labels_of("st1").contains("STARRED")).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn undo_send_takes_the_actions_on_the_message_with_it() {
+    let h = backfilled().await;
+    let ticket = h.engine.queue_send(mail("ann@example.com")).unwrap();
+    let star = ActionRequest { thread_ids: vec![ticket.thread_id], kind: ActionKind::Star };
+    let star = h.engine.apply_action(star).unwrap();
+    h.engine.cancel_send(ticket.outbox_id).unwrap().unwrap();
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM action_queue"), 0);
+    // The next message gets the same thread row. The undo of the star has
+    // nothing to do, and leaves that message alone.
+    let next = h.engine.queue_send(mail("bob@example.com")).unwrap();
+    assert_eq!(next.thread_id, ticket.thread_id);
+    until(|| h.gmail.st().sent.len() == 1).await;
+    until(|| count(&h.ro, "SELECT count(*) FROM outbox") == 0).await;
+    h.engine.undo_action(&star.action_ids).unwrap();
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM action_queue"), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn undo_send_of_a_reply_keeps_the_actions_on_the_thread() {
+    use tidemail_db::types::{ReplyKind, ReplyRef};
+    let h = backfilled().await;
+    let t = thread_id(&h.ro, "t2");
+    act(&h, &[t], ActionKind::Archive);
+    let reply = ReplyRef {
+        kind: ReplyKind::Reply,
+        thread_id: t,
+        in_reply_to: String::new(),
+        references: String::new(),
+        quote: String::new(),
+        source_message: None,
+    };
+    let mut answer = mail("ann@example.com");
+    answer.reply = Some(reply);
+    let ticket = h.engine.queue_send(answer).unwrap();
+    assert_eq!(ticket.thread_id, t);
+    h.engine.cancel_send(ticket.outbox_id).unwrap().unwrap();
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM action_queue"), 1);
+    until(|| !h.gmail.labels_of("t2").contains("INBOX")).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn refused_send_whose_draft_is_then_deleted_goes_with_a_new_draft() {
     let h = backfilled().await;
     h.gmail.st().fail_send = Some(ApiError::Other("400 invalid".into()));

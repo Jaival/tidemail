@@ -15,6 +15,7 @@ use tidemail_db::write;
 
 use crate::api::{ApiError, ApiResult, GmailApi};
 use crate::labels::valid_project_name;
+use crate::outbox::LOCAL_PREFIX;
 use crate::queue::backoff;
 use crate::store::{self, MsgState, Op, Remote};
 use crate::{Error, Inner, Result};
@@ -326,6 +327,12 @@ fn stored_whole(conn: &Connection, thread_id: i64) -> Result<bool> {
     Ok(whole.flatten().unwrap_or(false))
 }
 
+/// SQL: action `q` can go now. It waits for earlier actions of its thread, and
+/// for Gmail's id of a thread that is not sent yet.
+const UNBLOCKED: &str = "NOT EXISTS (SELECT 1 FROM action_queue e WHERE e.thread_id = q.thread_id \
+     AND e.failed = 0 AND e.id < q.id) \
+     AND NOT EXISTS (SELECT 1 FROM threads t WHERE t.id = q.thread_id AND t.gmail_id LIKE 'local-%')";
+
 /// Actions that go to Gmail in one request.
 struct Batch {
     account_id: i64,
@@ -352,13 +359,11 @@ fn batch_of(conn: &Connection, id: i64, now: i64) -> Result<Option<Batch>> {
     {
         return Ok(None);
     }
-    let mut due = conn.prepare_cached(
+    let mut due = conn.prepare_cached(&format!(
         "SELECT q.id, q.thread_id FROM action_queue q WHERE q.failed = 0 AND q.attempts = 0 \
          AND q.next_attempt_at <= ?2 AND q.account_id = ?3 AND q.id <> ?1 \
-         AND json_extract(q.payload_json, '$.op') = ?4 \
-         AND NOT EXISTS (SELECT 1 FROM action_queue e WHERE e.thread_id = q.thread_id \
-         AND e.failed = 0 AND e.id < q.id) ORDER BY q.id LIMIT 1000",
-    )?;
+         AND json_extract(q.payload_json, '$.op') = ?4 AND {UNBLOCKED} ORDER BY q.id LIMIT 1000"
+    ))?;
     let others = due
         .query_map(params![id, now, account_id, op_json], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<std::result::Result<Vec<(i64, i64)>, _>>()?;
@@ -392,7 +397,7 @@ impl Inner {
         let windows = if req.thread_ids.len() > 1 { 2 } else { 1 };
         let mut keys = BTreeSet::new();
         let mut applied = Vec::new();
-        let mut done = Vec::new();
+        let ids;
         {
             let mut conn = self.fg();
             let tx = conn.transaction()?;
@@ -420,14 +425,16 @@ impl Inner {
             // The undo window starts now: thousands of threads take seconds.
             let now = self.clock.now_ms();
             let due = now + windows * self.cfg.undo_delay.as_millis() as i64;
+            let mut done = Vec::new();
             for (account_id, tid, p) in applied {
                 let id = insert_row(&tx, account_id, tid, &p, due, now)?;
                 done.push((id, (account_id, tid, p)));
             }
+            ids = done.iter().map(|(id, _)| *id).collect();
+            // Before the commit: `thread_confirmed` changes both or none.
+            self.remember(done);
             tx.commit()?;
         }
-        let ids = done.iter().map(|(id, _)| *id).collect();
-        self.remember(done);
         self.notifier
             .data_changed(req.thread_ids, keys.into_iter().collect());
         self.notifier.status_changed(self.status());
@@ -461,6 +468,33 @@ impl Inner {
         }
     }
 
+    /// Gmail gave a new message its thread `gmail_id`, stored as `to`: the
+    /// actions on its local thread `from`, queued or kept for undo, get it too.
+    pub(crate) fn thread_confirmed(&self, conn: &Connection, from: i64, to: i64, gmail_id: &str) -> Result<()> {
+        // All of them are still queued: they waited for this (`UNBLOCKED`).
+        let ids = conn
+            .prepare_cached(
+                "UPDATE action_queue SET thread_id = ?2, \
+                 payload_json = json_set(payload_json, '$.thread_gmail_id', ?3) \
+                 WHERE thread_id = ?1 RETURNING id",
+            )?
+            .query_map(params![from, to, gmail_id], |r| r.get(0))?
+            .collect::<std::result::Result<Vec<i64>, _>>()?;
+        if !ids.is_empty() && from != to {
+            reapply_pending(conn, to)?;
+        }
+        // By action, not by thread: the thread of a message that was taken
+        // back can have had the row id `from` before.
+        let mut recent = self.recent.lock().expect("lock");
+        for id in ids {
+            if let Some((_, thread, p)) = recent.iter_mut().rev().find_map(|t| t.get_mut(&id)) {
+                *thread = to;
+                p.thread_gmail_id = gmail_id.to_owned();
+            }
+        }
+        Ok(())
+    }
+
     pub fn undo_action(&self, action_ids: &[i64]) -> Result<()> {
         let mut threads = Vec::new();
         let mut keys = BTreeSet::new();
@@ -487,6 +521,9 @@ impl Inner {
                     recent.iter().rev().find_map(|t| t.get(&id)).cloned()
                 };
                 let (account_id, thread_id, p, in_window) = match (row, recent) {
+                    // The message was not sent (`outbox::delete_local`): its
+                    // thread is gone, and its row id can be another thread's.
+                    (None, Some((_, _, p))) if p.thread_gmail_id.starts_with(LOCAL_PREFIX) => continue,
                     (Some((a, t, json, attempts, due)), _) => (
                         a,
                         t,
@@ -594,17 +631,15 @@ impl Inner {
         Ok(())
     }
 
-    /// Next unblocked row: (id, next_attempt_at). A row waits for earlier
-    /// non-failed rows of the same thread.
+    /// Next unblocked row: (id, next_attempt_at).
     pub(crate) fn next_row(&self, db: &Mutex<Connection>) -> Result<Option<(i64, i64)>> {
         let conn = db.lock().expect("lock");
         let row = conn
-            .prepare_cached(
+            .prepare_cached(&format!(
                 "SELECT q.id, q.next_attempt_at FROM action_queue q WHERE q.failed = 0 \
                  AND q.account_id NOT IN (SELECT id FROM accounts WHERE signed_out = 1) \
-                 AND NOT EXISTS (SELECT 1 FROM action_queue e WHERE e.thread_id = q.thread_id \
-                 AND e.failed = 0 AND e.id < q.id) ORDER BY q.next_attempt_at, q.id LIMIT 1",
-            )?
+                 AND {UNBLOCKED} ORDER BY q.next_attempt_at, q.id LIMIT 1"
+            ))?
             .query_row([], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?;
         Ok(row)
