@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 use tidemail_db::{
     read,
-    types::{AccountSync, OutgoingMail, ThreadSender, View},
+    types::{AccountSync, InboxGroup, OutgoingMail, ThreadSender, UnreadCount, View},
 };
 
 use super::{Open, Shell};
@@ -352,9 +352,9 @@ fn appearance_shows_a_pick_and_keeps_it_on_done(cx: &mut TestAppContext) {
         |cx: &VisualTestContext| shell.read_with(cx, |s, cx| s.state.read(cx).settings.clone());
     let before = settings(cx);
     push(&shell, Overlay::Appearance { fonts: false }, cx);
-    // Dark, its first theme after the layout's own colours, then the fonts.
+    // Its first dark theme after the layout's own colours, then the fonts.
     click_on("appearance-mode-2", cx);
-    click_on("appearance-card-1", cx);
+    click_on("appearance-dark-1", cx);
     click_on("appearance-tab-1", cx);
     click_on("appearance-text-size-4", cx);
     let picked = Settings {
@@ -373,9 +373,8 @@ fn appearance_shows_a_pick_and_keeps_it_on_done(cx: &mut TestAppContext) {
 
     push(&shell, Overlay::Appearance { fonts: false }, cx);
     click_on("appearance-mode-2", cx);
-    // The light mode is edited, and shown, while dark stays the choice.
-    click_on("appearance-edit-1", cx);
-    click_on("appearance-card-1", cx);
+    // A pick for the light mode, while dark stays the choice.
+    click_on("appearance-light-1", cx);
     click_on("appearance-done", cx);
     assert_eq!(shown(&shell, cx), None);
     let kept = settings(cx);
@@ -725,6 +724,96 @@ fn list_keys_do_nothing_in_an_empty_list(cx: &mut TestAppContext) {
         assert_eq!(current(&shell, cx), (None, false));
         assert!(shell.read_with(cx, |s, _| s.compose().is_none()));
     }
+}
+
+/// The engine's report on the account; `synced`: its first sync is done.
+fn report(shell: &Entity<Shell>, synced: bool, cx: &mut VisualTestContext) {
+    shell.update(cx, |s, cx| {
+        s.state.update(cx, |s, cx| {
+            s.status.accounts = vec![AccountSync {
+                account_id: 1,
+                last_sync_at: synced.then_some(1),
+                ..Default::default()
+            }];
+            cx.emit(StateEvent::StatusChanged);
+        })
+    });
+    cx.run_until_parked();
+}
+
+/// The mail of [`MAIL`] with no thread in Main.
+fn clear_main() -> &'static str {
+    MAIL.split("INSERT INTO thread_labels").next().unwrap()
+}
+
+#[gpui_kit::test]
+fn an_empty_inbox_is_calm_and_leads_to_the_next_unread_group(cx: &mut TestAppContext) {
+    let (shell, cx) = shell_with(Preset::Tide, clear_main(), 0, cx);
+    let label = |cx: &VisualTestContext| {
+        shell.read_with(cx, |s, cx| s.state.read(cx).nav.view.label_key.clone())
+    };
+    // Nothing is clear before the mail is here.
+    assert!(cx.debug_bounds("calm").is_none());
+    report(&shell, false, cx);
+    assert!(cx.debug_bounds("calm").is_none());
+    report(&shell, true, cx);
+    assert!(cx.debug_bounds("calm").is_some());
+    assert!(cx.debug_bounds("calm-next").is_none(), "no group has unread mail");
+
+    shell.update(cx, |s, cx| {
+        s.state.update(cx, |s, cx| {
+            s.unread = vec![UnreadCount {
+                label_key: InboxGroup::Bulk.key().into(),
+                account_id: 1,
+                count: 2,
+            }];
+            cx.emit(StateEvent::SidebarChanged);
+        })
+    });
+    cx.run_until_parked();
+    click_on("calm-next", cx);
+    cx.run_until_parked();
+    assert_eq!(label(cx), InboxGroup::Bulk.key());
+
+    // An empty list that is no inbox group keeps its plain text.
+    go_drafts(&shell, cx);
+    assert!(cx.debug_bounds("calm").is_none());
+    assert_eq!(shell.read_with(cx, |s, cx| s.sheet_text(cx)), "Nothing here");
+}
+
+/// Command does not draw the list meanwhile; new mail still brings it back.
+#[gpui_kit::test]
+fn new_mail_ends_the_calm(cx: &mut TestAppContext) {
+    for preset in [Preset::Tide, Preset::Command] {
+        let (shell, cx) = shell_with(preset, clear_main(), 0, cx);
+        report(&shell, true, cx);
+        assert!(cx.debug_bounds("calm").is_some());
+        shell.update(cx, |s, cx| {
+            s.state.update(cx, |s, cx| {
+                let label = "INSERT INTO thread_labels (label_key, last_date, thread_id, account_id)
+                             VALUES ('INBOX/main', 4, 4, 1);";
+                s.db.with(|c| c.execute_batch(label)).unwrap();
+                cx.emit(StateEvent::DataChanged { thread_ids: vec![], label_keys: vec![] });
+            })
+        });
+        cx.executor().advance_clock(Duration::from_millis(20));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("calm").is_none(), "{preset:?}");
+        assert!(cx.debug_bounds("row-4").is_some(), "{preset:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn the_sheet_says_what_to_do_in_a_search(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Tide, cx);
+    let text = |cx: &VisualTestContext| shell.read_with(cx, |s, cx| s.sheet_text(cx));
+    assert_eq!(text(cx), "Select a thread");
+    search(&shell, cx);
+    assert_eq!(text(cx), "Pick a result");
+    cx.simulate_keystrokes("/");
+    cx.simulate_input("quagga");
+    cx.run_until_parked();
+    assert_eq!(text(cx), "No mail matches");
 }
 
 /// Click the row of a thread (or a draft).

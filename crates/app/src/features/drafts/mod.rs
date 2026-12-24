@@ -108,6 +108,10 @@ impl DraftList {
         }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
     /// The selected draft.
     pub fn current(&self) -> Option<i64> {
         self.index().map(|i| self.rows[i].id)
@@ -156,13 +160,10 @@ impl Render for DraftList {
             )
             .into_any_element();
         }
-        if self.rows.is_empty() {
-            return crate::ui::empty(
-                "No drafts",
-                "Messages you start and leave with Esc are kept here.",
-                cx,
-            )
-            .into_any_element();
+        if self.is_empty() {
+            return crate::ui::empty("No drafts", cx)
+                .child("Messages you start and leave with Esc are kept here.")
+                .into_any_element();
         }
         let dots = self.state.read(cx).nav.view.account_id.is_none();
         uniform_list(

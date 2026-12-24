@@ -38,7 +38,7 @@ pub struct RuleOffer {
     pub project: String,
 }
 
-/// Icon and edge colour of a toast.
+/// Icon of a toast.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
     Info,
@@ -117,7 +117,7 @@ pub async fn expire(
     }
 }
 
-/// Colour of the toast's icon and edge.
+/// Colour of the toast's icon.
 fn tone_color(tone: Tone, cx: &App) -> Hsla {
     let c = colors(cx);
     match tone {
@@ -152,10 +152,13 @@ pub fn content(
         .text_color(if toast.tone == Tone::Error { c.danger } else { c.fg })
         .child(toast.text.clone());
     let offer_btn = toast.offer.is_some().then(|| {
-        ui::text_button("toast-offer", "Always for this sender", c).on_click(on_offer)
+        ui::text_button("toast-offer", "Always for this sender", c)
+            .font_weight(FontWeight::SEMIBOLD)
+            .on_click(on_offer)
     });
     let undo_btn = toast.undo.is_some().then(|| {
         ui::text_button("toast-undo", "Undo", c)
+            .font_weight(FontWeight::SEMIBOLD)
             .child(ui::key_hint(&["Ctrl", "Z"], "", cx))
             .on_click(on_undo)
     });
@@ -199,41 +202,25 @@ pub fn content(
         .child(close_btn)
 }
 
-/// Content on a floating card (list pane), with an edge in the tone's colour.
-pub fn card(content: Div, tone: Tone, cx: &App) -> Div {
+/// Content on a floating card (list pane).
+pub fn card(content: Div, cx: &App) -> Div {
     let c = colors(cx);
     div()
-        .relative()
         // A click on "Undo" must not also open the thread under the toast.
         .occlude()
+        .min_h(ui::rem(42.))
+        .pl(px(14.))
+        .pr(px(8.))
+        .py(px(8.))
+        .flex()
+        .flex_col()
+        .justify_center()
         .rounded(px(ui::RADIUS_LG))
         .border_1()
-        .border_color(c.border)
-        .bg(c.chrome)
+        .border_color(c.line)
+        .bg(c.lightest)
         .shadow_lg()
-        // The edge follows the card's corners. A 4 px strip cannot: a radius
-        // is at most half the width. So a wider one, covered from 4 px on.
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .top_0()
-                .bottom_0()
-                .w(px(20.))
-                .rounded_l(px(ui::RADIUS_LG - 1.))
-                .bg(tone_color(tone, cx)),
-        )
-        .child(
-            div()
-                .relative()
-                .ml(px(4.))
-                .pl_3()
-                .pr_2()
-                .py_2()
-                .rounded_r(px(ui::RADIUS_LG - 1.))
-                .bg(c.chrome)
-                .child(content),
-        )
+        .child(content)
 }
 
 #[cfg(test)]

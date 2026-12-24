@@ -175,10 +175,9 @@ impl AccountsPanel {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .p(px(12.))
-            .rounded(px(ui::RADIUS))
-            .border_1()
-            .border_color(c.border)
+            .p(px(14.))
+            .rounded(px(ui::RADIUS_LG))
+            .bg(c.raised)
             .child(self.card_head(account, c, cx))
             .child(
                 div()
@@ -233,8 +232,11 @@ impl AccountsPanel {
     }
 
     fn signature(&self, id: i64, cx: &App) -> Option<Div> {
+        let c = colors(cx);
         let (_, field) = self.signatures.iter().find(|(i, _)| *i == id)?;
         let editor = Editor::new(field)
+            .appearance(false)
+            .bordered(false)
             .font_family(cx.theme().font_family.clone())
             .text_size(ui::rem(ui::TEXT_SM + 1.))
             .h_full();
@@ -248,7 +250,15 @@ impl AccountsPanel {
                         .text_size(ui::rem(ui::TEXT_SM))
                         .child("Signature (bold, italic, links as in mail):"),
                 )
-                .child(div().h(ui::rem(84.)).child(editor)),
+                .child(
+                    div()
+                        .h(ui::rem(84.))
+                        .rounded(px(ui::RADIUS))
+                        .bg(c.sheet)
+                        .border_1()
+                        .border_color(c.line)
+                        .child(editor),
+                ),
         )
     }
 }
@@ -288,19 +298,10 @@ fn older_choices(sync: Option<&AccountSync>, now: i64) -> Vec<Choice> {
 }
 
 fn disclaimer(c: &Colors) -> Div {
-    div()
-        .flex()
-        .flex_col()
+    ui::section("Before you download older mail", c)
+        .pt(px(6.))
         .gap(px(4.))
-        .p(px(12.))
-        .rounded(px(ui::RADIUS))
-        .bg(c.chrome)
         .text_size(ui::rem(ui::TEXT_SM))
-        .child(
-            div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child("Before you download older mail"),
-        )
         .children(DISCLAIMER.map(|line| {
             div()
                 .flex()
@@ -314,17 +315,13 @@ fn disclaimer(c: &Colors) -> Div {
 impl AccountsPanel {
     fn head(c: &Colors) -> Div {
         div()
-            .p(px(18.))
+            .px(px(ui::PANEL_PAD))
+            .pt(px(18.))
             .pb(px(12.))
             .flex()
             .flex_col()
-            .gap(px(2.))
-            .child(
-                div()
-                    .text_size(ui::rem(ui::TEXT_LG))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Accounts and sync"),
-            )
+            .gap(px(4.))
+            .child(ui::panel_title("Accounts and sync"))
             .child(
                 div()
                     .text_size(ui::rem(ui::TEXT_SM))
@@ -347,13 +344,7 @@ impl AccountsPanel {
     }
 
     fn foot(c: &Colors, cx: &mut Context<Self>) -> Div {
-        div()
-            .p(px(14.))
-            .flex()
-            .gap(px(8.))
-            .items_center()
-            .border_t_1()
-            .border_color(c.border)
+        ui::panel_foot()
             .child(ui::button("accounts-add", "Add account…", false, c).on_click(
                 cx.listener(|this, _, _, cx| {
                     this.close(cx);
@@ -378,8 +369,7 @@ impl Render for AccountsPanel {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .px(px(18.))
-            .pb(px(14.))
+            .px(px(ui::PANEL_PAD))
             .flex()
             .flex_col()
             .gap(px(10.))
@@ -398,22 +388,10 @@ impl Render for AccountsPanel {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &OpenThread, _, cx| this.close(cx)))
             .w(ui::rem(560.))
-            .max_h(window.viewport_size().height - px(72.))
+            .max_w_full()
             .child(Self::head(&c))
             .child(body)
             .child(Self::foot(&c, cx));
-        deferred(
-            div()
-                .id("accounts-layer")
-                .absolute()
-                .inset_0()
-                .occlude()
-                .flex()
-                .justify_end()
-                .items_start()
-                .pt(px(52.))
-                .pr(px(16.))
-                .child(panel),
-        )
+        ui::side_layer("accounts-layer", panel)
     }
 }

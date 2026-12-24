@@ -231,11 +231,11 @@ fn project(row: &Row, c: &Colors) -> Option<Div> {
     Some(ui::tag(row.project?.to_owned(), c).max_w(ui::rem(120.)))
 }
 
-/// Marked runs (search results) in the accent colour.
+/// Marked runs (search results) on a tint of the accent.
 fn snippet_text(row: &Row, c: &Colors) -> StyledText {
     let style = HighlightStyle {
-        color: Some(c.accent),
-        font_weight: Some(FontWeight::SEMIBOLD),
+        color: Some(c.fg),
+        background_color: Some(c.accent.opacity(0.26)),
         ..Default::default()
     };
     StyledText::new(row.snippet.to_owned())

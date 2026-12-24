@@ -20,6 +20,13 @@ pub const COLUMN_MAX: f32 = 760.0;
 /// From the edge of the [`sheet`] to that column, in px.
 pub const SHEET_PAD: f32 = 24.0;
 
+/// The library editor's own padding left and right, in px. Without it the text
+/// lines up with what stands above it.
+pub const EDITOR_INSET: f32 = 12.0;
+
+/// From the edge of a [`panel`] to what is in it, in px.
+pub const PANEL_PAD: f32 = 22.0;
+
 /// Text sizes in px at 100 % (use them through [`rem`]).
 pub const TEXT_XS: f32 = 11.0;
 pub const TEXT_SM: f32 = 12.0;
@@ -228,7 +235,7 @@ pub fn dot(color: Option<Hsla>, size: f32) -> Div {
 }
 
 /// A text button for panels: `primary` is filled with the accent, the
-/// others are outlined.
+/// others with a grey.
 pub fn button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -245,13 +252,13 @@ pub fn button(
         .items_center()
         .rounded(px(RADIUS))
         .text_size(rem(TEXT_SM))
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(FontWeight::SEMIBOLD)
         .cursor_pointer()
         .when(primary, |d| d.bg(c.accent).text_color(c.accent_fg))
         .when(!primary, |d| {
-            d.border_1()
-                .border_color(c.line)
-                .hover(|s| s.bg(c.hover))
+            d.bg(c.nav_selected)
+                .hover(|s| s.bg(c.fg.opacity(1.6 * c.nav_selected.a)))
+                .when(c.sheet_is_window(), |d| d.border_1().border_color(c.line))
         })
         .child(label.into())
 }
@@ -259,7 +266,11 @@ pub fn button(
 /// A word in the accent colour that is a button, inside a line of text. It is
 /// underlined where the accent is the text colour (Graphite). The caller may
 /// add a [`key_hint`].
-pub fn text_button(id: impl Into<ElementId>, label: &'static str, c: &Colors) -> Stateful<Div> {
+pub fn text_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    c: &Colors,
+) -> Stateful<Div> {
     let hover = c.hover;
     div()
         .id(id)
@@ -273,12 +284,13 @@ pub fn text_button(id: impl Into<ElementId>, label: &'static str, c: &Colors) ->
         .hover(move |d| d.bg(hover))
         .text_color(c.accent)
         .font_weight(FontWeight::MEDIUM)
-        .child(div().when(c.accent_is_text(), |d| d.underline()).child(label))
+        .child(div().when(c.accent_is_text(), |d| d.underline()).child(label.into()))
 }
 
-/// The box of an overlay: a column with a border and a shadow. The caller sets
-/// the size and the layer behind it. Clicks inside must not reach that layer,
-/// which closes the overlay.
+/// The box of an overlay: a sheet over the window, with a hairline and a
+/// shadow. Its children stand in a column. The caller sets the size and the
+/// layer behind it. Clicks inside must not reach that layer, which closes the
+/// overlay.
 pub fn panel(id: impl Into<ElementId>, c: &Colors) -> Stateful<Div> {
     div()
         .id(id)
@@ -286,15 +298,64 @@ pub fn panel(id: impl Into<ElementId>, c: &Colors) -> Stateful<Div> {
         .flex_col()
         .rounded(px(RADIUS_LG))
         .border_1()
-        .border_color(c.border)
-        .bg(c.bg)
+        .border_color(c.line)
+        .bg(c.sheet)
         .text_color(c.fg)
-        .shadow_lg()
+        .shadow_xl()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
-/// The surface of the open mail, a new message or the reader's empty state.
-/// It fills its parent.
+/// The layer of a [`panel`] at the right, as high as the window: the app beside
+/// it stays in view and shows each change.
+pub fn side_layer(id: &'static str, panel: Stateful<Div>) -> impl IntoElement {
+    deferred(
+        div()
+            .id(id)
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .justify_end()
+            .pt(px(52.))
+            .pr(px(8.))
+            .pb(px(8.))
+            .child(panel),
+    )
+}
+
+/// The title of a [`panel`].
+pub fn panel_title(text: &'static str) -> Div {
+    div()
+        .text_size(rem(TEXT_XL))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(text)
+}
+
+/// The buttons at the bottom of a [`panel`].
+pub fn panel_foot() -> Div {
+    div()
+        .flex_none()
+        .px(px(PANEL_PAD))
+        .pt(px(10.))
+        .pb(px(16.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+}
+
+/// A heading and the controls below it, in a [`panel`].
+pub fn section(title: &'static str, c: &Colors) -> Div {
+    div().flex().flex_col().gap(px(8.)).child(
+        div()
+            .text_size(rem(TEXT_SM))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(c.muted_fg)
+            .child(title),
+    )
+}
+
+/// The surface of the open mail, a new message, or what the reader's place
+/// says while nothing is open. It fills its parent.
 pub fn sheet(c: &Colors) -> Div {
     div()
         .size_full()
@@ -303,9 +364,8 @@ pub fn sheet(c: &Colors) -> Div {
         .when(c.sheet_is_window(), |d| d.border_1().border_color(c.line))
 }
 
-/// Empty state of a pane: a title and one line under it, in the middle.
-pub fn empty(title: &'static str, body: impl Into<SharedString>, cx: &App) -> Div {
-    let c = colors(cx);
+/// What an empty pane says, in its middle. A second line is a child.
+pub fn empty(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .size_full()
         .flex()
@@ -313,9 +373,10 @@ pub fn empty(title: &'static str, body: impl Into<SharedString>, cx: &App) -> Di
         .items_center()
         .justify_center()
         .gap_2()
-        .text_color(c.muted_fg)
-        .child(div().text_size(rem(TEXT_LG)).text_color(c.fg).child(title))
-        .child(body.into())
+        .px_4()
+        .text_center()
+        .text_color(colors(cx).muted_fg)
+        .child(text.into())
 }
 
 /// Empty state of the list and Drafts panes while no account is signed in:
@@ -324,10 +385,10 @@ pub fn no_accounts(
     on_add: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> Div {
-    empty("No accounts", "Add a Gmail account to see your mail here.", cx).child(
-        div()
-            .mt_2()
-            .child(button("add-account", "Add account", true, colors(cx)).on_click(on_add)),
+    empty("Add a Gmail account to see your mail here.", cx).child(
+        button("add-account", "Add account", true, colors(cx))
+            .mt_1()
+            .on_click(on_add),
     )
 }
 

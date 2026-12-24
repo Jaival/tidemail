@@ -527,7 +527,7 @@ impl Compose {
 
     /// An address field, with its suggestion list when it has one.
     fn address(&self, field: &Entity<InputState>, cx: &mut Context<Self>) -> AnyElement {
-        let input = Input::new(field).appearance(false);
+        let input = field_input(field);
         let Some(s) = self.suggest.as_ref().filter(|s| &s.field == field) else {
             return input.into_any_element();
         };
@@ -543,9 +543,9 @@ impl Compose {
             .flex_col()
             .rounded(px(ui::RADIUS))
             .border_1()
-            .border_color(c.border)
-            .bg(c.bg)
-            .shadow_md()
+            .border_color(c.line)
+            .bg(c.lightest)
+            .shadow_lg()
             .occlude()
             .children(s.items.iter().enumerate().map(|(i, item)| {
                 div()
@@ -991,6 +991,8 @@ impl Compose {
         div()
             .flex_none()
             .pt_2()
+            // The first icon, not its button, stands under the labels.
+            .ml(ui::rem(-6.))
             .flex()
             .items_center()
             .gap_0p5()
@@ -1038,7 +1040,7 @@ impl Compose {
 
     fn title(&self) -> Div {
         let (title, height, size) = match self.reply.as_ref().map(|r| r.kind) {
-            None => ("New message", 48., ui::TEXT_LG + 2.),
+            None => ("New message", 52., ui::TEXT_XL),
             Some(ReplyKind::Reply) => ("Reply", 36., ui::TEXT_LG),
             Some(ReplyKind::ReplyAll) => ("Reply all", 36., ui::TEXT_LG),
             Some(ReplyKind::Forward) => ("Forward", 36., ui::TEXT_LG),
@@ -1055,7 +1057,7 @@ impl Compose {
 
     /// From, To, Cc and Bcc (behind a button), Subject.
     fn fields(&self, cx: &mut Context<Self>) -> Div {
-        let subject = Input::new(&self.subject).appearance(false).into_any_element();
+        let subject = field_input(&self.subject).into_any_element();
         let mut rows = vec![("From", self.sender_field(cx)), ("To", self.recipients_field(cx))];
         if self.show_cc {
             rows.push(("Cc", self.address(&self.cc, cx)));
@@ -1086,8 +1088,7 @@ impl Compose {
             .rounded(px(ui::RADIUS_SM))
             .border_1()
             .border_color(transparent_black())
-            // The size of the inputs below.
-            .text_sm()
+            .text_size(ui::rem(ui::TEXT_SM))
             .child(from)
             .when(many, |d| {
                 d.key_context(COMPOSE_FROM)
@@ -1133,9 +1134,11 @@ impl Compose {
 
     fn row(&self, label: &'static str, field: AnyElement, cx: &App) -> Div {
         let c = colors(cx);
+        // A reply has less room: at the lowest window its text must fit.
+        let height = if self.reply.is_some() { 36. } else { 42. };
         div()
             .flex_none()
-            .h(ui::rem(36.))
+            .h(ui::rem(height))
             .flex()
             .items_center()
             .gap_2()
@@ -1143,7 +1146,7 @@ impl Compose {
             .border_color(c.line)
             .child(
                 div()
-                    .w(ui::rem(56.))
+                    .w(ui::rem(52.))
                     .flex_none()
                     .text_size(ui::rem(ui::TEXT_SM))
                     .text_color(c.muted_fg)
@@ -1158,9 +1161,12 @@ impl Compose {
             .flex_1()
             .min_h(ui::rem(EDITOR_MIN))
             .debug_selector(|| "compose-body".into())
+            .mx(px(-ui::EDITOR_INSET))
             .pt_1()
             .child(
                 Editor::new(&self.body)
+                    .appearance(false)
+                    .bordered(false)
                     .context_menu(move |menu, _, cx| match me.upgrade() {
                         Some(c) => c.read(cx).spell_menu(cx),
                         None => menu,
@@ -1239,6 +1245,11 @@ impl Compose {
                 )
             })
     }
+}
+
+/// An input in a row of the form.
+fn field_input(state: &Entity<InputState>) -> Input {
+    Input::new(state).appearance(false).text_size(ui::rem(ui::TEXT_SM))
 }
 
 impl Render for Compose {
