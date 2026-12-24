@@ -508,6 +508,25 @@ fn a_click_opens_the_thread_of_the_row(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_click_downloads_the_attachment(cx: &mut TestAppContext) {
+    let mail = format!(
+        "{MAIL}
+        UPDATE messages SET has_attachment = 1 WHERE id = 4;
+        INSERT INTO attachments (id, message_id, part_id, filename, mime_type, size, is_inline)
+        VALUES (7, 4, '1', 'plan.pdf', 'application/pdf', 3, 0),
+               (8, 4, '2', 'logo.png', 'image/png', 3, 1);"
+    );
+    let (_, cx) = shell_with(Preset::Tide, &mail, 0, cx);
+    click(4, cx);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("attachment-8").is_none(), "part of the mail's text");
+    assert!(cx.debug_bounds("notice").is_none());
+    let card = cx.debug_bounds("attachment-7").expect("attachment drawn");
+    cx.simulate_click(card.center(), Modifiers::none());
+    assert!(cx.debug_bounds("notice").is_some(), "the reader says that it downloads");
+}
+
+#[gpui_kit::test]
 fn a_click_opens_the_draft_of_the_row(cx: &mut TestAppContext) {
     let (shell, cx) = shell_with(Preset::Tide, MAIL, 2, cx);
     go_drafts(&shell, cx);

@@ -3,7 +3,7 @@
 
 use gpui_kit::component::{tooltip::Tooltip, ActiveTheme};
 use gpui_kit::{prelude::FluentBuilder, *};
-use tidemail_db::types::{DraftRow, MessageMeta, ProjectSuggestion, SendState, ThreadDetail};
+use tidemail_db::types::{Attachment, DraftRow, MessageMeta, ProjectSuggestion, SendState, ThreadDetail};
 
 use super::{page, Reader, STRIP_INSET};
 use crate::{
@@ -394,42 +394,44 @@ impl Reader {
                         .flex()
                         .flex_wrap()
                         .gap_2()
-                        .children(attachments.into_iter().map(|a| {
-                            let (id, name, size) = (a.id, a.filename.clone(), a.size);
-                            div()
-                                .id(("att", id as usize))
-                                .h(ui::rem(26.))
-                                .px_2()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .rounded(px(ui::RADIUS))
-                                .border_1()
-                                .border_color(c.line)
-                                .cursor_pointer()
-                                .hover(|d| d.bg(c.hover))
-                                .text_size(ui::rem(ui::TEXT_SM))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.open_attachment(id, name.clone(), size, cx)
-                                }))
-                                .child(ui::icon("icons/tide-attach.svg", 14., c.muted_fg))
-                                .child(a.filename.clone())
-                                .child(
-                                    div()
-                                        .text_color(c.muted_fg)
-                                        .child(page::size(a.size)),
-                                )
-                        })),
+                        .children(attachments.into_iter().map(|a| self.attachment(a, cx))),
                 )
             })
             .when_some(self.notice.clone(), |d, n| {
                 d.child(
                     div()
+                        .debug_selector(|| "notice".into())
                         .text_size(ui::rem(ui::TEXT_SM))
                         .text_color(c.muted_fg)
                         .child(n),
                 )
             })
+    }
+
+    /// An attachment of the open message; click downloads and opens it.
+    fn attachment(&self, a: &Attachment, cx: &Context<Self>) -> impl IntoElement {
+        let c = colors(cx);
+        let (id, name, size) = (a.id, a.filename.clone(), a.size);
+        div()
+            .id(("att", id as usize))
+            .debug_selector(|| format!("attachment-{id}"))
+            .h(ui::rem(26.))
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_1()
+            .rounded(px(ui::RADIUS))
+            .border_1()
+            .border_color(c.line)
+            .cursor_pointer()
+            .hover(|d| d.bg(c.hover))
+            .text_size(ui::rem(ui::TEXT_SM))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.open_attachment(id, name.clone(), size, cx)
+            }))
+            .child(ui::icon("icons/tide-attach.svg", 14., c.muted_fg))
+            .child(a.filename.clone())
+            .child(div().text_color(c.muted_fg).child(page::size(a.size)))
     }
 
     /// "Draft" line at the end of the thread; click opens it in compose.
