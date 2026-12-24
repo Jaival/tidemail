@@ -16,6 +16,12 @@ use crate::{
     ui,
 };
 
+/// Longest line of a plain-text mail, in widths of "0". In the interface font
+/// that is about 72 letters. In the code font every letter is as wide as "0";
+/// 78 keeps the lines of senders who wrap their mail themselves.
+const TEXT_COLUMNS: f32 = 62.0;
+const CODE_COLUMNS: f32 = 78.0;
+
 fn sender(m: &MessageMeta) -> &str {
     if m.from_name.is_empty() {
         &m.from_email
@@ -48,26 +54,29 @@ impl Reader {
             };
         }
         div()
+            .h(ui::rem(44.))
             .flex()
             .flex_none()
             .items_center()
             .gap_0p5()
+            // The icons line up with the text column, not their buttons.
+            .ml(px(-10.))
+            .mr(px(-6.))
             // The main action: the only one with a word.
             .child(
                 div()
                     .id("reply")
                     .h(ui::rem(28.))
-                    .px_2()
+                    .px(px(10.))
+                    .mr_1()
                     .flex()
                     .items_center()
                     .gap_1p5()
                     .rounded(px(ui::RADIUS))
-                    .border_1()
-                    .border_color(c.border)
-                    .text_size(ui::rem(ui::TEXT_SM))
-                    .font_weight(FontWeight::MEDIUM)
+                    .bg(c.raised)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .cursor_pointer()
-                    .hover(|d| d.bg(c.hover))
+                    .hover(|d| d.bg(c.raised.blend(c.hover)))
                     .child(ui::icon("icons/tide-reply.svg", 16., c.fg))
                     .child("Reply")
                     .tooltip(|window, cx| Tooltip::new("Reply  r").build(window, cx))
@@ -75,7 +84,7 @@ impl Reader {
             )
             .child(button!("reply-all", "icons/tide-replyall.svg", "Reply all  a", ReplyAll))
             .child(button!("forward", "icons/tide-forward.svg", "Forward  f", Forward))
-            .child(div().w(ui::rem(12.)).flex_none())
+            .child(div().flex_1())
             .child(button!("archive", archive_icon, archive, Archive))
             .child(button!("trash", "icons/tide-trash.svg", "Trash  #", Trash))
             .child(button!("star", star, star_color, "Star  s", ToggleStar))
@@ -86,46 +95,21 @@ impl Reader {
                 "Move to  v",
                 PickMove
             ))
-            .child(button!(
-                "project",
-                "icons/tide-project.svg",
-                "Project  p",
-                PickProject
-            ))
     }
 
     pub(super) fn header(&self, detail: &ThreadDetail, cx: &mut Context<Self>) -> impl IntoElement {
-        let state = self.state.read(cx);
         let subject: SharedString = if detail.thread.subject.is_empty() {
             "(no subject)".into()
         } else {
             detail.thread.subject.clone().into()
         };
-        let chips: Vec<_> = detail
-            .label_keys
-            .iter()
-            .filter_map(|k| state.labels.iter().find(|l| &l.label_key == k))
-            .filter(|l| !l.is_system)
-            .map(|l| {
-                if let Some(project) = l.project_name() {
-                    ui::chip(project.to_owned(), colors(cx).muted_fg)
-                } else {
-                    let color = match &l.color {
-                        Some(c) => format::parse_color(c),
-                        None => colors(cx).muted_fg,
-                    };
-                    ui::chip(l.name.clone(), color)
-                }
-            })
-            .collect();
         div()
             .flex_none()
-            .px_4()
-            .pt_3()
-            .pb_2()
+            .px(px(ui::SHEET_PAD))
+            .pb_3()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(px(6.))
             .child(self.toolbar(detail.thread.is_starred, cx))
             .child(
                 div()
@@ -135,12 +119,63 @@ impl Reader {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(subject),
             )
-            .when(!chips.is_empty(), |d| {
-                d.child(div().flex().flex_wrap().gap_1().children(chips))
+            .child(self.project_row(detail, cx))
+    }
+
+    /// Under the subject: the thread's project (or "Add to project", or the
+    /// suggestion), then its labels.
+    fn project_row(&self, detail: &ThreadDetail, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = *colors(cx);
+        let state = self.state.read(cx);
+        let labels = || {
+            detail
+                .label_keys
+                .iter()
+                .filter_map(|k| state.labels.iter().find(|l| &l.label_key == k))
+                .filter(|l| !l.is_system)
+        };
+        let projects: Vec<_> = labels().filter_map(|l| l.project_name()).collect();
+        let project = projects.join(", ");
+        let chips: Vec<_> = labels()
+            .filter(|l| l.project_name().is_none())
+            .map(|l| {
+                let color = l.color.as_deref().map_or(c.muted_fg, format::parse_color);
+                ui::chip(l.name.clone(), color)
             })
-            .when_some(self.suggestion.clone(), |d, s| {
-                d.child(self.suggestion_row(s, detail.thread.id, cx))
+            .collect();
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x_2()
+            .gap_y_1()
+            .child(match self.suggestion.clone() {
+                Some(s) => self.suggestion_row(s, detail.thread.id, cx).into_any_element(),
+                None => div()
+                    .id("project")
+                    .h(ui::rem(22.))
+                    // The icon lines up with the subject; the hover fill reaches out.
+                    .ml(px(-6.))
+                    .px(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .rounded(px(ui::RADIUS_SM))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(c.hover))
+                    .text_size(ui::rem(ui::TEXT_SM))
+                    .text_color(c.muted_fg)
+                    .child(ui::icon("icons/tide-project.svg", 14., c.muted_fg))
+                    .child(if project.is_empty() {
+                        div().child("Add to project")
+                    } else {
+                        div().text_color(c.fg).child(project)
+                    })
+                    .child(ui::key("p", &c))
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(PickProject), cx))
+                    .into_any_element(),
             })
+            .children(chips)
     }
 
     /// "Add to House?" with Add (`p` `Enter` does the same) and × (no more
@@ -154,6 +189,7 @@ impl Reader {
         let c = *colors(cx);
         let (project, email) = (s.project.clone(), s.email.clone());
         div()
+            .h(ui::rem(22.))
             .flex()
             .items_center()
             .gap_2()
@@ -188,16 +224,19 @@ impl Reader {
             )
     }
 
-    /// One line per message other than the open one; click opens it.
+    /// The messages other than the open one, one line each; click opens it.
     pub(super) fn strip(&self, detail: &ThreadDetail, cx: &mut Context<Self>) -> impl IntoElement {
         let c = colors(cx);
         div()
             .id("strip")
             .flex_none()
-            // The text lines up with the subject; the hover fill reaches out.
+            // The avatars line up with the subject; the box reaches out.
             .mx(px(-STRIP_INSET))
+            .p_1()
+            .rounded(px(ui::RADIUS_LG))
+            .bg(c.raised)
             // Smaller while a reply is open under the thread.
-            .max_h(relative(if self.compose_here() { 0.12 } else { 0.3 }))
+            .max_h(relative(if self.compose_here() { 0.16 } else { 0.3 }))
             .overflow_y_scroll()
             .track_scroll(&self.strip_scroll)
             .flex()
@@ -211,9 +250,9 @@ impl Reader {
                         let id = m.id;
                         div()
                             .id(("msg", id as usize))
-                            .h(ui::rem(28.))
+                            .h(ui::rem(34.))
                             .flex_none()
-                            .px(px(STRIP_INSET))
+                            .px(px(STRIP_INSET - 4.))
                             .flex()
                             .items_center()
                             .gap_2()
@@ -222,12 +261,13 @@ impl Reader {
                             .hover(|d| d.bg(c.hover))
                             .text_size(ui::rem(ui::TEXT_SM))
                             .on_click(cx.listener(move |this, _, _, cx| this.expand(id, cx)))
+                            .child(ui::avatar(sender(m), 20.))
                             .child(
                                 div()
-                                    .w(ui::rem(140.))
+                                    .w(ui::rem(104.))
                                     .flex_none()
                                     .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_weight(FontWeight::MEDIUM)
                                     .child(sender(m).to_string()),
                             )
                             .child(
@@ -259,7 +299,8 @@ impl Reader {
         let attachments: Vec<_> = m.attachments.iter().filter(|a| !a.is_inline).collect();
         div()
             .flex_none()
-            .py_2()
+            .pt_3()
+            .pb(px(14.))
             .flex()
             .flex_col()
             .gap_2()
@@ -267,8 +308,8 @@ impl Reader {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .child(ui::avatar(sender(m), 28.))
+                    .gap_3()
+                    .child(ui::avatar(sender(m), 34.))
                     .child(
                         div()
                             .flex_1()
@@ -277,9 +318,29 @@ impl Reader {
                             .flex_col()
                             .child(
                                 div()
-                                    .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(format!("{} <{}>", sender(m), m.from_email)),
+                                    .flex()
+                                    .items_baseline()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            // A long name leaves room for the address.
+                                            .max_w(relative(0.6))
+                                            .truncate()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(sender(m).to_string()),
+                                    )
+                                    .when(!m.from_name.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(ui::rem(ui::TEXT_SM))
+                                                .text_color(c.muted_fg)
+                                                .child(m.from_email.clone()),
+                                        )
+                                    }),
                             )
                             .child(
                                 div()
@@ -317,7 +378,7 @@ impl Reader {
                         .items_center()
                         .rounded(px(ui::RADIUS))
                         .border_1()
-                        .border_color(c.border)
+                        .border_color(c.line)
                         .cursor_pointer()
                         .hover(|d| d.bg(c.hover))
                         .text_size(ui::rem(ui::TEXT_SM))
@@ -344,7 +405,7 @@ impl Reader {
                                 .gap_1()
                                 .rounded(px(ui::RADIUS))
                                 .border_1()
-                                .border_color(c.border)
+                                .border_color(c.line)
                                 .cursor_pointer()
                                 .hover(|d| d.bg(c.hover))
                                 .text_size(ui::rem(ui::TEXT_SM))
@@ -390,7 +451,7 @@ impl Reader {
             .gap_2()
             .rounded(px(ui::RADIUS))
             .border_1()
-            .border_color(c.border)
+            .border_color(c.line)
             .cursor_pointer()
             .hover(|d| d.bg(c.hover))
             .text_size(ui::rem(ui::TEXT_SM))
@@ -414,48 +475,47 @@ impl Reader {
             )
     }
 
-    /// The webview, or native text when the message has no HTML.
+    /// The webview on light paper, or native text on the sheet when the
+    /// message has no HTML.
     pub(super) fn body_area(&self, cx: &App) -> impl IntoElement {
         let c = colors(cx);
-        let area = div()
-            .flex_1()
-            .min_h_0()
-            .rounded(px(ui::RADIUS))
-            .overflow_hidden()
-            // The mail surface is close to the light backgrounds: an edge.
-            .border_1()
-            .border_color(c.border)
-            .bg(c.paper)
-            .text_color(c.paper_fg);
+        let area = div().flex_1().min_h_0();
         match (&self.host, self.html_mode) {
             (Some(host), true) => {
                 // Our own element instead of `gpui_webview`'s: that one sets the
                 // WebView2 bounds and visibility on every frame (costly while the
                 // list scrolls). Visibility is `sync_visibility`'s job.
                 let (view, applied) = (host.view.clone(), host.applied.clone());
-                area.child(
-                    canvas(
-                        move |bounds, _, cx| {
-                            if applied.replace(bounds) != bounds {
-                                let rect = wry::Rect {
-                                    position: wry::dpi::LogicalPosition::new(
-                                        f64::from(bounds.origin.x),
-                                        f64::from(bounds.origin.y),
-                                    )
-                                    .into(),
-                                    size: wry::dpi::LogicalSize::new(
-                                        f64::from(bounds.size.width),
-                                        f64::from(bounds.size.height),
-                                    )
-                                    .into(),
-                                };
-                                let _ = view.read(cx).set_bounds(rect);
-                            }
-                        },
-                        |_, _, _, _| {},
+                area.rounded(px(ui::RADIUS))
+                    // The paper is close to the light sheets: an edge.
+                    .border_1()
+                    .border_color(c.line)
+                    .bg(c.paper)
+                    // Keeps the webview's square corners inside the round ones.
+                    .p(px(2.))
+                    .child(
+                        canvas(
+                            move |bounds, _, cx| {
+                                if applied.replace(bounds) != bounds {
+                                    let rect = wry::Rect {
+                                        position: wry::dpi::LogicalPosition::new(
+                                            f64::from(bounds.origin.x),
+                                            f64::from(bounds.origin.y),
+                                        )
+                                        .into(),
+                                        size: wry::dpi::LogicalSize::new(
+                                            f64::from(bounds.size.width),
+                                            f64::from(bounds.size.height),
+                                        )
+                                        .into(),
+                                    };
+                                    let _ = view.read(cx).set_bounds(rect);
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .size_full(),
                     )
-                    .size_full(),
-                )
             }
             _ => {
                 if self.body.as_ref().is_none_or(|b| b.body.is_none()) {
@@ -464,22 +524,27 @@ impl Reader {
                         let s = self.state.read(cx);
                         s.account(t.thread.account_id).is_some_and(|a| a.signed_out)
                     });
-                    return area.child(div().p_4().child(if signed_out {
+                    return area.text_color(c.muted_fg).child(if signed_out {
                         "Sign in to this account to download this message (Ctrl+K, Sign in)"
                     } else {
                         "Loading message…"
-                    }));
+                    });
                 }
                 let settings = &self.state.read(cx).settings;
                 // Plain-text mail is often code, logs or keys: the code font
                 // (and with it "Hide secrets in code"), unless switched off.
-                let (font, size) = if settings.plain_text_mono {
+                let (family, size, columns) = if settings.plain_text_mono {
                     let code = Fonts::from_settings(settings).code();
-                    (code.family.into(), ui::TEXT_MONO)
+                    (code.family.into(), ui::TEXT_MONO, CODE_COLUMNS)
                 } else {
-                    (cx.theme().font_family.clone(), ui::TEXT_LG)
+                    (cx.theme().font_family.clone(), ui::TEXT_LG, TEXT_COLUMNS)
                 };
-                area.child(self.text.element(font, size, c.paper_fg))
+                let fonts = cx.text_system();
+                let zero = fonts
+                    .ch_advance(fonts.resolve_font(&font(family.clone())), px(size))
+                    .map_or(size * 0.6, f32::from);
+                area.max_w(ui::rem(zero * columns))
+                    .child(self.text.element(family, size, c.fg))
             }
         }
     }

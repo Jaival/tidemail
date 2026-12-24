@@ -427,7 +427,7 @@ impl Compose {
                     .gap_2()
                     .rounded(px(ui::RADIUS))
                     .border_1()
-                    .border_color(c.border)
+                    .border_color(c.line)
                     .text_size(ui::rem(ui::TEXT_SM))
                     .child(div().max_w(ui::rem(220.)).truncate().child(a.filename.clone()))
                     .child(div().text_color(c.muted_fg).child(size_text(a.size)))
@@ -1009,7 +1009,7 @@ impl Compose {
             .items_center()
             .gap_2()
             .border_b_1()
-            .border_color(c.border)
+            .border_color(c.line)
             .child(
                 div()
                     .w(ui::rem(56.))
@@ -1102,13 +1102,17 @@ impl Render for Compose {
                     .flex()
                     .flex_col()
                     // Inline the reader's column gives the width and padding.
-                    .when(!inline, |d| d.max_w(ui::rem(ui::COLUMN_MAX + 32.)).px_4().pb_4())
+                    .when(!inline, |d| {
+                        d.max_w(ui::rem(ui::COLUMN_MAX + 2. * ui::SHEET_PAD))
+                            .px(px(ui::SHEET_PAD))
+                            .pb_4()
+                    })
                     .when(inline, |d| {
                         d.px_3()
                             .pb_3()
                             .rounded(px(ui::RADIUS))
                             .border_1()
-                            .border_color(c.border)
+                            .border_color(c.line)
                     })
                     .child(
                         div()

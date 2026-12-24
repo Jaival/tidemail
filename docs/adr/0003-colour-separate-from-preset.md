@@ -29,7 +29,7 @@ want to choose colours without changing the layout (plan:
   >= 7:1, muted text >= 4.5:1, accent >= 3:1 and button text on the accent
   >= 4.5:1. Built-in themes are tested against the same rules (High contrast
   against its own).
-- **Unchanged from 0002:** the mail body stays on the light paper surface in
+- **Unchanged from 0002:** HTML mail stays on the light paper surface in
   every theme; account colours stay as they are (they mark accounts).
 - **Fonts** are a separate choice too (`uiFont`, `monoFont`, `maskSecrets`,
   `headingsUseUiFont`). The interface font replaces the body font in every
@@ -68,7 +68,7 @@ Part of the "Open mail" look (`DESIGN.md`). The user approved the set.
   unknown name.
 - **Graphite is now true grey**, with a light version. Its accent is its text
   colour, so the accent alone marks nothing: text buttons are underlined, and
-  selected text and the thumb of a switch use the muted colour. Its `selected`
+  the thumb of a switch uses the muted colour. Its `selected`
   is a fixed grey, because muted text on a tint of the white accent is 3.96:1.
 - **Five steps are worked out from every palette**, not stored in it: `window`,
   `sheet`, `raised`, `nav_selected` and `line` (`Colors` in

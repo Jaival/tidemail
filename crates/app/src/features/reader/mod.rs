@@ -36,8 +36,8 @@ use crate::{
 use host::Host;
 use text::TextBody;
 
-/// The strip's rows reach this far outside the text column, in px.
-const STRIP_INSET: f32 = 8.0;
+/// The strip's box reaches this far outside the text column, in px.
+const STRIP_INSET: f32 = 12.0;
 /// Below this window height a reply hides the message strip, in px.
 const STRIP_WITH_REPLY: f32 = 760.0;
 /// How often a running download shows its progress.
@@ -607,7 +607,12 @@ impl Render for Reader {
             .as_ref()
             .filter(|_| self.compose_here())
             .map(|(c, _)| c.clone());
-        let strip = compose.is_none() || window.viewport_size().height >= ui::rem(STRIP_WITH_REPLY).to_pixels(window.rem_size());
+        let strip = detail.messages.len() > 1
+            && (compose.is_none()
+                || window.viewport_size().height
+                    >= ui::rem(STRIP_WITH_REPLY).to_pixels(window.rem_size()));
+        // Plain text on its own scrolls down to the edge of the sheet.
+        let to_edge = !self.html_mode && compose.is_none() && detail.drafts.is_empty();
         // Header and body share one centred column (Command's reader is full width).
         div()
             .size_full()
@@ -616,7 +621,7 @@ impl Render for Reader {
             .child(
                 div()
                     .size_full()
-                    .max_w(ui::rem(ui::COLUMN_MAX + 32.))
+                    .max_w(ui::rem(ui::COLUMN_MAX + 2. * ui::SHEET_PAD))
                     .flex()
                     .flex_col()
                     .child(self.header(&detail, cx))
@@ -624,8 +629,8 @@ impl Render for Reader {
                         div()
                             .flex_1()
                             .min_h_0()
-                            .px_4()
-                            .pb_4()
+                            .px(px(ui::SHEET_PAD))
+                            .when(!to_edge, |d| d.pb_4())
                             .flex()
                             .flex_col()
                             // The message gives way to a reply, never the form.
@@ -633,7 +638,7 @@ impl Render for Reader {
                                 div()
                                     .flex_1()
                                     .min_h_0()
-                                    // Room for the strip's hover fill.
+                                    // Room for the strip's box.
                                     .mx(px(-STRIP_INSET))
                                     .px(px(STRIP_INSET))
                                     .overflow_hidden()
