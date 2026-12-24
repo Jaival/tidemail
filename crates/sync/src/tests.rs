@@ -666,6 +666,42 @@ async fn rules_missed_before_a_quit_run_at_the_next_start() {
     assert!(h.rec.new_mail.lock().unwrap().is_empty());
 }
 
+/// The reader asks once for the body of a message on screen: it comes when the
+/// connection is back, also when another opened message always fails.
+#[tokio::test(start_paused = true)]
+async fn opened_message_loads_when_the_connection_is_back() {
+    let g = FakeGmail::new();
+    let base = tidemail_db::now_ms();
+    for i in 0..10 {
+        g.add(msg(i, i, &["INBOX"], 3 * 365 * DAY_MIN + i, base));
+    }
+    let h = setup(Config { body_policy_threshold: 1, ..cfg() }, true, g);
+    until(|| count(&h.ro, "SELECT count(*) FROM messages WHERE body_state = 2") == 10).await;
+    let id = |gmail: &str| count(&h.ro, &format!("SELECT id FROM messages WHERE gmail_id = '{gmail}'"));
+    let stored = |gmail: &str| {
+        let sql = format!("SELECT count(*) FROM messages WHERE body_state = 1 AND gmail_id = '{gmail}'");
+        count(&h.ro, &sql) == 1
+    };
+    h.gmail.st().offline = true;
+    h.gmail.st().bad_message = Some("m1".into());
+    for m in ["m2", "m1", "m4"] {
+        h.engine.fetch_body(id(m));
+    }
+    // The first one tried after this is m1.
+    secs(630).await;
+    assert!(!stored("m2"));
+    h.gmail.st().offline = false;
+    secs(60).await;
+    assert!(stored("m2") && stored("m4"));
+    assert!(!stored("m1"));
+    // What is opened now does not wait for the retries.
+    h.engine.fetch_body(id("m3"));
+    secs(1).await;
+    assert!(stored("m3"));
+    h.gmail.st().bad_message = None;
+    until_long(|| stored("m1")).await;
+}
+
 /// Drafts that cannot be read do not slow down the mail, and are tried again.
 #[tokio::test(start_paused = true)]
 async fn failed_draft_import_does_not_stop_the_polls() {
@@ -830,6 +866,34 @@ async fn undo_inside_window_sends_nothing_and_restores_exactly() {
     assert_eq!(count(&h.ro, "SELECT count(*) FROM action_queue"), 0);
     secs(30).await;
     assert!(h.gmail.st().modify_calls.is_empty());
+}
+
+/// The user's label and one of the messages go from Gmail inside the undo
+/// window: undo puts back what is still there.
+#[tokio::test(start_paused = true)]
+async fn undo_works_when_a_label_or_message_went_meanwhile() {
+    let h = backfilled().await;
+    h.gmail.modify_thread("t1", &["Label_1"], &[]);
+    let t1 = thread_id(&h.ro, "t1");
+    until(|| in_label(&h.ro, t1, "u:1:Label_1")).await;
+    let ids = act(&h, &[t1], ActionKind::Archive);
+    {
+        let mut s = h.gmail.st();
+        s.user_labels.clear();
+        s.msgs.iter_mut().for_each(|m| {
+            m.labels.remove("Label_1");
+        });
+    }
+    h.gmail.delete("m4");
+    h.engine.sync_now();
+    secs(1).await;
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM labels WHERE gmail_id = 'Label_1'"), 0);
+    assert_eq!(count(&h.ro, &format!("SELECT count(*) FROM messages WHERE thread_id = {t1}")), 2);
+    h.engine.undo_action(&ids).unwrap();
+    assert!(in_label(&h.ro, t1, "INBOX"));
+    secs(20).await;
+    assert!(h.gmail.st().modify_calls.is_empty());
+    assert!(in_label(&h.ro, t1, "INBOX"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -1495,6 +1559,21 @@ async fn add_and_remove_account() {
         [],
     )
     .unwrap();
+}
+
+/// Google refused the sign-in: the account waits for minutes. A new sign-in
+/// ends the wait.
+#[tokio::test(start_paused = true)]
+async fn signing_in_again_syncs_at_once() {
+    let h = backfilled().await;
+    h.gmail.st().refused = true;
+    until(|| h.engine.status().accounts[0].state == AccountSyncState::AuthError).await;
+    secs(1000).await;
+    h.gmail.st().refused = false;
+    h.gmail.add(msg(500, 500, &["INBOX"], 0, tidemail_db::now_ms()));
+    h.engine.add_account().await.unwrap();
+    secs(1).await;
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id = 'm500'"), 1);
 }
 
 #[tokio::test(start_paused = true)]

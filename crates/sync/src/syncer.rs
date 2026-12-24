@@ -28,6 +28,9 @@ const LABEL_BATCH: usize = 500;
 /// Bodies per step: they cost three times the metadata, and a poll waits for
 /// the step to end.
 const BODY_BATCH: usize = 20;
+/// Wait after a failure; it doubles up to `MAX_WAIT`.
+const FIRST_WAIT: Duration = Duration::from_secs(5);
+const MAX_WAIT: Duration = Duration::from_secs(300);
 /// Longest wait while offline. A try without a connection costs no quota, and
 /// new mail must come soon after the connection is back.
 const OFFLINE_WAIT: Duration = Duration::from_secs(30);
@@ -125,22 +128,22 @@ pub async fn run_account(inner: Arc<Inner>, account_id: i64) {
         arrived: BTreeSet::new(),
         next_draft: None,
     };
-    let mut backoff = Duration::from_secs(5);
+    let mut backoff = FIRST_WAIT;
     loop {
         match a.step().await {
             Ok(Step::More) => {
                 inner.set_state(account_id, AccountSyncState::Syncing);
-                backoff = Duration::from_secs(5);
+                backoff = FIRST_WAIT;
                 tokio::task::yield_now().await;
             }
             Ok(Step::Background) => {
                 inner.set_state(account_id, AccountSyncState::Idle);
-                backoff = Duration::from_secs(5);
+                backoff = FIRST_WAIT;
                 tokio::task::yield_now().await;
             }
             Ok(Step::Idle) => {
                 inner.set_state(account_id, AccountSyncState::Idle);
-                backoff = Duration::from_secs(5);
+                backoff = FIRST_WAIT;
                 let mut next = a.last_poll.map_or(Duration::ZERO, |t| {
                     inner.cfg.poll_interval.saturating_sub(t.elapsed())
                 });
@@ -169,7 +172,7 @@ pub async fn run_account(inner: Arc<Inner>, account_id: i64) {
                     _ = tokio::time::sleep(wait) => {}
                     _ = a.wake.notified() => {}
                 }
-                backoff = (backoff * 2).min(Duration::from_secs(300));
+                backoff = (backoff * 2).min(MAX_WAIT);
             }
         }
     }
@@ -962,8 +965,11 @@ pub(crate) async fn inline_blobs(api: &dyn GmailApi, m: &RemoteMessage) -> HashM
     out
 }
 
-/// Prefetch worker: bodies for opened-next messages, bounded queue.
-pub async fn prefetch_loop(inner: Arc<Inner>, mut rx: mpsc::Receiver<i64>) {
+/// Worker that fetches the bodies of the messages `rx` names. With `retry` a
+/// body that fails is tried again until it is stored, else it is dropped. The
+/// opened messages need that: the reader asks once and shows "Loading
+/// message…" until the body is there.
+pub async fn body_loop(inner: Arc<Inner>, mut rx: mpsc::Receiver<i64>, retry: bool) {
     let db: Db = match tidemail_db::open(&inner.db_path) {
         Ok(c) => Arc::new(Mutex::new(c)),
         Err(e) => {
@@ -971,18 +977,49 @@ pub async fn prefetch_loop(inner: Arc<Inner>, mut rx: mpsc::Receiver<i64>) {
             return;
         }
     };
-    while let Some(first) = rx.recv().await {
-        let mut ids = vec![first];
-        while ids.len() < BATCH {
-            match rx.try_recv() {
-                Ok(id) => ids.push(id),
-                Err(_) => break,
+    // When to try again, and the wait after the next failure. Each message has
+    // its own: one that always fails must not hold up the others.
+    let mut failed: HashMap<i64, (Instant, Duration)> = HashMap::new();
+    loop {
+        let next = failed.iter().map(|(id, (at, _))| (*at, *id)).min();
+        let ids = tokio::select! {
+            // What the user opens now goes before the retries.
+            biased;
+            ids = next_ids(&mut rx) => match ids {
+                Some(ids) => ids,
+                None => return,
+            },
+            Some(id) = async {
+                let (at, id) = next?;
+                tokio::time::sleep_until(at).await;
+                Some(id)
+            } => vec![id],
+        };
+        match prefetch(&inner, &db, &ids).await {
+            Ok(()) => failed.retain(|id, _| !ids.contains(id)),
+            Err(e) => {
+                eprintln!("tidemail-sync: prefetch: {e}");
+                for id in ids.into_iter().filter(|_| retry) {
+                    let backoff = failed.get(&id).map_or(FIRST_WAIT, |(_, wait)| *wait);
+                    let again = Instant::now() + after_error(&e, backoff).1;
+                    failed.insert(id, (again, (backoff * 2).min(MAX_WAIT)));
+                }
             }
         }
-        if let Err(e) = prefetch(&inner, &db, &ids).await {
-            eprintln!("tidemail-sync: prefetch: {e}");
+    }
+}
+
+/// Waits for an id and takes the ones that came with it. `None`: the engine
+/// is gone.
+async fn next_ids(rx: &mut mpsc::Receiver<i64>) -> Option<Vec<i64>> {
+    let mut ids = vec![rx.recv().await?];
+    while ids.len() < BATCH {
+        match rx.try_recv() {
+            Ok(id) => ids.push(id),
+            Err(_) => break,
         }
     }
+    Some(ids)
 }
 
 async fn prefetch(inner: &Inner, db: &Db, ids: &[i64]) -> Result<()> {

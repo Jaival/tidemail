@@ -37,6 +37,10 @@ pub struct FakeState {
     pub floor: u64,
     pub page_size: usize,
     pub offline: bool,
+    /// Google refuses the sign-in (the token was revoked).
+    pub refused: bool,
+    /// `get_messages` fails when it asks for this message.
+    pub bad_message: Option<String>,
     /// Go offline after this many more `get_messages` calls.
     pub offline_after_gets: Option<usize>,
     pub fail_modify: Option<ApiError>,
@@ -97,6 +101,8 @@ impl FakeGmail {
             floor: 0,
             page_size: 40,
             offline: false,
+            refused: false,
+            bad_message: None,
             offline_after_gets: None,
             fail_modify: None,
             fail_drafts_list: None,
@@ -246,6 +252,8 @@ impl FakeGmail {
     fn check_online(s: &FakeState) -> ApiResult<()> {
         if s.offline {
             Err(ApiError::Offline("fake offline".into()))
+        } else if s.refused {
+            Err(ApiError::Auth("fake refusal".into()))
         } else {
             Ok(())
         }
@@ -342,6 +350,9 @@ impl GmailApi for FakeGmail {
                 return Err(ApiError::Offline("dropped".into()));
             }
             s.offline_after_gets = Some(n - 1);
+        }
+        if s.bad_message.as_ref().is_some_and(|b| ids.contains(b)) {
+            return Err(ApiError::Other("cannot read this message".into()));
         }
         Ok(ids
             .iter()
