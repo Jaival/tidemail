@@ -75,6 +75,28 @@ pub fn icon_button_in(
         .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
 }
 
+/// A small icon button inside a line (close, remove): the box and the icon in
+/// px at 100 %.
+pub fn small_icon_button(
+    id: impl Into<ElementId>,
+    path: &'static str,
+    size: f32,
+    icon_size: f32,
+    c: &Colors,
+) -> Stateful<Div> {
+    let hover = c.hover;
+    div()
+        .id(id)
+        .size(rem(size))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(RADIUS_SM))
+        .cursor_pointer()
+        .hover(move |d| d.bg(hover))
+        .child(icon(path, icon_size, c.muted_fg))
+}
+
 /// A key as a small box.
 pub fn key(k: &'static str, c: &Colors) -> Div {
     div()
@@ -209,6 +231,25 @@ pub fn button(
                 .hover(|s| s.bg(c.hover))
         })
         .child(label.into())
+}
+
+/// A word in the accent colour that is a button, inside a line of text. The
+/// caller may add a [`key_hint`].
+pub fn text_button(id: impl Into<ElementId>, label: &'static str, c: &Colors) -> Stateful<Div> {
+    let hover = c.hover;
+    div()
+        .id(id)
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_1()
+        .px_1()
+        .rounded(px(RADIUS_SM))
+        .cursor_pointer()
+        .hover(move |d| d.bg(hover))
+        .text_color(c.accent)
+        .font_weight(FontWeight::MEDIUM)
+        .child(label)
 }
 
 /// The box of an overlay: a column with a border and a shadow. The caller sets

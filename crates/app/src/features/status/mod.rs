@@ -141,15 +141,9 @@ pub fn line(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
             Fix::RetryActions | Fix::DismissActions => actions.clone(),
             Fix::SignIn => Vec::new(),
         };
-        div()
-            .id(id)
-            .flex_none()
-            .px_1()
-            .rounded(px(ui::RADIUS_SM))
-            .cursor_pointer()
-            .text_color(c.accent)
-            .hover(|d| d.bg(c.hover))
-            .child(label)
+        ui::text_button(id, label, c)
+            // Not stronger than the status text beside it.
+            .font_weight(FontWeight::NORMAL)
             .on_click(move |_, _, cx| {
                 if let (Fix::EditSend, Some(&id)) = (fix, ids.first()) {
                     state.update(cx, |s, cx| s.take_back_send(id, cx));

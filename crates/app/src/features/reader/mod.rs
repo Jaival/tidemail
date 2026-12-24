@@ -730,18 +730,7 @@ impl Reader {
             .child(ui::icon("icons/tide-project.svg", 14., c.muted_fg))
             .child(div().text_color(c.muted_fg).child(format!("Add to {}?", s.project)))
             .child(
-                div()
-                    .id("suggest-add")
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .px_1()
-                    .rounded(px(ui::RADIUS_SM))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(c.hover))
-                    .text_color(c.accent)
-                    .font_weight(FontWeight::MEDIUM)
-                    .child("Add")
+                ui::text_button("suggest-add", "Add", &c)
                     .child(ui::key_hint(&["p"], "", cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.suggestion = None;
@@ -752,19 +741,10 @@ impl Reader {
                     })),
             )
             .child(
-                div()
-                    .id("suggest-off")
-                    .size(ui::rem(20.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(ui::RADIUS_SM))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(c.hover))
+                ui::small_icon_button("suggest-off", "icons/tide-close.svg", 20., 12., &c)
                     .tooltip(|window, cx| {
                         Tooltip::new("No more suggestions for this sender").build(window, cx)
                     })
-                    .child(ui::icon("icons/tide-close.svg", 12., c.muted_fg))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.suggestion = None;
                         let email = email.clone();
