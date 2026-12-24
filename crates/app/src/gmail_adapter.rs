@@ -31,6 +31,9 @@ const BATCH_PARTS: usize = 10;
 fn map_err(e: gm::Error) -> ApiError {
     match e {
         gm::Error::Http(e) => ApiError::Offline(e.to_string()),
+        // Also a server error of the token page: like a lost connection, it
+        // goes over, and signing in again does not help.
+        gm::Error::Token(_) => ApiError::Offline(e.to_string()),
         gm::Error::AuthExpired | gm::Error::Auth(_) => ApiError::Auth(e.to_string()),
         gm::Error::NoAccess(e) => ApiError::NoAccess(e),
         gm::Error::HistoryExpired => ApiError::HistoryExpired,
@@ -546,6 +549,12 @@ impl GmailProvider for Provider {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn send_without_an_access_token_did_not_go_out() {
+        let e = map_send_err(gm::Error::Token("503".into()));
+        assert!(matches!(e, ApiError::Offline(_)), "{e}");
+    }
 
     #[test]
     fn snippet_entities_are_decoded() {

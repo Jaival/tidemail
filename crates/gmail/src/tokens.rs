@@ -88,6 +88,8 @@ impl TokenSource {
         }
     }
 
+    /// `Error::Token` when Google cannot answer now; `AuthExpired` and `Auth`
+    /// only when it refuses.
     pub async fn access_token(&self) -> Result<String, Error> {
         let mut cache = self.cache.lock().await;
         if let Some((token, expires)) = cache.as_ref() {
@@ -96,6 +98,7 @@ impl TokenSource {
             }
         }
         let refresh = self.store.get(&self.email)?.ok_or(Error::AuthExpired)?;
+        let not_now = |e: reqwest::Error| Error::Token(e.to_string());
         let resp = self
             .http
             .post(&self.token_url)
@@ -106,10 +109,14 @@ impl TokenSource {
                 ("client_secret", self.config.client_secret.as_str()),
             ])
             .send()
-            .await?;
+            .await
+            .map_err(not_now)?;
         let status = resp.status();
+        if status.is_server_error() || status.as_u16() == 429 {
+            return Err(Error::Token(status.to_string()));
+        }
         if !status.is_success() {
-            let body = resp.text().await?;
+            let body = resp.text().await.map_err(not_now)?;
             // `invalid_grant` = revoked, expired or deleted refresh token.
             if status.as_u16() == 400 || status.as_u16() == 401 {
                 if let Ok(e) = serde_json::from_str::<OAuthError>(&body) {
@@ -120,7 +127,7 @@ impl TokenSource {
             }
             return Err(Error::Auth(format!("token refresh {status}: {body}")));
         }
-        let r: RefreshResponse = resp.json().await.map_err(|e| Error::Parse(e.to_string()))?;
+        let r: RefreshResponse = resp.json().await.map_err(not_now)?;
         *cache = Some((
             r.access_token.clone(),
             Instant::now() + Duration::from_secs(r.expires_in),

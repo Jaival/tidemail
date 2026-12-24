@@ -128,12 +128,15 @@ pub fn insert_message(conn: &Connection, m: &NewMessage) -> Result<i64> {
     Ok(conn.last_insert_rowid())
 }
 
-/// Replace the label set of a message. Call `recompute_thread` afterwards.
+/// Replace the label set of a message. Labels that are gone are left out (an
+/// undo can hold one that Gmail deleted since). Call `recompute_thread`
+/// afterwards.
 pub fn set_message_labels(conn: &Connection, message_id: i64, label_ids: &[i64]) -> Result<()> {
     conn.prepare_cached("DELETE FROM message_labels WHERE message_id = ?1")?
         .execute([message_id])?;
     let mut st = conn.prepare_cached(
-        "INSERT OR IGNORE INTO message_labels (message_id, label_id) VALUES (?1, ?2)",
+        "INSERT OR IGNORE INTO message_labels (message_id, label_id) \
+         SELECT ?1, id FROM labels WHERE id = ?2",
     )?;
     for l in label_ids {
         st.execute([message_id, *l])?;

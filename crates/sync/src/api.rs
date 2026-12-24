@@ -6,7 +6,8 @@
 //! Contract for implementers:
 //! - Retry 429 / 403 `rateLimitExceeded` inside the adapter (quota is 250
 //!   units/user/s) and only return `ApiError::RateLimited` when giving up.
-//! - Return `ApiError::Offline` for transport errors, `ApiError::Auth` for
+//! - Return `ApiError::Offline` for transport errors and when Google gives no
+//!   access token for now (nothing was sent then), `ApiError::Auth` for
 //!   401 / revoked tokens, `ApiError::HistoryExpired` for 404 on `history.list`,
 //!   `ApiError::NotFound` for 404 on `drafts.update` / `drafts.send` and on
 //!   the `threads.*` calls.
