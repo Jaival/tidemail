@@ -1,7 +1,7 @@
 //! Mail rendering: HTML sanitizing at ingest, `cid:` image lookup,
 //! attachment files with Mark-of-the-Web.
 //!
-//! `sanitize` runs ammonia at ingest (`SANITIZER_VERSION` 2); see its docs for the rules.
+//! `sanitize` runs ammonia at ingest; see its docs for the rules.
 //! `save_attachment_in` is called by the sync engine after a download.
 
 pub mod outgoing;
@@ -10,8 +10,9 @@ use std::path::{Path, PathBuf};
 
 use tidemail_db::rusqlite::{params, Connection, OptionalExtension};
 
-/// Bump on every sanitizer change; a background job re-sanitizes old rows.
-pub const SANITIZER_VERSION: u32 = 2;
+/// Bump on every change to the sanitizer or to what is stored from a fetched
+/// message; a background job fetches and stores old rows again.
+pub const SANITIZER_VERSION: u32 = 3;
 
 /// Custom URI scheme for inline images, registered by the app crate.
 pub const CID_SCHEME: &str = "tidemail-cid";
@@ -55,16 +56,13 @@ pub fn sanitize(html: &str, message_id: i64) -> String {
             if !matches!((element, attribute), ("img" | "a", "src" | "href")) {
                 return Some(value.into());
             }
-            let scheme = value
-                .split_once(':')
-                .map(|(s, _)| s.trim().to_ascii_lowercase());
-            match (element, scheme.as_deref()) {
-                ("img", Some("cid")) => {
-                    let cid = &value.trim_start()[4..];
-                    Some(format!("{CID_ORIGIN}/{message_id}/{}", percent_encode(cid)).into())
+            let (scheme, rest) = value.split_once(':').unwrap_or(("", value));
+            match (element, scheme.trim().to_ascii_lowercase().as_str()) {
+                ("img", "cid") => {
+                    Some(format!("{CID_ORIGIN}/{message_id}/{}", percent_encode(rest)).into())
                 }
                 ("img", _) => Some(value.into()),
-                (_, Some("cid" | "data")) => None,
+                (_, "cid" | "data") => None,
                 _ => Some(value.into()),
             }
         });
@@ -127,10 +125,11 @@ pub fn html_to_text(html: &str) -> String {
             i = close;
         } else {
             let next = lower[i..].find('<').map_or(bytes.len(), |p| i + p);
-            out.push_str(&decode_entities(&html[i..next]));
+            out.push_str(&html[i..next]);
             i = next;
         }
     }
+    let out = decode_entities(&out);
     // collapse runs of blank space
     let mut text = String::with_capacity(out.len());
     let mut blank = 0;
@@ -152,12 +151,15 @@ pub fn html_to_text(html: &str) -> String {
     text.trim().to_owned()
 }
 
-fn decode_entities(s: &str) -> String {
-    s.replace("&nbsp;", " ")
+/// Decode character references in text without tags. The HTML parser knows all
+/// of them; it writes back only the four that it must escape.
+fn decode_entities(text: &str) -> String {
+    ammonia::Builder::empty()
+        .clean(text)
+        .to_string()
+        .replace("&nbsp;", " ")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
         .replace("&amp;", "&")
 }
 
@@ -262,6 +264,14 @@ mod tests {
     }
 
     #[test]
+    fn text_has_no_character_references() {
+        let t = html_to_text(
+            "<p>We&rsquo;re &#8217;here&#x27; &uuml;ber &euro;5 &mdash; caf&eacute;&hellip; &#146; AT&T &quot;R&amp;D&quot;</p><p>&amp;lt;b&amp;gt; &lt;i&gt;</p>",
+        );
+        assert_eq!(t, "We\u{2019}re \u{2019}here' über €5 — café… \u{2019} AT&T \"R&D\"\n\n&lt;b&gt; <i>");
+    }
+
+    #[test]
     fn sanitize_removes_script() {
         let s = sanitize("<p onclick=x>Hi</p><script>alert(1)</script>", 1);
         assert!(!s.contains("script") && !s.contains("onclick"));
@@ -310,6 +320,11 @@ mod tests {
         assert!(s.contains("src=\"http://tidemail-cid.localhost/42/image001.png%4001DA0001\""), "{s}");
         assert!(s.contains("/42/a%20b\""), "{s}");
         assert!(!s.contains("cid:"), "{s}");
+        // A space before the colon can be longer than one byte.
+        for src in ["cid&nbsp;:x", "cid&emsp;:x", "&emsp;cid:x", "cid :x"] {
+            let s = sanitize(&format!("<img src=\"{src}\">"), 42);
+            assert!(s.contains("/42/x\""), "{src}: {s}");
+        }
     }
 
     #[test]

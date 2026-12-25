@@ -95,6 +95,7 @@ pub struct RemoteAttachment {
     pub size: u32,
     /// Without angle brackets.
     pub content_id: Option<String>,
+    /// Shown in the HTML, not in the attachment list.
     pub is_inline: bool,
     /// Part bytes when Gmail returned them inline.
     pub data: Option<Vec<u8>>,
