@@ -170,7 +170,7 @@ impl Shell {
             cx.background_executor().timer(status::SEND_TICK).await;
             let tick = this.update(cx, |this, cx| {
                 age += status::SEND_TICK;
-                if age >= status::TICK || this.state.read(cx).status.pending_sends > 0 {
+                if age >= status::TICK || !this.state.read(cx).status.sends.is_empty() {
                     age = std::time::Duration::ZERO;
                     cx.notify();
                 }

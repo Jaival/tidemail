@@ -191,7 +191,7 @@ fn main() {
 
             let tray = match tray::install(tx.clone()) {
                 Ok((icon, quit)) => {
-                    quit.set_text(tray::quit_text(state.read(cx).status.pending_sends));
+                    quit.set_text(tray::quit_text(state.read(cx).status.sends.len()));
                     Some((icon, quit))
                 }
                 Err(e) => {
@@ -216,7 +216,7 @@ fn main() {
                         }
                         AppEvent::StatusChanged(status) => {
                             if let Some((_, quit)) = &tray {
-                                quit.set_text(tray::quit_text(status.pending_sends));
+                                quit.set_text(tray::quit_text(status.sends.len()));
                             }
                             state.update(cx, |s, cx| s.on_status(status, cx))
                         }

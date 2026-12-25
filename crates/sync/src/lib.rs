@@ -33,7 +33,7 @@ use std::time::Duration;
 
 use tidemail_db::rusqlite::{params, Connection, OptionalExtension};
 use tidemail_db::types::{
-    Account, AccountSync, AccountSyncState, ActionRequest, ActionTicket, Backfill, FailedAction,
+    Account, AccountSync, AccountSyncState, ActionRequest, ActionTicket, Backfill,
     OutgoingAttachment, OutgoingMail, ReplySource, SendTicket, SyncError, SyncStatus,
 };
 use tokio::runtime::{Handle, Runtime};
@@ -173,6 +173,16 @@ async fn revoked(revoke: Option<Revoke>) -> bool {
     }
 }
 
+/// What the sync loop of an account tells the status.
+#[derive(Clone, Default)]
+pub(crate) struct Check {
+    /// Next poll or retry (epoch ms).
+    pub next: i64,
+    /// First error since the last good poll (epoch ms).
+    pub failing_since: Option<i64>,
+    pub last_error: Option<SyncError>,
+}
+
 pub(crate) struct Inner {
     pub db_path: PathBuf,
     pub notifier: Arc<dyn Notifier>,
@@ -182,12 +192,13 @@ pub(crate) struct Inner {
     /// Foreground connection (Engine methods).
     pub fg: Mutex<Connection>,
     pub states: Mutex<HashMap<i64, AccountSyncState>>,
-    /// Per account: next poll or retry (epoch ms), and the last error.
-    pub checks: Mutex<HashMap<i64, (i64, Option<SyncError>)>>,
+    pub checks: Mutex<HashMap<i64, Check>>,
     /// Accounts to poll without waiting for `Config::poll_interval`.
     pub poll_now: Mutex<HashSet<i64>>,
-    /// 0..=99 while a message uploads.
-    pub send_percent: Mutex<Option<u8>>,
+    /// Outbox id and 0..=99 while a message uploads.
+    pub send_percent: Mutex<Option<(i64, u8)>>,
+    /// `created_at` of the newest request (`actions::request_time`).
+    pub last_request: Mutex<i64>,
     pub sender_wake: Notify,
     pub outbox_wake: Notify,
     pub account_wake: Mutex<HashMap<i64, Arc<Notify>>>,
@@ -267,6 +278,7 @@ impl Engine {
             checks: Mutex::default(),
             poll_now: Mutex::default(),
             send_percent: Mutex::default(),
+            last_request: Mutex::default(),
             sender_wake: Notify::new(),
             outbox_wake: Notify::new(),
             account_wake: Mutex::default(),
@@ -379,10 +391,11 @@ impl Engine {
         self.inner.status()
     }
 
-    /// Check every syncing account now, also one that waits after an error.
-    pub fn sync_now(&self) {
+    /// Check an account now, also one that waits after an error. `None`:
+    /// every syncing account.
+    pub fn sync_now(&self, account_id: Option<i64>) {
         let ids: Vec<i64> = self.inner.tasks.lock().expect("lock").keys().copied().collect();
-        for id in ids {
+        for id in ids.into_iter().filter(|id| account_id.is_none_or(|a| a == *id)) {
             self.inner.poll_now.lock().expect("lock").insert(id);
             self.inner.set_state(id, AccountSyncState::Syncing);
             self.inner.account_wake(id).notify_one();
@@ -624,6 +637,12 @@ impl Inner {
         }
     }
 
+    /// The account does not sync any more.
+    fn forget_sync(&self, account_id: i64) {
+        self.states.lock().expect("lock").remove(&account_id);
+        self.checks.lock().expect("lock").remove(&account_id);
+    }
+
     /// Wider than the default window (30 days of slack: the first sync of a
     /// big mailbox can run for days).
     pub fn is_wider_window(&self, from: Option<i64>, now: i64) -> bool {
@@ -649,7 +668,7 @@ impl Inner {
                     "SELECT a.id, s.last_sync_at, s.sync_from, \
                      s.account_id IS NOT NULL AND s.backfill_cursor IS NOT 'done' \
                      AND NOT a.signed_out, \
-                     s.messages_total \
+                     s.messages_total, a.signed_out \
                      FROM accounts a LEFT JOIN sync_state s ON s.account_id = a.id \
                      ORDER BY a.sort_order, a.id",
                 )?
@@ -660,12 +679,15 @@ impl Inner {
                         r.get::<_, Option<i64>>(2)?,
                         r.get::<_, bool>(3)?,
                         r.get::<_, Option<i64>>(4)?,
+                        r.get::<_, bool>(5)?,
                     ))
                 })?
                 .collect::<std::result::Result<Vec<_>, _>>()?;
             let now = self.clock.now_ms();
             let mut accounts = Vec::with_capacity(rows.len());
-            for (id, last, from, running, total) in rows {
+            // Of the accounts that sync: since when each has no connection.
+            let mut offline = Vec::new();
+            for (id, last, from, running, total, signed_out) in rows {
                 let percent = match (running, from) {
                     (false, _) => None,
                     // A window: how far back (newest first) the stored mail reaches.
@@ -699,13 +721,16 @@ impl Inner {
                          AND NOT (SELECT signed_out FROM accounts WHERE id = ?1)",
                     )?
                     .query_row([id], |r| r.get(0))?;
-                let (next_check_at, last_error) = match checks.get(&id) {
-                    Some((at, error)) => (Some(*at), error.clone()),
-                    None => (None, None),
-                };
+                let check = checks.get(&id);
+                let next_check_at = check.map(|c| c.next);
+                let Check { failing_since, last_error, .. } = check.cloned().unwrap_or_default();
+                let state = states.get(&id).copied().unwrap_or(AccountSyncState::Idle);
+                if !signed_out {
+                    offline.push(failing_since.filter(|_| state == AccountSyncState::Offline));
+                }
                 accounts.push(AccountSync {
                     account_id: id,
-                    state: states.get(&id).copied().unwrap_or(AccountSyncState::Idle),
+                    state,
                     last_sync_at: last,
                     sync_from: from,
                     backfill: percent.map(|p| Backfill {
@@ -714,47 +739,19 @@ impl Inner {
                     }),
                     bodies_left,
                     next_check_at,
+                    failing_since,
                     last_error,
                 });
             }
-            let pending: u32 = conn
-                .prepare_cached("SELECT count(*) FROM action_queue WHERE failed = 0")?
-                .query_row([], |r| r.get(0))?;
-            let failed_actions = conn
-                .prepare_cached(
-                    "SELECT id, thread_id, payload_json, COALESCE(last_error, '') \
-                     FROM action_queue WHERE failed = 1 ORDER BY id",
-                )?
-                .query_map([], |r| {
-                    Ok((
-                        r.get::<_, i64>(0)?,
-                        r.get::<_, i64>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                    ))
-                })?
-                .collect::<std::result::Result<Vec<_>, _>>()?
-                .into_iter()
-                .filter_map(|(id, thread_id, json, error)| {
-                    let p: actions::Payload = serde_json::from_str(&json).ok()?;
-                    Some(FailedAction {
-                        id,
-                        thread_id,
-                        kind: p.kind,
-                        error,
-                    })
-                })
-                .collect();
-            let (pending_sends, queued_offline, next_send_at, failed_sends) = outbox::status(&conn)?;
+            // The last one that lost its connection counts.
+            let offline_since = offline.into_iter().collect::<Option<Vec<i64>>>();
             Ok(SyncStatus {
                 accounts,
-                pending_actions: pending,
-                failed_actions,
-                pending_sends,
-                queued_offline,
-                next_send_at,
-                send_percent,
-                failed_sends,
+                offline_since: offline_since.and_then(|since| since.into_iter().max()),
+                actions: actions::running(&conn, now, &self.recent.lock().expect("lock"))?,
+                failed_actions: actions::failed(&conn)?,
+                sends: outbox::running(&conn, send_percent)?,
+                failed_sends: outbox::failed(&conn)?,
             })
         };
         q().unwrap_or_else(|e| {
@@ -893,7 +890,7 @@ impl Inner {
             }
         };
         tidemail_db::write::set_signed_out(&self.fg(), account_id, true)?;
-        self.states.lock().expect("lock").remove(&account_id);
+        self.forget_sync(account_id);
         let unsent: Vec<i64> = {
             let conn = self.fg();
             let mut st = conn.prepare_cached(
@@ -944,7 +941,7 @@ impl Inner {
             tx.commit()?;
             self.sweep_files(&conn);
         }
-        self.states.lock().expect("lock").remove(&account_id);
+        self.forget_sync(account_id);
         self.notifier.data_changed(vec![], vec![]);
         self.notifier.status_changed(self.status());
         Ok(revoke)

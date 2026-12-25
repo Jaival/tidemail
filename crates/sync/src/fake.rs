@@ -43,6 +43,8 @@ pub struct FakeState {
     pub bad_message: Option<String>,
     /// Go offline after this many more `get_messages` calls.
     pub offline_after_gets: Option<usize>,
+    /// Go offline after this many `threads_trash` calls in total.
+    pub offline_after_trash: Option<usize>,
     pub fail_modify: Option<ApiError>,
     pub fail_drafts_list: Option<ApiError>,
     /// `threads_modify` fails for this thread only, `messages_modify` for any
@@ -104,6 +106,7 @@ impl FakeGmail {
             refused: false,
             bad_message: None,
             offline_after_gets: None,
+            offline_after_trash: None,
             fail_modify: None,
             fail_drafts_list: None,
             bad_thread: None,
@@ -538,6 +541,8 @@ impl GmailApi for FakeGmail {
         Self::check_online(&self.st())?;
         self.st().other_calls.push(format!("trash {thread_id}"));
         self.modify_thread(thread_id, &["TRASH"], &["INBOX"]);
+        let mut s = self.st();
+        s.offline |= s.offline_after_trash.is_some_and(|n| s.other_calls.len() >= n);
         Ok(())
     }
 

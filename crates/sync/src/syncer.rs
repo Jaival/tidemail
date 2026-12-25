@@ -160,12 +160,13 @@ pub async fn run_account(inner: Arc<Inner>, account_id: i64) {
                 let (state, wait) = after_error(&e, backoff);
                 eprintln!("tidemail-sync: account {account_id}: {e}");
                 let at = inner.clock.now_ms();
-                let error = SyncError { text: error_text(&e), at };
-                inner
-                    .checks
-                    .lock()
-                    .expect("lock")
-                    .insert(account_id, (at + wait.as_millis() as i64, Some(error)));
+                {
+                    let mut checks = inner.checks.lock().expect("lock");
+                    let check = checks.entry(account_id).or_default();
+                    check.next = at + wait.as_millis() as i64;
+                    check.failing_since.get_or_insert(at);
+                    check.last_error = Some(SyncError { text: error_text(&e), at });
+                }
                 inner.set_state(account_id, state);
                 inner.notifier.status_changed(inner.status());
                 tokio::select! {
@@ -320,7 +321,12 @@ impl AccountLoop {
             params![self.id, now],
         )?;
         let next = now + self.cfg().poll_interval.as_millis() as i64;
-        self.inner.checks.lock().expect("lock").entry(self.id).or_default().0 = next;
+        {
+            let mut checks = self.inner.checks.lock().expect("lock");
+            let check = checks.entry(self.id).or_default();
+            check.next = next;
+            check.failing_since = None;
+        }
         self.inner.notifier.status_changed(self.inner.status());
         Ok(())
     }
@@ -341,7 +347,7 @@ impl AccountLoop {
                 eprintln!("tidemail-sync: account {}: draft import: {e}", self.id);
                 self.import_after = Some(Instant::now() + IMPORT_RETRY);
                 let error = SyncError { text: error_text(&e), at: inner.clock.now_ms() };
-                inner.checks.lock().expect("lock").entry(self.id).or_default().1 = Some(error);
+                inner.checks.lock().expect("lock").entry(self.id).or_default().last_error = Some(error);
                 inner.notifier.status_changed(inner.status());
             }
         }

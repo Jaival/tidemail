@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tidemail_db::rusqlite::Connection;
-use tidemail_db::types::{AccountSyncState, ActionKind, ActionRequest, SyncStatus};
+use tidemail_db::types::{AccountSyncState, ActionKind, ActionRequest, OutgoingMail, SyncStatus};
 use tidemail_db::write::{self, NewAccount};
 use tokio::runtime::Handle;
 
@@ -174,6 +174,11 @@ fn mime_parts(raw: &str) -> (String, String) {
         .collect();
     assert_eq!(parts.len(), 2, "{raw}");
     (parts[0].clone(), parts[1].replace("\r\n", "\n"))
+}
+
+/// Threads that Gmail does not have yet.
+fn pending(s: &SyncStatus) -> u32 {
+    s.actions.iter().map(|a| a.threads).sum()
 }
 
 fn count(c: &Connection, sql: &str) -> i64 {
@@ -532,14 +537,17 @@ async fn sync_now_ends_the_wait_after_an_error_and_the_error_stays_listed() {
     assert_eq!(a.bodies_left, 0);
     h.gmail.st().offline = false;
     h.gmail.add(msg(500, 500, &["INBOX"], 0, tidemail_db::now_ms()));
-    h.engine.sync_now();
+    h.engine.sync_now(Some(a.account_id + 1));
+    secs(1).await;
+    assert_eq!(account().state, AccountSyncState::Offline, "another account was asked");
+    h.engine.sync_now(Some(a.account_id));
     secs(1).await;
     assert_eq!(count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id = 'm500'"), 1);
     assert!(account().last_error.is_some());
 
     // Within the poll interval it polls at once too.
     h.gmail.add(msg(501, 501, &["INBOX"], 0, tidemail_db::now_ms()));
-    h.engine.sync_now();
+    h.engine.sync_now(None);
     secs(1).await;
     assert_eq!(count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id = 'm501'"), 1);
 }
@@ -853,7 +861,7 @@ async fn action_applies_locally_then_sends_after_undo_window() {
         .unwrap();
     assert_eq!(ticket.action_ids.len(), 1);
     assert!(!in_label(&h.ro, t, "INBOX"));
-    assert_eq!(h.engine.status().pending_actions, 1);
+    assert_eq!(pending(&h.engine.status()), 1);
     let due: i64 =
         h.ro.query_row(
             "SELECT next_attempt_at - created_at FROM action_queue",
@@ -878,7 +886,7 @@ async fn action_applies_locally_then_sends_after_undo_window() {
         (&calls[0].1[..], &calls[0].2, &calls[0].3),
         ("t1", &vec![], &vec!["INBOX".to_owned()])
     );
-    assert_eq!(h.engine.status().pending_actions, 0);
+    assert_eq!(pending(&h.engine.status()), 0);
 }
 
 #[tokio::test(start_paused = true)]
@@ -936,7 +944,7 @@ async fn undo_works_when_a_label_or_message_went_meanwhile() {
         });
     }
     h.gmail.delete("m4");
-    h.engine.sync_now();
+    h.engine.sync_now(None);
     secs(1).await;
     assert_eq!(count(&h.ro, "SELECT count(*) FROM labels WHERE gmail_id = 'Label_1'"), 0);
     assert_eq!(count(&h.ro, &format!("SELECT count(*) FROM messages WHERE thread_id = {t1}")), 2);
@@ -1029,7 +1037,7 @@ async fn failing_action_backs_off_then_fails_and_gmail_state_returns() {
     assert!(gaps[2] >= 2 * gaps[0], "exponential: {gaps:?}");
 
     let st = h.engine.status();
-    assert_eq!(st.pending_actions, 0);
+    assert_eq!(pending(&st), 0);
     assert_eq!(st.failed_actions.len(), 1);
     assert_eq!(st.failed_actions[0].id, ticket.action_ids[0]);
     assert_eq!(st.failed_actions[0].error, "boom");
@@ -1061,7 +1069,7 @@ async fn action_on_a_thread_gone_from_gmail_is_dropped_and_the_thread_goes() {
         .unwrap();
     secs(7).await;
     let st = h.engine.status();
-    assert_eq!((st.pending_actions, st.failed_actions.len()), (0, 0));
+    assert_eq!((pending(&st), st.failed_actions.len()), (0, 0));
     assert_eq!(h.gmail.st().modify_calls.len(), 1);
     until(|| count(&h.ro, "SELECT count(*) FROM threads WHERE gmail_id = 't0'") == 0).await;
 }
@@ -1100,11 +1108,87 @@ async fn offline_actions_wait_without_using_attempts() {
         h.ro.query_row("SELECT attempts FROM action_queue", [], |r| r.get(0))
             .unwrap();
     assert_eq!(attempts, 0);
-    assert_eq!(h.engine.status().pending_actions, 1);
+    assert_eq!(pending(&h.engine.status()), 1);
     h.gmail.st().offline = false;
     secs(70).await;
-    assert_eq!(h.engine.status().pending_actions, 0);
+    assert_eq!(pending(&h.engine.status()), 0);
     assert!(h.gmail.labels_of("t1").contains("STARRED"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn offline_since_is_the_start_of_the_outage() {
+    let h = backfilled().await;
+    let account = || h.engine.status().accounts[0].clone();
+    // An error of the first good minutes is not an outage.
+    assert_eq!((h.engine.status().offline_since, account().failing_since), (None, None));
+    h.gmail.st().offline = true;
+    until(|| h.engine.status().offline_since.is_some()).await;
+    let since = h.engine.status().offline_since;
+    assert_eq!(account().failing_since, since);
+    secs(300).await; // many more tries
+    assert_eq!(h.engine.status().offline_since, since);
+    assert!(account().last_error.unwrap().at > since.unwrap());
+    // One try on request: not offline while it runs, and the same time after.
+    h.engine.sync_now(None);
+    assert_eq!(h.engine.status().offline_since, None);
+    secs(1).await;
+    assert_eq!(h.engine.status().offline_since, since);
+    h.gmail.st().offline = false;
+    until(|| account().state == AccountSyncState::Idle).await;
+    assert_eq!((h.engine.status().offline_since, account().failing_since), (None, None));
+    // Signed out: nothing of the outage stays.
+    h.gmail.st().offline = true;
+    until(|| h.engine.status().offline_since.is_some()).await;
+    h.engine.sign_out(account().account_id, true).await.unwrap();
+    assert_eq!((h.engine.status().offline_since, account().last_error), (None, None));
+}
+
+#[tokio::test(start_paused = true)]
+async fn status_has_one_entry_per_request() {
+    let (h, ids) = many_threads(300).await;
+    let actions = || h.engine.status().actions;
+    // Trash goes out thread by thread. The fake clock stands still between
+    // the two requests.
+    let trash = act(&h, &ids[..240], ActionKind::Trash);
+    let more = act(&h, &ids[240..241], ActionKind::Trash);
+    let now = actions();
+    assert_eq!(now.iter().map(|a| a.threads).collect::<Vec<_>>(), [240, 1]);
+    assert!(now[0].created_at < now[1].created_at);
+    assert_eq!((&now[0].undo_ids, &now[1].undo_ids), (&trash, &more));
+    assert_eq!(now[0].kind, ActionKind::Trash);
+    assert_eq!(now[0].account_id, Some(1));
+    let subject: String =
+        h.ro.query_row("SELECT subject FROM threads WHERE id = ?1", [ids[240]], |r| r.get(0)).unwrap();
+    assert_eq!(now[1].subject, subject);
+    // Undo removes the entry.
+    h.engine.undo_action(&more).unwrap();
+    assert_eq!(actions().len(), 1);
+
+    // The count goes down, and undo is over.
+    h.rec.status.lock().unwrap().clear();
+    until(|| actions().is_empty()).await;
+    let seen: Vec<_> = h.rec.status.lock().unwrap().iter().flat_map(|s| s.actions.clone()).collect();
+    assert!(seen.len() > 200 && seen.windows(2).all(|w| w[1].threads < w[0].threads), "{seen:?}");
+    assert!(seen.iter().all(|a| a.undo_ids.is_empty() && !a.retrying));
+
+    // Offline: it waits, and can still be taken back.
+    h.gmail.st().offline = true;
+    act(&h, &ids[241..244], ActionKind::Star);
+    until(|| actions()[0].retrying).await;
+    secs(1).await;
+    assert_eq!((actions()[0].threads, actions()[0].undo_ids.len()), (3, 3));
+    h.gmail.st().offline = false;
+    until(|| actions().is_empty()).await;
+
+    // The connection goes when Gmail has a part: undo of the rest is no undo.
+    h.gmail.st().other_calls.clear();
+    h.gmail.st().offline_after_trash = Some(4);
+    act(&h, &ids[244..250], ActionKind::Trash);
+    until(|| h.gmail.st().offline).await;
+    secs(1).await;
+    let rest = &actions()[0];
+    assert!(rest.retrying && rest.threads == 2 && rest.undo_ids.is_empty(), "{rest:?}");
+    assert!(rest.due > h.engine.inner.clock.now_ms());
 }
 
 /// `n` threads of one message each, all in the inbox. No polls: they write
@@ -1159,14 +1243,14 @@ async fn equal_actions_go_out_together_and_undo_takes_all_back() {
     assert_eq!(sizes(&h), [1000, 1000, 500]);
     assert!(h.gmail.st().batch_calls.iter().all(|c| (&c.1, &c.2) == (&archive.0, &archive.1)));
     assert!(h.gmail.st().modify_calls.is_empty());
-    assert_eq!((h.engine.status().pending_actions, in_remote_inbox(&h)), (0, 0));
+    assert_eq!((pending(&h.engine.status()), in_remote_inbox(&h)), (0, 0));
 
     // After it: the inverse goes out the same way.
     h.engine.undo_action(&ticket).unwrap();
     assert_eq!(count(&h.ro, IN_INBOX), 2500);
     secs(12).await;
     assert_eq!(sizes(&h), [1000, 1000, 500, 1000, 1000, 500]);
-    assert_eq!((h.engine.status().pending_actions, in_remote_inbox(&h)), (0, 2500));
+    assert_eq!((pending(&h.engine.status()), in_remote_inbox(&h)), (0, 2500));
 }
 
 #[tokio::test(start_paused = true)]
@@ -1179,8 +1263,9 @@ async fn refused_batch_goes_one_by_one_and_only_the_bad_thread_fails() {
     assert_eq!(in_remote_inbox(&h), 1);
     until_long(|| !h.engine.status().failed_actions.is_empty()).await;
     let status = h.engine.status();
-    assert_eq!((status.pending_actions, status.failed_actions.len()), (0, 1));
+    assert_eq!((pending(&status), status.failed_actions.len()), (0, 1));
     assert_eq!(status.failed_actions[0].thread_id, thread_id(&h.ro, "t7"));
+    assert_eq!(status.failed_actions[0].subject, "Subject 7");
     assert_eq!(h.gmail.st().batch_calls.len(), 1);
 }
 
@@ -1361,7 +1446,7 @@ async fn label_list_follows_gmail() {
 
     // Nothing changed: nothing written, no notice.
     let notices = h.rec.data.lock().unwrap().len();
-    h.engine.sync_now();
+    h.engine.sync_now(None);
     until(|| h.gmail.st().label_lists >= 2).await;
     secs(1).await;
     assert_eq!(h.rec.data.lock().unwrap().len(), notices);
@@ -1384,7 +1469,7 @@ async fn label_list_follows_gmail() {
 
     // "Sync now" reads at once.
     h.gmail.st().user_labels.clear();
-    h.engine.sync_now();
+    h.engine.sync_now(None);
     until(|| label_names(&h.ro).is_empty()).await;
 }
 
@@ -1470,7 +1555,7 @@ async fn queued_action_on_a_deleted_label_does_not_stop_the_sync() {
     let t1 = thread_id(&h.ro, "t1");
     act(&h, &[t1], ActionKind::AddLabel { label_key: "u:1:Label_1".into() });
     h.gmail.st().user_labels.clear();
-    h.engine.sync_now();
+    h.engine.sync_now(None);
     until(|| label_names(&h.ro).is_empty()).await;
     // A reply makes the poll put the queued action on top again.
     h.gmail.add(msg(2, 1, &["INBOX"], 0, base));
@@ -1861,7 +1946,7 @@ async fn send_waits_for_undo_window_then_gmail_ids_replace_local_ones() {
         count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id LIKE 'local-%'"),
         1
     );
-    assert_eq!(h.engine.status().pending_sends, 1);
+    assert_eq!(h.engine.status().sends.len(), 1);
     assert!(tidemail_db::read::get_body(&h.ro, tidemail_db::read::get_thread(&h.ro, t).unwrap().unwrap().messages[0].id)
         .unwrap()
         .is_some_and(|b| b.text.contains("usual place")));
@@ -1875,7 +1960,7 @@ async fn send_waits_for_undo_window_then_gmail_ids_replace_local_ones() {
     assert_eq!(thread_id(&h.ro, "st1"), t);
     assert_eq!(send_state(&h.ro, t), None);
     assert_eq!(count(&h.ro, "SELECT count(*) FROM outbox"), 0);
-    assert_eq!(h.engine.status().pending_sends, 0);
+    assert_eq!(h.engine.status().sends.len(), 0);
     assert_eq!(*h.rec.sends.lock().unwrap(), [crate::SendOutcome::Sent]);
     // The next sync sees Gmail's copy and keeps one message.
     secs(30).await;
@@ -1910,7 +1995,8 @@ async fn offline_send_waits_then_goes_out() {
     let ticket = h.engine.queue_send(mail("ann@example.com")).unwrap();
     secs(12).await;
     assert_eq!(send_state(&h.ro, ticket.thread_id), Some(SendState::Queued));
-    assert_eq!(h.engine.status().queued_offline, 1);
+    let send = h.engine.status().sends[0].clone();
+    assert!(send.retrying && send.can_undo);
     // Offline mail can still be taken back.
     assert_eq!(count(&h.ro, "SELECT attempts FROM outbox"), 0);
     h.gmail.st().offline = false;
@@ -1989,10 +2075,10 @@ async fn action_on_a_message_being_sent_waits_for_its_gmail_thread() {
     secs(8).await;
     // Its undo window is over, but Gmail does not know the thread yet.
     assert!(h.gmail.st().modify_calls.is_empty());
-    assert_eq!(h.engine.status().pending_actions, 1);
+    assert_eq!(pending(&h.engine.status()), 1);
     until(|| h.gmail.st().sent.len() == 1).await;
     until(|| h.gmail.labels_of("st1").contains("STARRED")).await;
-    until(|| h.engine.status().pending_actions == 0).await;
+    until(|| pending(&h.engine.status()) == 0).await;
     // Undo after that goes to the same thread.
     h.engine.undo_action(&star.action_ids).unwrap();
     until(|| !h.gmail.labels_of("st1").contains("STARRED")).await;
@@ -2008,14 +2094,14 @@ async fn action_moves_to_the_copy_the_sync_stored_first() {
     let mut copy = msg(950, 0, &["SENT"], 0, tidemail_db::now_ms());
     (copy.id, copy.thread_id) = ("sent1".into(), "st1".into());
     h.gmail.add(copy);
-    h.engine.sync_now();
+    h.engine.sync_now(None);
     until(|| count(&h.ro, "SELECT count(*) FROM threads WHERE gmail_id = 'st1'") == 1).await;
     assert!(h.gmail.st().sent.is_empty());
     until(|| h.gmail.st().sent.len() == 1).await;
     until(|| h.gmail.labels_of("st1").contains("STARRED")).await;
     let copy = thread_id(&h.ro, "st1");
     assert!(copy != ticket.thread_id && in_label(&h.ro, copy, "STARRED"));
-    until(|| h.engine.status().pending_actions == 0).await;
+    until(|| pending(&h.engine.status()) == 0).await;
     h.engine.undo_action(&star.action_ids).unwrap();
     assert!(!in_label(&h.ro, copy, "STARRED"));
     until(|| !h.gmail.labels_of("st1").contains("STARRED")).await;
@@ -2461,21 +2547,34 @@ async fn draft_saved_to_gmail_is_sent_with_drafts_send() {
 async fn status_follows_a_send() {
     let h = backfilled().await;
     h.gmail.st().slow_upload = true;
-    h.engine.queue_send(draft("k", tidemail_db::now_ms(), "hi")).unwrap();
-    // The undo window: when it ends, no upload yet.
-    let s = h.engine.status();
-    assert!(s.next_send_at.is_some() && s.send_percent.is_none());
+    let mail = OutgoingMail {
+        to: "Ann <ann@example.com>, bob@example.com".into(),
+        cc: "\"Rao, Cy\" <cy@example.com>".into(),
+        ..draft("k", tidemail_db::now_ms(), "hi")
+    };
+    h.engine.queue_send(mail).unwrap();
+    // The undo window: no upload yet.
+    let s = h.engine.status().sends[0].clone();
+    assert_eq!((&*s.subject, &*s.to), ("Lunch", "Ann, bob@example.com, Rao, Cy"));
+    assert!(s.can_undo && !s.retrying && s.percent.is_none());
     h.rec.status.lock().unwrap().clear();
     until(|| count(&h.ro, "SELECT count(*) FROM outbox") == 0).await;
     secs(1).await;
-    let mut seen: Vec<_> = h.rec.status.lock().unwrap().iter().map(|s| s.send_percent).collect();
+    let mut seen: Vec<_> = h
+        .rec
+        .status
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|s| s.sends.first().map(|send| (send.percent, send.can_undo)))
+        .collect();
     seen.dedup();
     // Two uploads: the draft, then the send. Gone when it is sent.
-    let seen: Vec<u8> = match seen.split_last() {
-        Some((None, rest)) => rest.iter().flatten().copied().collect(),
+    let seen: Vec<_> = match seen.split_last() {
+        Some((None, rest)) => rest.iter().flatten().copied().filter(|(p, _)| p.is_some()).collect(),
         _ => panic!("still uploading: {seen:?}"),
     };
-    assert_eq!(seen, [0, 25, 50, 75, 99]);
+    assert_eq!(seen, [0, 25, 50, 75, 99].map(|p| (Some(p), false)));
 }
 
 #[tokio::test(start_paused = true)]

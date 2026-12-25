@@ -16,6 +16,8 @@ const OPEN_DB_FIRST_PAGE: f64 = 100.0;
 const THREAD_OPEN_P95: f64 = 15.0;
 const SEARCH_P95: f64 = 30.0;
 const ACTION_P95: f64 = 16.0;
+/// It runs again after every finished action.
+const STATUS_P95: f64 = 16.0;
 
 #[derive(serde::Serialize)]
 struct Line {
@@ -211,6 +213,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         engine.undo_action(&tk.action_ids)?;
     }
     lines.push(line("action write (local)", times, ACTION_P95, false));
+
+    // The status while a big request waits (inside its undo window of 10 s).
+    let thread_ids = conn
+        .prepare("SELECT id FROM threads LIMIT 5000")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<Vec<i64>, _>>()?;
+    let kind = ActionKind::Trash;
+    let ticket = engine.apply_action(ActionRequest { thread_ids, kind })?;
+    let mut times = Vec::new();
+    for _ in 0..50 {
+        let t = Instant::now();
+        std::hint::black_box(engine.status());
+        times.push(ms(t));
+    }
+    engine.undo_action(&ticket.action_ids)?;
+    lines.push(line("status, 5,000 threads wait", times, STATUS_P95, false));
 
     let failed = lines.iter().any(|l| l.status == "FAIL");
     if arg("json").is_some() || std::env::args().any(|a| a == "--json") {

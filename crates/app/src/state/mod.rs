@@ -646,7 +646,7 @@ impl AppState {
     /// Check for mail now (F5, Ctrl+K, Sync details).
     pub fn sync_now(&self, cx: &App) {
         let engine = self.engine.clone();
-        cx.background_spawn(async move { engine.sync_now() }).detach();
+        cx.background_spawn(async move { engine.sync_now(None) }).detach();
     }
 
     pub fn push_overlay(&mut self, overlay: Overlay, cx: &mut Context<Self>) {

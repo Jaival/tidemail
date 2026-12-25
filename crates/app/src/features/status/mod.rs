@@ -38,10 +38,14 @@ fn bodies_left(s: &SyncStatus) -> u32 {
     s.accounts.iter().map(|a| a.bodies_left).sum()
 }
 
+fn actions_left(s: &SyncStatus) -> u32 {
+    s.actions.iter().map(|a| a.threads).sum()
+}
+
 impl Peaks {
     pub fn update(&mut self, s: &SyncStatus) {
         let peak = |before: u32, left: u32| if left == 0 { 0 } else { before.max(left) };
-        self.actions = peak(self.actions, s.pending_actions);
+        self.actions = peak(self.actions, actions_left(s));
         self.bodies = peak(self.bodies, bodies_left(s));
     }
 }
@@ -59,32 +63,34 @@ fn plural(n: usize, what: &str) -> String {
 /// time in epoch ms.
 fn describe(s: &SyncStatus, peaks: &Peaks, now_ms: i64) -> (String, Option<u8>) {
     let bodies = percent(peaks.bodies, bodies_left(s));
+    let actions = actions_left(s) as usize;
+    let offline = s.sends.iter().filter(|send| send.retrying).count();
     let any = |state| s.accounts.iter().any(|a| a.state == state);
     let text = if !s.failed_sends.is_empty() {
         format!("{} not sent", plural(s.failed_sends.len(), "message"))
     } else if !s.failed_actions.is_empty() {
         format!("{} failed", plural(s.failed_actions.len(), "action"))
     } else if any(AccountSyncState::AuthError) {
-        match (s.pending_sends as usize, s.pending_actions as usize) {
+        match (s.sends.len(), actions) {
             (0, 0) => "Sign-in needed".into(),
             (0, n) => format!("Sign-in needed · {} waiting", plural(n, "action")),
             (n, _) => format!("Sign-in needed · {} waiting", plural(n, "message")),
         }
-    } else if s.queued_offline > 0 {
-        format!("{} queued (offline)", plural(s.queued_offline as usize, "message"))
-    } else if s.pending_sends > 0 {
-        let sending = format!("Sending {}", plural(s.pending_sends as usize, "message"));
-        return match (s.send_percent, s.next_send_at) {
-            (Some(p), _) => (format!("{sending} · {p} %"), Some(p)),
-            (None, Some(at)) if at > now_ms => {
-                (format!("{sending} in {}", format::age(at - now_ms)), None)
+    } else if offline > 0 {
+        format!("{} queued (offline)", plural(offline, "message"))
+    } else if let Some(next) = s.sends.first() {
+        let sending = format!("Sending {}", plural(s.sends.len(), "message"));
+        return match s.sends.iter().find_map(|send| send.percent) {
+            Some(p) => (format!("{sending} · {p} %"), Some(p)),
+            None if next.due > now_ms => {
+                (format!("{sending} in {}", format::age(next.due - now_ms)), None)
             }
-            _ => (sending, None),
+            None => (sending, None),
         };
-    } else if s.pending_actions > 0 {
+    } else if actions > 0 {
         return (
-            format!("{} pending", plural(s.pending_actions as usize, "action")),
-            percent(peaks.actions, s.pending_actions),
+            format!("{} pending", plural(actions, "action")),
+            percent(peaks.actions, actions_left(s)),
         );
     } else if any(AccountSyncState::Offline) {
         "Offline".into()
@@ -227,7 +233,8 @@ pub fn line(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use tidemail_db::types::{
-        AccountSync, AccountSyncState, ActionKind, Backfill, FailedAction, SyncStatus,
+        AccountSync, AccountSyncState, ActionKind, Backfill, FailedAction, RunningAction,
+        RunningSend, SyncStatus,
     };
 
     use super::{describe, Peaks};
@@ -239,12 +246,11 @@ mod tests {
     #[test]
     fn a_send_counts_down_then_shows_its_upload() {
         let mut s = status(vec![], 0, 0);
-        s.pending_sends = 1;
-        s.next_send_at = Some(10_000);
+        s.sends = vec![send(false)];
         let line = |s: &SyncStatus, now| describe(s, &Peaks::default(), now);
         assert_eq!(line(&s, 2_500), ("Sending 1 message in 8 s".into(), None));
         assert_eq!(line(&s, 10_000), ("Sending 1 message".into(), None));
-        s.send_percent = Some(40);
+        s.sends[0].percent = Some(40);
         assert_eq!(line(&s, 10_000), ("Sending 1 message · 40 %".into(), Some(40)));
     }
 
@@ -277,14 +283,44 @@ mod tests {
         }
     }
 
+    fn send(retrying: bool) -> RunningSend {
+        RunningSend {
+            id: 1,
+            account_id: 1,
+            subject: "Hi".into(),
+            to: "Ann".into(),
+            due: 10_000,
+            retrying,
+            can_undo: true,
+            percent: None,
+        }
+    }
+
+    fn actions(threads: u32) -> Vec<RunningAction> {
+        let action = RunningAction {
+            created_at: 1,
+            kind: ActionKind::Archive,
+            account_id: Some(1),
+            threads,
+            subject: "Hi".into(),
+            due: 0,
+            retrying: false,
+            undo_ids: vec![],
+        };
+        if threads == 0 { vec![] } else { vec![action] }
+    }
+
     fn status(accounts: Vec<AccountSync>, pending: u32, failed: usize) -> SyncStatus {
         SyncStatus {
             accounts,
-            pending_actions: pending,
+            actions: actions(pending),
             failed_actions: (0..failed)
                 .map(|i| FailedAction {
                     id: i as i64,
+                    created_at: 1,
+                    account_id: 1,
                     thread_id: 1,
+                    subject: "Hi".into(),
                     kind: ActionKind::Archive,
                     error: "x".into(),
                 })
@@ -297,16 +333,17 @@ mod tests {
     fn sends_come_before_actions() {
         let off = account(AccountSyncState::Offline, Some(1));
         let mut s = status(vec![off], 2, 1);
-        s.pending_sends = 1;
+        s.sends = vec![send(false)];
         assert_eq!(text(&s, 9), "1 action failed");
         s.failed_actions.clear();
-        assert_eq!(text(&s, 9), "Sending 1 message");
-        s.queued_offline = 1;
+        assert_eq!(text(&s, 10_000), "Sending 1 message");
+        s.sends = vec![send(true)];
         assert_eq!(text(&s, 9), "1 message queued (offline)");
         s.failed_sends.push(tidemail_db::types::FailedSend {
             id: 1,
             subject: "Hi".into(),
             error: "x".into(),
+            maybe_sent: false,
         });
         assert_eq!(text(&s, 9), "1 message not sent");
     }
@@ -316,10 +353,9 @@ mod tests {
         let refused = account(AccountSyncState::AuthError, Some(1));
         let mut s = status(vec![refused], 0, 0);
         assert_eq!(text(&s, 9), "Sign-in needed");
-        s.pending_actions = 2;
+        s.actions = actions(2);
         assert_eq!(text(&s, 9), "Sign-in needed · 2 actions waiting");
-        s.pending_sends = 1;
-        s.queued_offline = 1;
+        s.sends = vec![send(true)];
         assert_eq!(text(&s, 9), "Sign-in needed · 1 message waiting");
         s.failed_actions = status(vec![], 0, 1).failed_actions;
         assert_eq!(text(&s, 9), "1 action failed");

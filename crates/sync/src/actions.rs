@@ -1,7 +1,7 @@
 //! Action queue: optimistic local apply, 5 s undo window, sender loop with
 //! exponential backoff, failure handling, reconciliation helper.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use tidemail_db::rusqlite::{params, Connection, OptionalExtension};
 use tidemail_db::types::{
     is_local_label, project_key, project_label_name, project_name, ActionKind, ActionRequest,
-    ActionTicket, LOCAL_LABEL_PREFIX,
+    ActionTicket, FailedAction, RunningAction, LOCAL_LABEL_PREFIX,
 };
 use tidemail_db::write;
 
@@ -275,7 +275,7 @@ fn insert_row(
     thread_id: i64,
     p: &Payload,
     next_attempt_at: i64,
-    now: i64,
+    created_at: i64,
 ) -> Result<i64> {
     conn.prepare_cached(
         "INSERT INTO action_queue (account_id, thread_id, kind, payload_json, attempts, \
@@ -287,9 +287,81 @@ fn insert_row(
         kind_name(&p.kind),
         serde_json::to_string(p)?,
         next_attempt_at,
-        now
+        created_at
     ])?;
     Ok(conn.last_insert_rowid())
+}
+
+/// The requests in the queue, for `SyncStatus`. It runs after every finished
+/// action, with up to thousands of rows: only one payload per request is read.
+/// `recent`: the tickets kept for undo.
+pub fn running(
+    conn: &Connection,
+    now: i64,
+    recent: &VecDeque<Ticket>,
+) -> Result<Vec<RunningAction>> {
+    let mut groups = conn.prepare_cached(
+        "SELECT created_at, min(id), count(*), min(account_id), max(account_id), \
+         min(next_attempt_at), max(last_error IS NOT NULL), \
+         max(attempts) = 0 AND min(next_attempt_at) > ?1 \
+         FROM action_queue WHERE failed = 0 GROUP BY created_at ORDER BY created_at",
+    )?;
+    let mut first = conn.prepare_cached(
+        "SELECT json_extract(q.payload_json, '$.kind'), COALESCE(t.subject, '') \
+         FROM action_queue q LEFT JOIN threads t ON t.id = q.thread_id WHERE q.id = ?1",
+    )?;
+    let mut rows = groups.query([now])?;
+    let mut out = Vec::new();
+    while let Some(r) = rows.next()? {
+        let (first_id, threads): (i64, u32) = (r.get(1)?, r.get(2)?);
+        let (kind, subject): (String, String) =
+            first.query_row([first_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let (account, last_account): (i64, i64) = (r.get(3)?, r.get(4)?);
+        // Rows that waited for a connection can follow others that Gmail has:
+        // the ticket still holds those too. The newest: row ids come back.
+        let whole = recent
+            .iter()
+            .rev()
+            .find(|t| t.contains_key(&first_id))
+            .filter(|t| t.len() == threads as usize);
+        out.push(RunningAction {
+            created_at: r.get(0)?,
+            kind: serde_json::from_str(&kind)?,
+            account_id: (account == last_account).then_some(account),
+            threads,
+            subject,
+            due: r.get(5)?,
+            retrying: r.get(6)?,
+            undo_ids: match (r.get(7)?, whole) {
+                (true, Some(ticket)) => ticket.keys().copied().collect(),
+                _ => vec![],
+            },
+        });
+    }
+    Ok(out)
+}
+
+pub fn failed(conn: &Connection) -> Result<Vec<FailedAction>> {
+    let mut st = conn.prepare_cached(
+        "SELECT q.id, q.created_at, q.account_id, q.thread_id, COALESCE(t.subject, ''), \
+         json_extract(q.payload_json, '$.kind'), COALESCE(q.last_error, '') \
+         FROM action_queue q LEFT JOIN threads t ON t.id = q.thread_id \
+         WHERE q.failed = 1 ORDER BY q.id",
+    )?;
+    let mut rows = st.query([])?;
+    let mut out = Vec::new();
+    while let Some(r) = rows.next()? {
+        out.push(FailedAction {
+            id: r.get(0)?,
+            created_at: r.get(1)?,
+            account_id: r.get(2)?,
+            thread_id: r.get(3)?,
+            subject: r.get(4)?,
+            kind: serde_json::from_str(&r.get::<_, String>(5)?)?,
+            error: r.get(6)?,
+        });
+    }
+    Ok(out)
 }
 
 /// Reconciliation: after a remote change for a thread, apply its pending
@@ -423,11 +495,11 @@ impl Inner {
                 applied.push((account_id, tid, p));
             }
             // The undo window starts now: thousands of threads take seconds.
-            let now = self.clock.now_ms();
-            let due = now + windows * self.cfg.undo_delay.as_millis() as i64;
+            let created_at = self.request_time();
+            let due = created_at + windows * self.cfg.undo_delay.as_millis() as i64;
             let mut done = Vec::new();
             for (account_id, tid, p) in applied {
-                let id = insert_row(&tx, account_id, tid, &p, due, now)?;
+                let id = insert_row(&tx, account_id, tid, &p, due, created_at)?;
                 done.push((id, (account_id, tid, p)));
             }
             ids = done.iter().map(|(id, _)| *id).collect();
@@ -440,6 +512,14 @@ impl Inner {
         self.notifier.status_changed(self.status());
         self.sender_wake.notify_one();
         Ok(ActionTicket { action_ids: ids })
+    }
+
+    /// The time of a new request, for `created_at`. No two requests share
+    /// it: `running` tells them apart by it.
+    fn request_time(&self) -> i64 {
+        let mut last = self.last_request.lock().expect("lock");
+        *last = self.clock.now_ms().max(*last + 1);
+        *last
     }
 
     /// Keep the actions of one ticket for undo.
@@ -506,6 +586,7 @@ impl Inner {
             // Read under the write lock: the sender checks "due" under it too,
             // so a row is either taken back here or sent, never both.
             let now = self.clock.now_ms();
+            let created_at = self.request_time();
             for &id in action_ids {
                 let row: Option<(i64, i64, String, i64, i64)> = tx
                     .prepare_cached(
@@ -550,7 +631,7 @@ impl Inner {
                         before: vec![],
                     };
                     store::apply_op(&tx, account_id, thread_id, &inv.op)?;
-                    let new_id = insert_row(&tx, account_id, thread_id, &inv, now, now)?;
+                    let new_id = insert_row(&tx, account_id, thread_id, &inv, now, created_at)?;
                     inverses.push((new_id, (account_id, thread_id, inv)));
                 }
                 keys.extend(store::thread_label_keys(&tx, thread_id)?);
