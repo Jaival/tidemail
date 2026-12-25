@@ -8142,7 +8142,7 @@ dependencies = [
 
 [[package]]
 name = "tidemail"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -8170,7 +8170,7 @@ dependencies = [
 
 [[package]]
 name = "tidemail-bench"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -8182,7 +8182,7 @@ dependencies = [
 
 [[package]]
 name = "tidemail-db"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rusqlite",
  "serde",
@@ -8190,7 +8190,7 @@ dependencies = [
 
 [[package]]
 name = "tidemail-gmail"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -8211,7 +8211,7 @@ dependencies = [
 
 [[package]]
 name = "tidemail-render"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ammonia",
  "pulldown-cmark",
@@ -8220,7 +8220,7 @@ dependencies = [
 
 [[package]]
 name = "tidemail-search"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "thiserror 2.0.21",
  "tidemail-db",
@@ -8228,7 +8228,7 @@ dependencies = [
 
 [[package]]
 name = "tidemail-sync"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
