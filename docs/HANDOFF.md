@@ -21,15 +21,18 @@ Phase 4 (inbox groups, projects; ADR 0005) is built. History up to 2026-12-16 (P
   3. PR #41 `sync-and-sign-in` (base `safe-sending`): sync, sign-in and opened messages after a failure. Has slice 1 (engine) of `plans/025-sync.md`.
   4. PR #43 `projects-and-accounts` (base `sync-and-sign-in`): project renames, files of deleted accounts, an error box at a failed start.
   5. PR #44 `clean-up` (base `projects-and-accounts`): test folders, the editor spike, old comments, search snippets without HTML.
+- Activity and the status line (`plans/027-activity.md`), 2026-12-25: local branch `activity`, not pushed, no PR. It holds both stacks (#32 to #44, joined without the unused import `Snippet`) and three commits. Cross-checked by Gemini 4 Neon per commit.
+  - The engine tells one entry per request and per message (`RunningAction`, `RunningSend` in `crates/db/src/types.rs`), and says `Syncing` only while it lists mail or after "Sync now".
+  - One list of jobs (`crates/app/src/features/status/jobs.rs`) feeds the status line and the panel (`panel.rs`). `track.rs` keeps "Just done".
+  - Looked at with fake states on a copy of `bench.db`: Tide and Command, dark, light and high contrast, 100 % and 150 %, 900 px and wide. Not tried with a real mailbox.
 
 ## Next
 
-- Merge #39, #41, #43 and #44 in this order; #40 at any time. They merge without a conflict with the "Open mail" PRs (#32 to #38), but when both are in, clippy reports the unused import `Snippet` in `crates/app/src/features/list/row.rs`: delete it. Then try them with the real mailbox: send, reply, draft, project rename, sign-out.
-- Sync status in the UI: slices 2 and 3 of `plans/025-sync.md`, after the two decisions below.
+- Try the test build of `activity` with the real mailbox: send, reply, draft, project rename, sign-out, and Activity (`Ctrl+J`) while these run and without a network. Make a copy of the database folder first.
+- Then merge: #32, #33, #35, #36, #37, #38, and #39, #41, #43, #44, each group in this order; #40 at any time. Push `activity` last, as its own PR.
 
 ## Open decisions
 
-- Sync status: is "Up to date" without a time enough? Is one failing account shown at once, or after 2 minutes?
 - Gmail filters in Tidemail: need the scope `gmail.settings.basic` and a new sign-in. Plan 014 is done, so this can be decided now.
 
 ## Gotchas
