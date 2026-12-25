@@ -36,6 +36,11 @@ pub enum Error {
     AuthExpired,
     #[error("sign-in failed: {0}")]
     Auth(String),
+    /// No access token for now: no connection, a server error, or an answer
+    /// that cannot be read. The sign-in is still good, and the call that
+    /// needed the token did not go out.
+    #[error("no access token from Google: {0}")]
+    Token(String),
     /// Signed in, but Gmail answered 403: the Gmail permission was not given
     /// on Google's page (or the project has no Gmail API). Holds the answer.
     #[error("Gmail refused access: {0}")]

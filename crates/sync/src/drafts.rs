@@ -288,19 +288,24 @@ impl Inner {
     }
 
     /// Open a draft in compose. A draft whose send failed is taken out of
-    /// the outbox (its local sent copy goes) first.
+    /// the outbox (its local sent copy goes) first; `Error::Invalid` when that
+    /// message may have reached Gmail. `None` while it is being sent.
     pub fn open_draft(&self, id: i64) -> Result<Option<OutgoingMail>> {
         let mut conn = self.fg();
         let tx = conn.transaction()?;
-        let failed: Option<i64> = tx
+        let queued: Option<(i64, bool)> = tx
             .prepare_cached(
-                "SELECT o.id FROM drafts d JOIN outbox o ON o.id = d.outbox_id \
-                 WHERE d.id = ?1 AND o.failed = 1",
+                "SELECT o.id, o.failed FROM drafts d JOIN outbox o ON o.id = d.outbox_id \
+                 WHERE d.id = ?1",
             )?
-            .query_row([id], |r| r.get(0))
+            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?;
-        let taken = match failed {
-            Some(o) => outbox::delete_local(&tx, o)?,
+        let taken = match queued {
+            Some((_, false)) => return Ok(None),
+            Some((o, true)) => {
+                outbox::check_not_maybe_sent(&tx, o)?;
+                outbox::delete_local(&tx, o)?
+            }
             None => None,
         };
         let mail = load(&tx, id)?;

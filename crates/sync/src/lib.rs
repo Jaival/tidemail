@@ -2,8 +2,8 @@
 //! (undo delay, reconciliation, failure), body prefetch.
 //!
 //! Gmail is reached only through the traits in [`api`]; the app crate adapts
-//! `tidemail_gmail` to them. All SQL for the engine lives in [`store`] and
-//! the modules here (move to `tidemail_db` on merge where shared).
+//! `tidemail_gmail` to them. The engine's own SQL lives in [`store`]
+//! and the modules here; SQL that other crates share is in `tidemail_db`.
 //!
 //! Threading: [`Engine`] methods are sync and use a foreground SQLite
 //! connection. Background tasks (sender, one sync loop per account, prefetch)
@@ -61,11 +61,15 @@ pub enum Error {
     /// The account was signed out with its mail kept (its email).
     #[error("{0} is signed out")]
     SignedOut(String),
+    /// A background task ended without an answer: it panicked, or the engine
+    /// stopped.
+    #[error("internal error: {0}")]
+    Internal(String),
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// Push channel to the UI. The app crate implements it with Tauri events.
+/// Push channel to the UI. The app crate implements it (`events.rs`).
 pub trait Notifier: Send + Sync + 'static {
     /// Rows changed; the UI re-queries what is on screen.
     fn data_changed(&self, thread_ids: Vec<i64>, label_keys: Vec<String>);
@@ -274,30 +278,19 @@ impl Engine {
             handle: handle.clone(),
             fresh_keys: Mutex::default(),
         });
-        // Files of drafts that went while the app was closed.
+        // What an earlier run could not delete, e.g. a file that was open.
         inner.sweep_files(&inner.fg());
         if inner.provider.is_some() {
             let i = inner.clone();
             handle.spawn(async move {
-                let ids: Vec<i64> = {
-                    let conn = i.fg();
-                    let Ok(mut st) = conn
-                        .prepare("SELECT id FROM accounts WHERE signed_out = 0 ORDER BY sort_order")
-                    else {
-                        return;
-                    };
-                    let Ok(rows) = st.query_map([], |r| r.get(0)) else {
-                        return;
-                    };
-                    rows.flatten().collect()
-                };
-                for id in ids {
-                    i.spawn_account(id);
+                match i.signed_in_accounts() {
+                    Ok(ids) => ids.into_iter().for_each(|id| i.spawn_account(id)),
+                    Err(e) => eprintln!("tidemail-sync: no sync, cannot read the accounts: {e}"),
                 }
                 tokio::spawn(queue::run(i.clone(), queue::Queue::Actions));
                 tokio::spawn(queue::run(i.clone(), queue::Queue::Outbox));
-                tokio::spawn(syncer::prefetch_loop(i.clone(), prefetch_rx));
-                tokio::spawn(syncer::prefetch_loop(i, open_rx));
+                tokio::spawn(syncer::body_loop(i.clone(), prefetch_rx, false));
+                tokio::spawn(syncer::body_loop(i, open_rx, true));
             });
         }
         Self {
@@ -376,7 +369,8 @@ impl Engine {
         }
     }
 
-    /// Fetch the body of the message on screen now.
+    /// Fetch the body of the message on screen now. Tried again until it is
+    /// stored.
     pub fn fetch_body(&self, message_id: i64) {
         let _ = self.inner.open_tx.try_send(message_id);
     }
@@ -419,13 +413,7 @@ impl Engine {
 
     /// Browser sign-in, insert the account, start its backfill.
     pub async fn add_account(&self) -> Result<Account> {
-        let inner = self.inner.clone();
-        inner
-            .handle
-            .clone()
-            .spawn(async move { inner.add_account().await })
-            .await
-            .map_err(|e| Error::NotFound(e.to_string()))?
+        self.on_engine(self.inner.clone().add_account()).await
     }
 
     /// Sign out. `keep_mail`: the account stays, read-only, with its mail,
@@ -437,47 +425,33 @@ impl Engine {
             return self.remove_account(account_id).await;
         }
         let inner = self.inner.clone();
-        inner
-            .handle
-            .clone()
-            .spawn(async move { Ok(revoked(inner.sign_out_keeping_mail(account_id)?).await) })
+        self.on_engine(async move { Ok(revoked(inner.sign_out_keeping_mail(account_id)?).await) })
             .await
-            .map_err(|e| Error::NotFound(e.to_string()))?
     }
 
     /// Delete the account, its mail, its downloaded attachments and its token.
     /// The result is as for [`Self::sign_out`].
     pub async fn remove_account(&self, account_id: i64) -> Result<bool> {
         let inner = self.inner.clone();
-        inner
-            .handle
-            .clone()
-            .spawn(async move { Ok(revoked(inner.remove_account(account_id)?).await) })
+        self.on_engine(async move { Ok(revoked(inner.remove_account(account_id)?).await) })
             .await
-            .map_err(|e| Error::NotFound(e.to_string()))?
     }
 
     /// The last message of a thread with what a reply or forward needs;
     /// fetches it from Gmail when its headers or body are not stored.
     pub async fn reply_source(&self, thread_id: i64) -> Result<ReplySource> {
         let inner = self.inner.clone();
-        inner
-            .handle
-            .clone()
-            .spawn(async move { inner.reply_source(thread_id).await })
-            .await
-            .map_err(|e| Error::NotFound(e.to_string()))?
+        self.on_engine(async move { inner.reply_source(thread_id).await }).await
     }
 
     /// Copy a file into draft `draft_key` (compose's picker and drag-and-drop).
     pub async fn attach_file(&self, draft_key: String, src: PathBuf) -> Result<OutgoingAttachment> {
         let inner = self.inner.clone();
-        inner
+        self.inner
             .handle
-            .clone()
             .spawn_blocking(move || inner.attach_file(&draft_key, &src))
             .await
-            .map_err(|e| Error::NotFound(e.to_string()))?
+            .map_err(|e| Error::Internal(e.to_string()))?
     }
 
     /// The files of message `message_id` (not inline images), downloaded
@@ -488,12 +462,8 @@ impl Engine {
         draft_key: String,
     ) -> Result<Vec<OutgoingAttachment>> {
         let inner = self.inner.clone();
-        inner
-            .handle
-            .clone()
-            .spawn(async move { inner.forward_attachments(message_id, &draft_key).await })
+        self.on_engine(async move { inner.forward_attachments(message_id, &draft_key).await })
             .await
-            .map_err(|e| Error::NotFound(e.to_string()))?
     }
 
     /// Create a user label in Gmail and here; returns its key. Online only.
@@ -557,12 +527,7 @@ impl Engine {
         &self,
         f: impl std::future::Future<Output = Result<T>> + Send + 'static,
     ) -> Result<T> {
-        self.inner
-            .handle
-            .clone()
-            .spawn(f)
-            .await
-            .map_err(|e| Error::NotFound(e.to_string()))?
+        self.inner.handle.spawn(f).await.map_err(|e| Error::Internal(e.to_string()))?
     }
 
     /// Download to the attachment cache (with Mark-of-the-Web); returns the path.
@@ -572,12 +537,8 @@ impl Engine {
         received: Arc<AtomicU64>,
     ) -> Result<PathBuf> {
         let inner = self.inner.clone();
-        inner
-            .handle
-            .clone()
-            .spawn(async move { inner.download_attachment(attachment_id, &received).await })
+        self.on_engine(async move { inner.download_attachment(attachment_id, &received).await })
             .await
-            .map_err(|e| Error::NotFound(e.to_string()))?
     }
 }
 
@@ -591,11 +552,11 @@ impl Inner {
         self.db_path.parent().map(PathBuf::from).unwrap_or_default()
     }
 
-    /// Delete outbox files of drafts that are gone. Logged, never fatal.
+    /// Delete the files of drafts and accounts that are gone. Logged, never fatal.
     pub fn sweep_files(&self, conn: &Connection) {
         let fresh = self.fresh_keys.lock().expect("lock").clone();
         if let Err(e) = files::sweep(&self.data_dir(), conn, &fresh) {
-            eprintln!("tidemail-sync: outbox sweep: {e}");
+            eprintln!("tidemail-sync: file sweep: {e}");
         }
     }
 
@@ -639,6 +600,14 @@ impl Inner {
             .entry(account_id)
             .or_default()
             .clone()
+    }
+
+    fn signed_in_accounts(&self) -> Result<Vec<i64>> {
+        let conn = self.fg();
+        let mut st =
+            conn.prepare("SELECT id FROM accounts WHERE signed_out = 0 ORDER BY sort_order")?;
+        let ids = st.query_map([], |r| r.get(0))?;
+        Ok(ids.collect::<std::result::Result<_, _>>()?)
     }
 
     pub fn spawn_account(self: &Arc<Self>, account_id: i64) {
@@ -788,7 +757,10 @@ impl Inner {
                 failed_sends,
             })
         };
-        q().unwrap_or_default()
+        q().unwrap_or_else(|e| {
+            eprintln!("tidemail-sync: cannot read the sync status: {e}");
+            SyncStatus::default()
+        })
     }
 
     /// API handle for an account (by local id).
@@ -874,6 +846,9 @@ impl Inner {
         let (account, fresh) = account;
         if fresh || !self.tasks.lock().expect("lock").contains_key(&account.id) {
             self.spawn_account(account.id);
+        } else {
+            // After a refused sign-in its loop waits for minutes.
+            self.account_wake(account.id).notify_one();
         }
         // Held actions and mail of a signed-out account can go now.
         self.sender_wake.notify_one();
@@ -963,21 +938,11 @@ impl Inner {
         };
         {
             let mut conn = self.fg();
-            // Downloaded attachments of its mail go too.
-            let files: Vec<String> = conn
-                .prepare_cached(
-                    "SELECT a.local_path FROM attachments a JOIN messages m ON m.id = a.message_id \
-                     WHERE m.account_id = ?1 AND a.local_path IS NOT NULL",
-                )?
-                .query_map([account_id], |r| r.get(0))?
-                .collect::<std::result::Result<_, _>>()?;
-            for f in files {
-                let _ = std::fs::remove_file(f);
-            }
             let tx = conn.transaction()?;
             store::delete_account_fts(&tx, account_id)?;
             tx.execute("DELETE FROM accounts WHERE id = ?1", params![account_id])?;
             tx.commit()?;
+            self.sweep_files(&conn);
         }
         self.states.lock().expect("lock").remove(&account_id);
         self.notifier.data_changed(vec![], vec![]);

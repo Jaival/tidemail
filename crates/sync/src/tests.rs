@@ -2,6 +2,7 @@
 //! engine time cost nothing. The DB is a temp file (several connections
 //! need a shared WAL file; `:memory:` cannot be shared).
 
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -57,19 +58,34 @@ struct H {
     ro: Connection,
 }
 
-impl Drop for H {
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
-fn setup(cfg: Config, with_account: bool, gmail: Arc<FakeGmail>) -> H {
+thread_local! {
+    /// The folders of the test on this thread. They are deleted when the
+    /// thread ends: only then is the runtime gone, whose tasks have the
+    /// database open (Windows does not delete an open file).
+    static DIRS: RefCell<Vec<TempDir>> = const { RefCell::new(Vec::new()) };
+}
+
+fn temp_dir() -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "tidemail-sync-test-{}-{}",
         std::process::id(),
         N.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&dir).unwrap();
+    DIRS.with_borrow_mut(|d| d.push(TempDir(dir.clone())));
+    dir
+}
+
+fn setup(cfg: Config, with_account: bool, gmail: Arc<FakeGmail>) -> H {
+    let dir = temp_dir();
     let path = dir.join("mail.db");
     {
         let conn = tidemail_db::open(&path).unwrap();
@@ -475,7 +491,7 @@ async fn sync_now_ends_the_wait_after_an_error_and_the_error_stays_listed() {
     h.gmail.st().offline = true;
     let account = || h.engine.status().accounts[0].clone();
     until(|| account().state == AccountSyncState::Offline).await;
-    secs(400).await; // the wait between tries has grown to minutes
+    secs(400).await; // the wait between tries has grown to 30 s
     let a = account();
     assert_eq!(a.last_error.unwrap().text, "No connection to Gmail");
     assert_eq!(a.bodies_left, 0);
@@ -580,6 +596,179 @@ async fn only_new_unread_inbox_mail_from_a_poll_is_announced() {
     until(|| count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id = 'm703'") == 1).await;
     secs(1).await;
     assert_eq!(h.rec.new_mail.lock().unwrap().len(), 1);
+}
+
+/// A rule for mail of ann@y.io, with its project in Gmail.
+async fn backfilled_with_a_rule() -> H {
+    let h = backfilled().await;
+    let t1 = thread_id(&h.ro, "t1");
+    act(&h, &[t1], ActionKind::SetProject { name: Some("House".into()) });
+    until(|| count(&h.ro, "SELECT count(*) FROM action_queue") == 0).await;
+    tidemail_db::rules::set_rule(&h.ro, "ann@y.io", Some("House")).unwrap();
+    h
+}
+
+fn from_ann(i: i64, thread: i64, base: i64) -> FakeMsg {
+    FakeMsg {
+        from: "\"Ann\" <ann@y.io>".into(),
+        ..msg(i, thread, &["INBOX", "UNREAD"], 0, base)
+    }
+}
+
+const IN_HOUSE: &str = "SELECT count(*) FROM threads WHERE project = 'House'";
+
+/// The connection goes while a poll fetches 120 new messages: the ones stored
+/// before that get their rule and their notification with the rest.
+#[tokio::test(start_paused = true)]
+async fn poll_that_stops_half_way_loses_no_rule_and_no_notification() {
+    let h = backfilled_with_a_rule().await;
+    let base = tidemail_db::now_ms();
+    h.gmail.st().offline_after_gets = Some(1);
+    for i in 700..820 {
+        h.gmail.add(from_ann(i, i, base));
+    }
+    let new = "SELECT count(*) FROM messages WHERE from_email = 'ann@y.io'";
+    until(|| h.gmail.st().offline).await;
+    assert_eq!(count(&h.ro, new), 50);
+    h.gmail.st().offline = false;
+    until(|| count(&h.ro, IN_HOUSE) == 121).await;
+    secs(20).await;
+    let mut told: Vec<String> =
+        h.rec.new_mail.lock().unwrap().iter().map(|m| m.subject.clone()).collect();
+    told.sort();
+    assert_eq!(told, (700..820).map(|i| format!("Subject {i}")).collect::<Vec<_>>());
+}
+
+const BREAK_RULES: &str = "CREATE TRIGGER no_actions BEFORE INSERT ON action_queue \
+     BEGIN SELECT RAISE(ABORT, 'no actions today'); END";
+
+/// Rules that fail run again, and the notification comes once.
+#[tokio::test(start_paused = true)]
+async fn rules_that_fail_run_again() {
+    let h = backfilled_with_a_rule().await;
+    h.ro.execute_batch(BREAK_RULES).unwrap();
+    h.gmail.add(from_ann(700, 920, tidemail_db::now_ms()));
+    let error = || h.engine.status().accounts[0].last_error.clone();
+    until(|| error().is_some_and(|e| e.text.contains("no actions today"))).await;
+    assert_eq!(count(&h.ro, IN_HOUSE), 1);
+    h.ro.execute_batch("DROP TRIGGER no_actions").unwrap();
+    until(|| count(&h.ro, IN_HOUSE) == 2).await;
+    secs(20).await;
+    assert_eq!(h.rec.new_mail.lock().unwrap().len(), 1);
+}
+
+/// Closed between the storing of new mail and its rules: the next start
+/// applies them, also to mail that came during the last good sync.
+#[tokio::test(start_paused = true)]
+async fn rules_missed_before_a_quit_run_at_the_next_start() {
+    let mut h = backfilled_with_a_rule().await;
+    h.ro.execute_batch(BREAK_RULES).unwrap();
+    let last: i64 =
+        h.ro.query_row("SELECT last_sync_at FROM sync_state", [], |r| r.get(0)).unwrap();
+    h.gmail.add(from_ann(700, 920, last - 1000));
+    until(|| h.engine.status().accounts[0].last_error.is_some()).await;
+    for (_, task) in h.engine.inner.tasks.lock().unwrap().drain() {
+        task.abort();
+    }
+    h.ro.execute_batch("DROP TRIGGER no_actions").unwrap();
+    h.engine = Engine::start_on(
+        Handle::current(),
+        h.path.clone(),
+        h.rec.clone(),
+        Some(Arc::new(FakeProvider { api: h.gmail.clone(), email: "me@example.com".into() })),
+        cfg(),
+    );
+    until(|| count(&h.ro, IN_HOUSE) == 2).await;
+    assert!(h.rec.new_mail.lock().unwrap().is_empty());
+}
+
+/// The reader asks once for the body of a message on screen: it comes when the
+/// connection is back, also when another opened message always fails.
+#[tokio::test(start_paused = true)]
+async fn opened_message_loads_when_the_connection_is_back() {
+    let g = FakeGmail::new();
+    let base = tidemail_db::now_ms();
+    for i in 0..10 {
+        g.add(msg(i, i, &["INBOX"], 3 * 365 * DAY_MIN + i, base));
+    }
+    let h = setup(Config { body_policy_threshold: 1, ..cfg() }, true, g);
+    until(|| count(&h.ro, "SELECT count(*) FROM messages WHERE body_state = 2") == 10).await;
+    let id = |gmail: &str| count(&h.ro, &format!("SELECT id FROM messages WHERE gmail_id = '{gmail}'"));
+    let stored = |gmail: &str| {
+        let sql = format!("SELECT count(*) FROM messages WHERE body_state = 1 AND gmail_id = '{gmail}'");
+        count(&h.ro, &sql) == 1
+    };
+    h.gmail.st().offline = true;
+    h.gmail.st().bad_message = Some("m1".into());
+    for m in ["m2", "m1", "m4"] {
+        h.engine.fetch_body(id(m));
+    }
+    // The first one tried after this is m1.
+    secs(630).await;
+    assert!(!stored("m2"));
+    h.gmail.st().offline = false;
+    secs(60).await;
+    assert!(stored("m2") && stored("m4"));
+    assert!(!stored("m1"));
+    // What is opened now does not wait for the retries.
+    h.engine.fetch_body(id("m3"));
+    secs(1).await;
+    assert!(stored("m3"));
+    h.gmail.st().bad_message = None;
+    until_long(|| stored("m1")).await;
+}
+
+/// Drafts that cannot be read do not slow down the mail, and are tried again.
+#[tokio::test(start_paused = true)]
+async fn failed_draft_import_does_not_stop_the_polls() {
+    let h = backfilled().await;
+    h.gmail.st().fail_drafts_list = Some(ApiError::Other("no drafts today".into()));
+    h.gmail.put_draft("g1", gmail_draft("gm1", "gt1", "Plans", "<p>Hello</p>"));
+    let error = || h.engine.status().accounts[0].last_error.clone();
+    until(|| error().is_some_and(|e| e.text.contains("no drafts today"))).await;
+    secs(200).await;
+    h.gmail.add(msg(700, 920, &["INBOX"], 0, tidemail_db::now_ms()));
+    secs(8).await;
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id = 'm700'"), 1);
+    assert_eq!(h.engine.status().accounts[0].state, AccountSyncState::Idle);
+    h.gmail.st().fail_drafts_list = None;
+    secs(70).await;
+    assert_eq!(drafts(&h.ro).len(), 1);
+}
+
+/// New mail comes soon after the connection is back, also after hours.
+#[tokio::test(start_paused = true)]
+async fn offline_account_tries_again_within_30_seconds() {
+    let h = backfilled().await;
+    h.gmail.st().offline = true;
+    secs(4000).await;
+    h.gmail.st().offline = false;
+    h.gmail.add(msg(700, 920, &["INBOX"], 0, tidemail_db::now_ms()));
+    secs(31).await;
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id = 'm700'"), 1);
+}
+
+/// The full diff also sees changes of the user's own labels.
+#[tokio::test(start_paused = true)]
+async fn full_diff_follows_user_labels() {
+    let h = backfilled().await;
+    h.gmail.modify_thread("t1", &["Label_1"], &[]);
+    let key = "u:1:Label_1";
+    let (t1, t2) = (thread_id(&h.ro, "t1"), thread_id(&h.ro, "t2"));
+    until(|| in_label(&h.ro, t1, key)).await;
+    h.gmail.modify_thread("t1", &[], &["Label_1"]);
+    h.gmail.modify_thread("t2", &["Label_1"], &[]);
+    h.gmail.expire_history();
+    secs(20).await;
+    assert!(!in_label(&h.ro, t1, key));
+    assert!(in_label(&h.ro, t2, key));
+
+    // Labels made and deleted since the list was read count too.
+    h.gmail.st().user_labels = vec![user_label("Label_2", "Trips", false)];
+    h.gmail.modify_thread("t2", &["Label_2"], &["Label_1"]);
+    h.gmail.expire_history();
+    secs(20).await;
+    assert!(in_label(&h.ro, t2, "u:1:Label_2"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -693,6 +882,34 @@ async fn undo_inside_window_sends_nothing_and_restores_exactly() {
     assert_eq!(count(&h.ro, "SELECT count(*) FROM action_queue"), 0);
     secs(30).await;
     assert!(h.gmail.st().modify_calls.is_empty());
+}
+
+/// The user's label and one of the messages go from Gmail inside the undo
+/// window: undo puts back what is still there.
+#[tokio::test(start_paused = true)]
+async fn undo_works_when_a_label_or_message_went_meanwhile() {
+    let h = backfilled().await;
+    h.gmail.modify_thread("t1", &["Label_1"], &[]);
+    let t1 = thread_id(&h.ro, "t1");
+    until(|| in_label(&h.ro, t1, "u:1:Label_1")).await;
+    let ids = act(&h, &[t1], ActionKind::Archive);
+    {
+        let mut s = h.gmail.st();
+        s.user_labels.clear();
+        s.msgs.iter_mut().for_each(|m| {
+            m.labels.remove("Label_1");
+        });
+    }
+    h.gmail.delete("m4");
+    h.engine.sync_now();
+    secs(1).await;
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM labels WHERE gmail_id = 'Label_1'"), 0);
+    assert_eq!(count(&h.ro, &format!("SELECT count(*) FROM messages WHERE thread_id = {t1}")), 2);
+    h.engine.undo_action(&ids).unwrap();
+    assert!(in_label(&h.ro, t1, "INBOX"));
+    secs(20).await;
+    assert!(h.gmail.st().modify_calls.is_empty());
+    assert!(in_label(&h.ro, t1, "INBOX"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -1272,9 +1489,7 @@ async fn remote_change_keeps_pending_action_on_top() {
 
 #[tokio::test(start_paused = true)]
 async fn action_write_works_without_a_provider() {
-    let dir = std::env::temp_dir().join(format!("tidemail-sync-test-np-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("mail.db");
+    let path = temp_dir().join("mail.db");
     let t;
     {
         let conn = tidemail_db::open(&path).unwrap();
@@ -1330,8 +1545,6 @@ async fn action_write_works_without_a_provider() {
     assert_eq!(count(&c, "SELECT unread_count FROM threads"), 0);
     engine.undo_action(&tk.action_ids).unwrap();
     assert_eq!(count(&c, "SELECT unread_count FROM threads"), 1);
-    drop(c);
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 // ---- accounts, attachments ----
@@ -1358,6 +1571,37 @@ async fn add_and_remove_account() {
         [],
     )
     .unwrap();
+}
+
+/// Also the files of mail that went before the account, and of its drafts.
+#[tokio::test(start_paused = true)]
+async fn deleted_account_leaves_no_files() {
+    let h = backfilled().await;
+    let a = h.engine.attach_file("k".into(), src_file(&h, "a.txt", b"a")).await.unwrap();
+    let mail = tidemail_db::types::OutgoingMail {
+        attachments: vec![a],
+        ..draft("k", 1, "hi")
+    };
+    h.engine.save_draft(&mail).unwrap();
+    tidemail_render::save_attachment_in(&h.dir, 1, 999, 999, "old.pdf", b"old").unwrap();
+    h.engine.remove_account(1).await.unwrap();
+    assert!(!outbox_dir(&h, "k").exists());
+    assert!(!h.dir.join("attachments").join("1").exists());
+}
+
+/// Google refused the sign-in: the account waits for minutes. A new sign-in
+/// ends the wait.
+#[tokio::test(start_paused = true)]
+async fn signing_in_again_syncs_at_once() {
+    let h = backfilled().await;
+    h.gmail.st().refused = true;
+    until(|| h.engine.status().accounts[0].state == AccountSyncState::AuthError).await;
+    secs(1000).await;
+    h.gmail.st().refused = false;
+    h.gmail.add(msg(500, 500, &["INBOX"], 0, tidemail_db::now_ms()));
+    h.engine.add_account().await.unwrap();
+    secs(1).await;
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id = 'm500'"), 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1653,6 +1897,113 @@ async fn lost_answer_to_a_send_does_not_send_it_again() {
         1
     );
     assert_eq!(count(&h.ro, "SELECT count(*) FROM drafts"), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_send_that_may_have_reached_gmail_can_only_be_retried() {
+    let h = backfilled().await;
+    // Gmail sends the message, but no try gets a clear answer.
+    h.gmail.st().send_then_fail = Some(ApiError::MaybeSent("timed out".into()));
+    let ticket = h.engine.queue_send(mail("ann@example.com")).unwrap();
+    until(|| h.gmail.st().sent.len() == 1).await;
+    h.gmail.st().fail_send = Some(ApiError::MaybeSent("503".into()));
+    until_long(|| count(&h.ro, "SELECT attempts FROM outbox") == 2).await;
+    h.gmail.st().fail_send = Some(ApiError::Other("403 refused".into()));
+    until_long(|| !h.engine.status().failed_sends.is_empty()).await;
+    // Editing it would make a second copy.
+    let invalid = |r| matches!(r, Err(crate::Error::Invalid(_)));
+    assert!(invalid(h.engine.cancel_send(ticket.outbox_id)));
+    let draft = count(&h.ro, "SELECT id FROM drafts");
+    assert!(invalid(h.engine.open_draft(draft)));
+    // Retry finds the draft gone: it was sent.
+    h.gmail.st().fail_send = None;
+    h.engine.retry_send(ticket.outbox_id).unwrap();
+    assert!(h.engine.cancel_send(ticket.outbox_id).unwrap().is_none());
+    assert!(h.engine.open_draft(draft).unwrap().is_none());
+    until(|| count(&h.ro, "SELECT count(*) FROM outbox") == 0).await;
+    assert_eq!(h.gmail.st().sent.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn action_on_a_message_being_sent_waits_for_its_gmail_thread() {
+    let h = backfilled().await;
+    let ticket = h.engine.queue_send(mail("ann@example.com")).unwrap();
+    let star = ActionRequest { thread_ids: vec![ticket.thread_id], kind: ActionKind::Star };
+    let star = h.engine.apply_action(star).unwrap();
+    secs(8).await;
+    // Its undo window is over, but Gmail does not know the thread yet.
+    assert!(h.gmail.st().modify_calls.is_empty());
+    assert_eq!(h.engine.status().pending_actions, 1);
+    until(|| h.gmail.st().sent.len() == 1).await;
+    until(|| h.gmail.labels_of("st1").contains("STARRED")).await;
+    until(|| h.engine.status().pending_actions == 0).await;
+    // Undo after that goes to the same thread.
+    h.engine.undo_action(&star.action_ids).unwrap();
+    until(|| !h.gmail.labels_of("st1").contains("STARRED")).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn action_moves_to_the_copy_the_sync_stored_first() {
+    let h = backfilled().await;
+    let ticket = h.engine.queue_send(mail("ann@example.com")).unwrap();
+    let star = ActionRequest { thread_ids: vec![ticket.thread_id], kind: ActionKind::Star };
+    let star = h.engine.apply_action(star).unwrap();
+    // The sync stores Gmail's copy before the send gets its answer.
+    let mut copy = msg(950, 0, &["SENT"], 0, tidemail_db::now_ms());
+    (copy.id, copy.thread_id) = ("sent1".into(), "st1".into());
+    h.gmail.add(copy);
+    h.engine.sync_now();
+    until(|| count(&h.ro, "SELECT count(*) FROM threads WHERE gmail_id = 'st1'") == 1).await;
+    assert!(h.gmail.st().sent.is_empty());
+    until(|| h.gmail.st().sent.len() == 1).await;
+    until(|| h.gmail.labels_of("st1").contains("STARRED")).await;
+    let copy = thread_id(&h.ro, "st1");
+    assert!(copy != ticket.thread_id && in_label(&h.ro, copy, "STARRED"));
+    until(|| h.engine.status().pending_actions == 0).await;
+    h.engine.undo_action(&star.action_ids).unwrap();
+    assert!(!in_label(&h.ro, copy, "STARRED"));
+    until(|| !h.gmail.labels_of("st1").contains("STARRED")).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn undo_send_takes_the_actions_on_the_message_with_it() {
+    let h = backfilled().await;
+    let ticket = h.engine.queue_send(mail("ann@example.com")).unwrap();
+    let star = ActionRequest { thread_ids: vec![ticket.thread_id], kind: ActionKind::Star };
+    let star = h.engine.apply_action(star).unwrap();
+    h.engine.cancel_send(ticket.outbox_id).unwrap().unwrap();
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM action_queue"), 0);
+    // The next message gets the same thread row. The undo of the star has
+    // nothing to do, and leaves that message alone.
+    let next = h.engine.queue_send(mail("bob@example.com")).unwrap();
+    assert_eq!(next.thread_id, ticket.thread_id);
+    until(|| h.gmail.st().sent.len() == 1).await;
+    until(|| count(&h.ro, "SELECT count(*) FROM outbox") == 0).await;
+    h.engine.undo_action(&star.action_ids).unwrap();
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM action_queue"), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn undo_send_of_a_reply_keeps_the_actions_on_the_thread() {
+    use tidemail_db::types::{ReplyKind, ReplyRef};
+    let h = backfilled().await;
+    let t = thread_id(&h.ro, "t2");
+    act(&h, &[t], ActionKind::Archive);
+    let reply = ReplyRef {
+        kind: ReplyKind::Reply,
+        thread_id: t,
+        in_reply_to: String::new(),
+        references: String::new(),
+        quote: String::new(),
+        source_message: None,
+    };
+    let mut answer = mail("ann@example.com");
+    answer.reply = Some(reply);
+    let ticket = h.engine.queue_send(answer).unwrap();
+    assert_eq!(ticket.thread_id, t);
+    h.engine.cancel_send(ticket.outbox_id).unwrap().unwrap();
+    assert_eq!(count(&h.ro, "SELECT count(*) FROM action_queue"), 1);
+    until(|| !h.gmail.labels_of("t2").contains("INBOX")).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -2836,6 +3187,37 @@ async fn project_active_in_one_account_allows_hidden_account_and_refuses_all_hid
     assert!(matches!(err, crate::Error::Invalid(_)), "{err}");
 }
 
+/// One account cannot rename: the others get the old name back, so the project
+/// stays whole and the next try is not refused because of the name.
+#[tokio::test(start_paused = true)]
+async fn failed_project_rename_changes_no_account() {
+    let g = FakeGmail::new();
+    g.st().user_labels.push(user_label("Label_H1", "Projects/House", false));
+    let h = setup(cfg(), true, g);
+    until(|| backfill_done(&h.ro)).await;
+    {
+        let conn = h.engine.inner.fg();
+        let other = NewAccount {
+            email: "other@example.com",
+            display_name: None,
+            color: "#2266aa",
+            sort_order: 1,
+        };
+        let other = write::insert_account(&conn, &other).unwrap();
+        // Gmail does not have this label.
+        write::upsert_label(&conn, other, "Label_H2", "Projects/House", false, None).unwrap();
+    }
+    let named = |name: &str| {
+        count(&h.ro, &format!("SELECT count(*) FROM labels WHERE name = 'Projects/{name}'"))
+    };
+    for _ in 0..2 {
+        let err = h.engine.rename_project("p:house".into(), "Home".into()).await.unwrap_err();
+        assert!(matches!(err, crate::Error::Api(_)), "{err}");
+        assert_eq!((named("House"), named("Home")), (2, 0));
+        assert!(h.gmail.st().user_labels.iter().any(|l| l.name == "Projects/House"));
+    }
+}
+
 /// If `sync_labels` promotes a `local-` project label between `send_one` reading
 /// the queue row and `resolve_local_labels` looking up the row, `resolve_local_labels`
 /// re-reads the updated queue payload and keeps the promoted Gmail id.
@@ -2884,6 +3266,25 @@ async fn resolve_local_labels_recovers_id_after_concurrent_sync_promotion() {
         .unwrap();
     assert_eq!(add, vec!["Label_99".to_string()]);
     assert!(remove.is_empty());
+}
+
+/// The queue creates a project's label in Gmail after a rename has listed the
+/// labels (another account answers first): the new name goes to Gmail too.
+#[tokio::test(start_paused = true)]
+async fn project_rename_reaches_a_label_created_meanwhile() {
+    let h = backfilled().await;
+    h.gmail.st().offline = true;
+    act(&h, &[thread_id(&h.ro, "t1")], ActionKind::SetProject { name: Some("House".into()) });
+    let inner = &h.engine.inner;
+    let labels = inner.project_labels(&inner.fg(), "p:house").unwrap();
+    h.gmail.st().offline = false;
+    until(|| count(&h.ro, "SELECT count(*) FROM action_queue") == 0).await;
+    let mut changed = Default::default();
+    inner
+        .patch_project_label(&labels[0], Some("Projects/Home"), None, &mut changed)
+        .await
+        .unwrap();
+    assert!(h.gmail.st().user_labels.iter().any(|l| l.name == "Projects/Home"));
 }
 
 /// A confirmed rule puts new mail from its sender in the project, through

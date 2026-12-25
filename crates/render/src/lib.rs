@@ -16,7 +16,7 @@ pub const SANITIZER_VERSION: u32 = 2;
 /// Custom URI scheme for inline images, registered by the app crate.
 pub const CID_SCHEME: &str = "tidemail-cid";
 
-/// Origin that WebView2 uses for `CID_SCHEME`. On Windows, Tauri serves a
+/// Origin that WebView2 uses for `CID_SCHEME`. On Windows, `wry` serves a
 /// custom scheme as `http://<scheme>.localhost/`, not as `<scheme>://`.
 /// `cid:` URLs are rewritten to `{CID_ORIGIN}/<message_id>/<percent-encoded content_id>`.
 pub const CID_ORIGIN: &str = "http://tidemail-cid.localhost";
@@ -175,6 +175,11 @@ pub fn load_cid(
     .optional()
 }
 
+/// Downloaded attachments, one folder per account id.
+pub fn attachments_dir(base: &Path) -> PathBuf {
+    base.join("attachments")
+}
+
 /// `<base>\attachments\<account>\<message>\<attachment id>\<safe name>`.
 /// `base` is the Tidemail data folder (`%LOCALAPPDATA%\Tidemail`). The attachment
 /// id folder keeps two attachments with the same name from overwriting each other.
@@ -185,7 +190,7 @@ pub fn attachment_path(
     attachment_id: i64,
     filename: &str,
 ) -> PathBuf {
-    base.join("attachments")
+    attachments_dir(base)
         .join(account_id.to_string())
         .join(message_id.to_string())
         .join(attachment_id.to_string())

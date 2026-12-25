@@ -72,9 +72,15 @@ mode with diagnostics squiggles, code actions, completion provider,
   sent. Gmail replaces a client `Message-ID`, so it cannot identify a message.
   Accepted risk: a draft deleted in Gmail between the two attempts counts as
   sent.
+- "Lost answer" is every answer that does not say if Gmail took the message: a
+  dropped connection, a 5xx, or a success that cannot be read (decided
+  2026-12-24). Tidemail retries until the answer is clear. If Gmail then
+  refuses the message, it shows as "Not sent" with Retry only: it cannot be
+  opened to edit, because a changed copy could be a second mail.
 - The sent message is inserted locally at once with `SENT`, in its thread; the
   reader tags it "Sending…" / "Queued (offline)" until Gmail confirms, then the
-  Gmail ids replace the local ones.
+  Gmail ids replace the local ones. Actions on a new message (star, label,
+  archive) show at once and wait in the action queue for its Gmail thread id.
 - Failure: the status area shows it with Retry; the mail goes back to Drafts.
 - Quit inside the undo window: the send goes out on the next launch; the Quit
   menu says "1 message waiting to send". Hide to tray is not quit.
@@ -145,8 +151,8 @@ Users did not find the Markdown. Compose has a button row above the body (Bold, 
 
 ## Slice 0 result (2026-11-24): pass
 
-Spike: `crates/app/examples/editor_spike.rs` (`--bench` prints timings),
-screenshots: `scripts/ui-shots/spike.ps1`.
+The spike was a throwaway program and is deleted. Its last version is in commit
+`9bd5138`: `crates/app/examples/editor_spike.rs` and `scripts/ui-shots/spike.ps1`.
 
 - **Setup that works:** `EditorState::new(..).soft_wrap(true).line_number(false)
   .folding(false).indent_guides(false).auto_close(false).smart_indent(false)`,

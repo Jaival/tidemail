@@ -1,5 +1,5 @@
 //! SQL for the sync engine: ingest remote messages, delete, local action
-//! application, snapshots. Move to `tidemail_db` on merge if shared.
+//! application, snapshots.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -679,9 +679,9 @@ pub fn apply_op(conn: &Connection, account_id: i64, thread_id: i64, op: &Op) -> 
     Ok(())
 }
 
-/// Put messages back to a snapshot (in-window undo). `true` when the thread has
-/// mail from after the snapshot: the action changed it here, and only Gmail
-/// knows its labels.
+/// Put messages back to a snapshot (in-window undo); a message that is gone
+/// since is left out. `true` when the thread has mail from after the snapshot:
+/// the action changed it here, and only Gmail knows its labels.
 pub fn restore_snapshot(
     conn: &Connection,
     account_id: i64,
@@ -690,7 +690,7 @@ pub fn restore_snapshot(
 ) -> Result<bool> {
     let now = snapshot(conn, thread_id)?;
     for m in before {
-        if !now.contains(m) {
+        if now.iter().any(|n| n.id == m.id && n.labels != m.labels) {
             write::set_message_labels(conn, m.id, &m.labels)?;
         }
     }

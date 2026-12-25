@@ -6,7 +6,7 @@
 use std::ops::Range;
 
 use gpui_kit::{prelude::FluentBuilder, *};
-use tidemail_db::types::ThreadRow;
+use tidemail_db::types::{Snippet, ThreadRow};
 
 use crate::{
     actions::{

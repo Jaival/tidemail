@@ -31,6 +31,9 @@ const BATCH_PARTS: usize = 10;
 fn map_err(e: gm::Error) -> ApiError {
     match e {
         gm::Error::Http(e) => ApiError::Offline(e.to_string()),
+        // Also a server error of the token page: like a lost connection, it
+        // goes over, and signing in again does not help.
+        gm::Error::Token(_) => ApiError::Offline(e.to_string()),
         gm::Error::AuthExpired | gm::Error::Auth(_) => ApiError::Auth(e.to_string()),
         gm::Error::NoAccess(e) => ApiError::NoAccess(e),
         gm::Error::HistoryExpired => ApiError::HistoryExpired,
@@ -48,10 +51,14 @@ fn map_gone_err(e: gm::Error) -> ApiError {
     }
 }
 
-/// For sends: a transport error after connecting may mean Gmail has the message.
+/// For sends: Gmail may have the message after a transport error once connected,
+/// a server error, or an answer that cannot be read.
 fn map_send_err(e: gm::Error) -> ApiError {
     match e {
         gm::Error::Http(e) if !e.is_connect() => ApiError::MaybeSent(e.to_string()),
+        e @ (gm::Error::Api { status: 500.., .. } | gm::Error::Parse(_)) => {
+            ApiError::MaybeSent(e.to_string())
+        }
         e => map_gone_err(e),
     }
 }
@@ -544,6 +551,12 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn send_without_an_access_token_did_not_go_out() {
+        let e = map_send_err(gm::Error::Token("503".into()));
+        assert!(matches!(e, ApiError::Offline(_)), "{e}");
+    }
+
+    #[test]
     fn snippet_entities_are_decoded() {
         assert_eq!(
             unescape_snippet("Don&#39;t &amp; &lt;b&gt; &quot;x&quot; &#x263A; caf&eacute; AT&T &;"),
@@ -666,5 +679,19 @@ mod tests {
             message: "boom".into(),
         };
         assert!(matches!(map_err(api), ApiError::Other(_)));
+    }
+
+    #[test]
+    fn unclear_answers_to_a_send_may_mean_sent() {
+        let api = |status| gm::Error::Api {
+            status,
+            reason: String::new(),
+            message: "boom".into(),
+        };
+        for e in [api(500), api(503), gm::Error::Parse("cut off".into())] {
+            assert!(matches!(map_send_err(e), ApiError::MaybeSent(_)));
+        }
+        assert!(matches!(map_send_err(api(400)), ApiError::Other(_)));
+        assert!(matches!(map_send_err(api(404)), ApiError::NotFound));
     }
 }

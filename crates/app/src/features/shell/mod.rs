@@ -32,6 +32,7 @@ use crate::{
         search::{Results, Search, SearchEvent},
         status::{self, SyncDetails},
     },
+    format,
     preset::{NavStyle, ReaderPlacement},
     state::{AppState, Nav, Overlay, StateEvent},
     theme::colors,
@@ -384,12 +385,20 @@ impl Shell {
         let state = self.state.clone();
         let task = cx.background_spawn(async move { engine.open_draft(id) });
         cx.spawn(async move |_, cx| {
-            if let Ok(Some(mail)) = task.await {
-                let mail = OutgoingMail {
-                    draft_rev: mail.draft_rev + 1,
-                    ..mail
-                };
-                state.update(cx, |s, cx| s.discard_draft(mail, false, cx));
+            match task.await {
+                Ok(Some(mail)) => {
+                    let mail = OutgoingMail {
+                        draft_rev: mail.draft_rev + 1,
+                        ..mail
+                    };
+                    state.update(cx, |s, cx| s.discard_draft(mail, false, cx));
+                }
+                Ok(None) => {}
+                Err(e) => state.update(cx, |_, cx| {
+                    cx.emit(StateEvent::ActionFailed {
+                        text: format!("Discard failed. {}", format::user_error(&e)).into(),
+                    })
+                }),
             }
         })
         .detach();
