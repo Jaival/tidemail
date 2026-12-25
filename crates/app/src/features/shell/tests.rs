@@ -2,7 +2,7 @@
 //! list, the search results and Drafts. No frame is presented in a test, so
 //! the reader never starts its WebView2 host.
 
-use std::time::Duration;
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use chrono::{Days, Local};
 // No glob: it would shadow the `#[test]` that `#[gpui_kit::test]` expands to.
@@ -20,7 +20,7 @@ use tidemail_db::{
 use super::{Open, Shell};
 use crate::{
     actions, data,
-    features::{drafts::DRAFT, status::Fix},
+    features::{drafts::DRAFT, status::{Download, Fix}},
     preset::Preset,
     settings::{ColorChoice, Settings, ThemePref, TEXT_SIZES},
     state::{self, Nav, Overlay, StateEvent},
@@ -982,6 +982,8 @@ fn a_click_opens_the_thread_of_the_row(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_click_downloads_the_attachment(cx: &mut TestAppContext) {
+    // The engine answers from its own thread, with an error: no account here.
+    cx.executor().allow_parking();
     let mail = format!(
         "{MAIL}
         UPDATE messages SET has_attachment = 1 WHERE id = 4;
@@ -989,14 +991,34 @@ fn a_click_downloads_the_attachment(cx: &mut TestAppContext) {
         VALUES (7, 4, '1', 'plan.pdf', 'application/pdf', 3, 0),
                (8, 4, '2', 'logo.png', 'image/png', 3, 1);"
     );
-    let (_, cx) = shell_with(Preset::Tide, &mail, 0, cx);
+    let (shell, cx) = shell_with(Preset::Tide, &mail, 0, cx);
     click(4, cx);
     cx.run_until_parked();
     assert!(cx.debug_bounds("attachment-8").is_none(), "part of the mail's text");
     assert!(cx.debug_bounds("download").is_none());
+    // Not after the click: the engine can answer before the next frame.
+    let state = shell.read_with(cx, |s, _| s.state.clone());
+    let downloads = |list: Vec<Download>, cx: &mut VisualTestContext| {
+        state.update(cx, |s, cx| {
+            let sync = AccountSync { account_id: 1, ..Default::default() };
+            s.downloads = list;
+            s.on_status(SyncStatus { accounts: vec![sync], ..Default::default() }, cx);
+        });
+        cx.run_until_parked();
+        cx.debug_bounds("download").is_some()
+    };
+    assert!(downloads(vec![Download { id: 7, ..Default::default() }], cx));
+    assert!(!downloads(Vec::new(), cx));
+    let started = Rc::new(Cell::new(false));
+    let seen = started.clone();
+    let _sub = cx.update(|_, cx| {
+        cx.subscribe(&state, move |state, _, cx| {
+            seen.set(seen.get() || state.read(cx).downloads.iter().any(|d| d.id == 7));
+        })
+    });
     let card = cx.debug_bounds("attachment-7").expect("attachment drawn");
     cx.simulate_click(card.center(), Modifiers::none());
-    assert!(cx.debug_bounds("download").is_some(), "the reader says that it downloads");
+    assert!(started.get());
 }
 
 #[gpui_kit::test]
