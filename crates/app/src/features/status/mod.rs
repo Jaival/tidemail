@@ -127,10 +127,12 @@ pub fn line(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
                 .cursor_pointer()
                 .map(|d| match open {
                     true => d.bg(c.nav_selected),
-                    false => d.hover(|d| d.bg(c.hover)),
+                    // The tooltip would cover the panel.
+                    false => d.hover(|d| d.bg(c.hover)).tooltip(|window, cx| {
+                        Tooltip::new("Activity  Ctrl+J").build(window, cx)
+                    }),
                 })
                 .text_color(color)
-                .tooltip(|window, cx| Tooltip::new("Activity  Ctrl+J").build(window, cx))
                 .child(div().flex_none().child(ui::icon(h.icon, 16., icon)))
                 .child(div().flex_1().min_w_0().truncate().child(h.text))
                 .when_some(h.percent, |d, p| d.child(div().flex_none().child(format!("{p} %"))))
