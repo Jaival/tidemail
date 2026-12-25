@@ -182,7 +182,7 @@ impl Render for SyncDetails {
                     .child(
                         ui::button("sync-details-now", "Sync now", false, &c).on_click(
                             cx.listener(|this, _, _, cx| {
-                                this.state.update(cx, |s, cx| s.sync_now(cx))
+                                this.state.update(cx, |s, cx| s.sync_now(None, cx))
                             }),
                         ),
                     )

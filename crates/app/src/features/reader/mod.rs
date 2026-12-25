@@ -10,17 +10,9 @@ mod view;
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc,
-    },
-    time::Duration,
 };
 
-use futures::{
-    future::{select, Either},
-    StreamExt,
-};
+use futures::StreamExt;
 use gpui_kit::{prelude::FluentBuilder, *};
 use tidemail_db::{
     read, rules, types::Body, types::ProjectSuggestion, types::ThreadDetail, write,
@@ -41,8 +33,6 @@ use text::TextBody;
 const STRIP_INSET: f32 = 12.0;
 /// Below this window height a reply hides the message strip, in px.
 const STRIP_WITH_REPLY: f32 = 760.0;
-/// How often a running download shows its progress.
-const PROGRESS: Duration = Duration::from_millis(200);
 
 /// Body of the expanded message, with what the header needs to know.
 struct BodyView {
@@ -74,12 +64,9 @@ pub struct Reader {
     pending: Option<(u64, i64)>,
     /// Thread whose content is on screen.
     shown: Option<i64>,
-    /// Attachment progress or error.
-    notice: Option<SharedString>,
     /// "Add to <project>?" for the shown thread (ADR 0005).
     suggestion: Option<ProjectSuggestion>,
     loading: Option<Task<()>>,
-    download: Option<Task<()>>,
     /// Reply / forward form and its thread; shown under that thread only.
     compose: Option<(Entity<Compose>, i64)>,
     _subscriptions: Vec<Subscription>,
@@ -101,7 +88,8 @@ impl Reader {
             // The label list reloaded: a label chip may have a new name, and
             // the suggested project may be ended, renamed or deleted.
             StateEvent::AccountsChanged if this.suggestion.is_some() => this.load(cx),
-            StateEvent::AccountsChanged => cx.notify(),
+            // The second: an attachment of this mail may be on its way.
+            StateEvent::AccountsChanged | StateEvent::ActivityChanged => cx.notify(),
             StateEvent::ReadingChanged
             | StateEvent::OverlaysChanged
             | StateEvent::ComposeChanged => {
@@ -141,10 +129,8 @@ impl Reader {
             nonce: 0,
             pending: None,
             shown: None,
-            notice: None,
             suggestion: None,
             loading: None,
-            download: None,
             compose: None,
             _subscriptions: vec![sub],
         }
@@ -337,7 +323,6 @@ impl Reader {
                     this.thread = Some(detail);
                     this.expanded = message;
                     this.body = body;
-                    this.notice = None;
                     this.present(cx);
                 }
             });
@@ -350,7 +335,6 @@ impl Reader {
             return;
         }
         self.expanded = Some(message);
-        self.notice = None;
         self.reload_body(cx);
     }
 
@@ -505,49 +489,6 @@ impl Reader {
         });
     }
 
-    fn open_attachment(&mut self, id: i64, name: String, size: u32, cx: &mut Context<Self>) {
-        let engine = self.state.read(cx).engine.clone();
-        self.notice = Some(page::download_text(&name, 0, size).into());
-        let message = self.expanded;
-        self.download = Some(cx.spawn(async move |this, cx| {
-            let received = Arc::new(AtomicU64::default());
-            let mut download = std::pin::pin!(engine.download_attachment(id, received.clone()));
-            let result = loop {
-                let tick = cx.background_executor().timer(PROGRESS);
-                match select(download.as_mut(), tick).await {
-                    Either::Left((result, _)) => break result,
-                    Either::Right(_) => {
-                        let text = page::download_text(&name, received.load(Ordering::Relaxed), size);
-                        let _ = this.update(cx, |this, cx| {
-                            // Not under another message the user went to.
-                            if this.expanded == message
-                                && this.notice.as_ref().is_none_or(|n| *n != text)
-                            {
-                                this.notice = Some(text.into());
-                                cx.notify();
-                            }
-                        });
-                    }
-                }
-            };
-            let _ = this.update(cx, |this, cx| {
-                this.notice = match result {
-                    Ok(path) if runs_code(&path) => {
-                        cx.reveal_path(&path);
-                        Some("This file type can run programs. It is shown in its folder; open it only if you trust the sender.".into())
-                    }
-                    Ok(path) => {
-                        cx.open_with_system(&path);
-                        None
-                    }
-                    Err(e) => Some(format!("Download failed. {}", crate::format::user_error(&e)).into()),
-                };
-                cx.notify();
-            });
-        }));
-        cx.notify();
-    }
-
     /// Allow remote images from this sender, then show the body again.
     fn allow_images(&mut self, email: String, cx: &mut Context<Self>) {
         let task = self
@@ -674,33 +615,5 @@ impl Render for Reader {
                     ),
             )
             .into_any_element()
-    }
-}
-
-/// File types Windows runs (or that run code) when opened. These are shown
-/// selected in Explorer instead: the user decides, with Mark-of-the-Web.
-fn runs_code(path: &std::path::Path) -> bool {
-    const RISKY: &[&str] = &[
-        "exe", "com", "scr", "pif", "msi", "msp", "bat", "cmd", "ps1", "psm1", "vbs", "vbe",
-        "js", "jse", "wsf", "wsh", "hta", "lnk", "url", "reg", "cpl", "jar", "appref-ms",
-        "application", "msc", "scf", "inf", "chm", "iso", "img", "vhd", "vhdx",
-    ];
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| RISKY.iter().any(|r| e.eq_ignore_ascii_case(r)))
-}
-
-#[cfg(test)]
-mod runs_code_tests {
-    use super::runs_code;
-    use std::path::Path;
-
-    #[test]
-    fn flags_risky_types_only() {
-        assert!(runs_code(Path::new("a.EXE")));
-        assert!(runs_code(Path::new("x.lnk")));
-        assert!(!runs_code(Path::new("report.pdf")));
-        assert!(!runs_code(Path::new("noext")));
-        assert!(!runs_code(Path::new("photo.jpg")));
     }
 }

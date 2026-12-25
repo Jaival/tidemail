@@ -42,8 +42,9 @@ fn lock(db: &Db) -> std::sync::MutexGuard<'_, Connection> {
 }
 
 enum Step {
+    /// More mail to list.
     More,
-    /// More to do, but only old bodies: the account counts as synced.
+    /// More to do, but only message text: the account counts as synced.
     Background,
     Idle,
 }
@@ -235,13 +236,16 @@ impl AccountLoop {
         let now = self.inner.clock.now_ms();
         let recent = now - self.cfg().recent_bodies.as_millis() as i64;
         let wider = self.inner.is_wider_window(self.sync_from()?, now);
-        if (wider && self.body_batch(&*api, recent).await?)
-            || self.backfill_page(&*api).await?
-            || self.body_batch(&*api, recent).await?
-        {
+        if wider && self.body_batch(&*api, recent).await? {
+            return Ok(Step::Background);
+        }
+        if self.backfill_page(&*api).await? {
             return Ok(Step::More);
         }
-        if self.body_batch(&*api, i64::MIN).await? || self.resanitize_batch(&*api).await? {
+        if self.body_batch(&*api, recent).await?
+            || self.body_batch(&*api, i64::MIN).await?
+            || self.resanitize_batch(&*api).await?
+        {
             return Ok(Step::Background);
         }
         Ok(Step::Idle)

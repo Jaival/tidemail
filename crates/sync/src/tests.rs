@@ -499,7 +499,7 @@ async fn big_accounts_defer_old_bodies_until_opened() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn first_sync_lists_all_mail_then_recent_bodies_then_counts_as_synced() {
+async fn first_sync_lists_all_mail_and_counts_as_synced_then_recent_bodies() {
     let g = FakeGmail::new();
     let base = tidemail_db::now_ms();
     // 30 recent and 90 older messages, all inside the 6-month window.
@@ -514,14 +514,14 @@ async fn first_sync_lists_all_mail_then_recent_bodies_then_counts_as_synced() {
     let full = gets.iter().position(|(full, _)| *full).unwrap();
     assert!(gets[full..].iter().all(|(full, _)| *full), "a list page after a body batch");
     assert_eq!(gets[..full].iter().map(|(_, n)| n).sum::<usize>(), 120);
-    // Syncing until the 30 recent bodies are stored (and one old batch), then
-    // Idle while the other old bodies come.
+    // Syncing until all mail is listed (with a first batch of bodies), then
+    // Idle while the others come.
     let states = h.rec.states.lock().unwrap().clone();
     let synced = states
         .iter()
         .skip_while(|(s, _)| *s != AccountSyncState::Syncing)
         .find(|(s, _)| *s == AccountSyncState::Idle);
-    assert_eq!(synced, Some(&(AccountSyncState::Idle, 50)), "{states:?}");
+    assert_eq!(synced, Some(&(AccountSyncState::Idle, 20)), "{states:?}");
     assert_eq!(states.last().unwrap().0, AccountSyncState::Idle);
 }
 
@@ -1847,6 +1847,16 @@ async fn new_account_lists_only_the_window_and_settings_extend_it() {
     until(|| count(&h.ro, "SELECT count(*) FROM messages") == 30).await;
     until(|| backfill_done(&h.ro)).await;
     assert_eq!(h.engine.status().accounts[0].backfill, None);
+
+    // New mail and its text do not count as a sync, with a wider window too.
+    secs(30).await;
+    h.rec.states.lock().unwrap().clear();
+    h.gmail.add(msg(900, 900, &["INBOX"], 0, base));
+    until(|| count(&h.ro, "SELECT count(*) FROM messages") == 31).await;
+    secs(30).await;
+    assert_eq!(h.engine.status().accounts[0].bodies_left, 0);
+    let states = h.rec.states.lock().unwrap().clone();
+    assert!(states.iter().all(|(s, _)| *s == AccountSyncState::Idle), "{states:?}");
 }
 
 #[tokio::test(start_paused = true)]

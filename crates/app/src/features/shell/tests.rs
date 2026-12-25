@@ -846,10 +846,10 @@ fn a_click_downloads_the_attachment(cx: &mut TestAppContext) {
     click(4, cx);
     cx.run_until_parked();
     assert!(cx.debug_bounds("attachment-8").is_none(), "part of the mail's text");
-    assert!(cx.debug_bounds("notice").is_none());
+    assert!(cx.debug_bounds("download").is_none());
     let card = cx.debug_bounds("attachment-7").expect("attachment drawn");
     cx.simulate_click(card.center(), Modifiers::none());
-    assert!(cx.debug_bounds("notice").is_some(), "the reader says that it downloads");
+    assert!(cx.debug_bounds("download").is_some(), "the reader says that it downloads");
 }
 
 #[gpui_kit::test]

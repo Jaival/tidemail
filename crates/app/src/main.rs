@@ -224,6 +224,7 @@ fn main() {
                             state.update(cx, |_, cx| cx.emit(StateEvent::SendFinished { sent }))
                         }
                         AppEvent::NewMail(mail) => {
+                            state.update(cx, |s, cx| s.on_new_mail(mail.len(), cx));
                             // Not while the user looks at the window.
                             let active = window
                                 .update(cx, |_, window, _| window.is_window_active())

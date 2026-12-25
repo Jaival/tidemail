@@ -103,6 +103,38 @@ pub fn age(ms: i64) -> String {
     }
 }
 
+/// Time left until `at`, never "0 s": "8 s", "5 min".
+pub fn until(at: i64, now: i64) -> String {
+    age(((at - now + 999) / 1000).max(1) * 1000)
+}
+
+/// "4,812".
+pub fn number(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, d) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(d);
+    }
+    out
+}
+
+/// "1 thread", "4,812 threads".
+pub fn plural(n: usize, what: &str) -> String {
+    format!("{} {what}{}", number(n), if n == 1 { "" } else { "s" })
+}
+
+/// "12 KB", "3.4 MB".
+pub fn file_size(bytes: u32) -> String {
+    match bytes {
+        0..1024 => format!("{bytes} B"),
+        1024..1_048_576 => format!("{} KB", bytes / 1024),
+        _ => format!("{:.1} MB", bytes as f64 / 1_048_576.0),
+    }
+}
+
 /// `#rrggbb` or `#rgb`; anything else is gray.
 pub fn parse_color(hex: &str) -> Hsla {
     let h = hex.trim_start_matches('#');
@@ -236,6 +268,17 @@ mod tests {
         assert_eq!(age(12_000), "12 s");
         assert_eq!(age(5 * 60_000), "5 min");
         assert_eq!(age(3 * 3_600_000), "3 h");
+        assert_eq!(until(10_000, 2_500), "8 s");
+        assert_eq!(until(10_000, 9_999), "1 s");
+        assert_eq!(until(10_000, 10_500), "1 s");
+    }
+
+    #[test]
+    fn counts() {
+        assert_eq!(plural(1, "thread"), "1 thread");
+        assert_eq!(plural(240, "thread"), "240 threads");
+        assert_eq!(plural(4_812, "message"), "4,812 messages");
+        assert_eq!(number(1_020_300), "1,020,300");
     }
 
     #[test]

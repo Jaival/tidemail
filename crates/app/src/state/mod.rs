@@ -4,6 +4,7 @@
 //! emits a [`StateEvent`]; views subscribe to the ones they need.
 
 mod accounts;
+mod activity;
 mod drafts;
 mod labels;
 mod projects;
@@ -22,7 +23,10 @@ use tidemail_sync::Engine;
 
 use crate::{
     data::{self, Db},
-    features::{palette::toast::RuleOffer, status::Peaks},
+    features::{
+        palette::toast::RuleOffer,
+        status::{Activity, Download, Facts, Key},
+    },
     format,
     preset::{Preset, PresetSpec},
     settings::{Settings, ThemePref},
@@ -192,6 +196,8 @@ pub enum StateEvent {
     /// `SettingsChanged`, which would reload the reader page).
     SidebarChanged,
     StatusChanged,
+    /// The jobs changed, or what was just done (`AppState::activity`).
+    ActivityChanged,
     OverlaysChanged,
     SettingsChanged,
     /// A user action was applied locally. `action_ids` undo it. `offer`:
@@ -262,7 +268,10 @@ pub struct AppState {
     /// Thread whose reply / forward is open inline at the bottom of the reader.
     pub compose_thread: Option<i64>,
     pub status: SyncStatus,
-    pub status_peaks: Peaks,
+    /// The jobs of the status line, made from `status` and `downloads`.
+    pub activity: Activity,
+    /// Attachments on their way.
+    pub downloads: Vec<Download>,
     pub settings: Settings,
     /// Spell check language of the open compose (the picker checks it).
     pub spell_language: Option<String>,
@@ -286,8 +295,14 @@ impl AppState {
         preset_override: Option<Preset>,
     ) -> Self {
         let status = engine.status();
-        let mut status_peaks = Peaks::default();
-        status_peaks.update(&status);
+        let mut activity = Activity::default();
+        let facts = Facts {
+            status: &status,
+            accounts: &accounts,
+            labels: &labels,
+            downloads: &[],
+        };
+        activity.update(facts, tidemail_db::now_ms());
         let mut settings = Settings::load(&settings_path);
         if let Some(p) = preset_override {
             settings.preset = p;
@@ -307,7 +322,8 @@ impl AppState {
             search_words: Vec::new(),
             composing: false,
             compose_thread: None,
-            status_peaks,
+            activity,
+            downloads: Vec::new(),
             status,
             settings,
             spell_language: None,
@@ -575,6 +591,11 @@ impl AppState {
     }
 
     pub fn undo(&mut self, action_ids: Vec<i64>, cx: &mut Context<Self>) {
+        for a in &self.status.actions {
+            if a.undo_ids.iter().any(|id| action_ids.contains(id)) {
+                self.activity.drop_job(Key::Request(a.created_at));
+            }
+        }
         let engine = self.engine.clone();
         let task = cx.background_spawn(async move { engine.undo_action(&action_ids) });
         cx.spawn(async move |this, cx| {
@@ -643,10 +664,10 @@ impl AppState {
         self.overlays.last()
     }
 
-    /// Check for mail now (F5, Ctrl+K, Sync details).
-    pub fn sync_now(&self, cx: &App) {
+    /// Check for mail now, in all accounts for `None`.
+    pub fn sync_now(&self, account_id: Option<i64>, cx: &App) {
         let engine = self.engine.clone();
-        cx.background_spawn(async move { engine.sync_now(None) }).detach();
+        cx.background_spawn(async move { engine.sync_now(account_id) }).detach();
     }
 
     pub fn push_overlay(&mut self, overlay: Overlay, cx: &mut Context<Self>) {
@@ -782,17 +803,12 @@ impl AppState {
                         this.labels = labels;
                         this.unread = unread;
                         cx.emit(StateEvent::AccountsChanged);
+                        this.refresh_activity(cx);
                         this.follow_label_list(cx);
                     }
                 });
             }));
         }
-    }
-
-    pub fn on_status(&mut self, status: SyncStatus, cx: &mut Context<Self>) {
-        self.status_peaks.update(&status);
-        self.status = status;
-        cx.emit(StateEvent::StatusChanged);
     }
 }
 

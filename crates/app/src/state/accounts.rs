@@ -45,7 +45,7 @@ impl AppState {
             Some(a) if a.signature != signature => a.signature = signature.clone(),
             _ => return,
         }
-        self.draft_write("Saving the signature", cx, move |e| {
+        self.engine_write("Saving the signature", cx, move |e| {
             e.set_signature(account_id, &signature)
         });
     }
@@ -84,6 +84,7 @@ impl AppState {
     /// account stays, read-only, with its mail and drafts; else the account,
     /// its local mail and its downloaded attachments go too.
     pub fn sign_out(&mut self, account_id: i64, keep_mail: bool, cx: &mut Context<Self>) {
+        self.activity.drop_account(account_id);
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
             let result = engine.sign_out(account_id, keep_mail).await;

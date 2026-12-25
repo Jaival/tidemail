@@ -9,6 +9,8 @@ mod tabs;
 #[cfg(test)]
 mod tests;
 
+use std::time::Duration;
+
 use gpui_kit::component::{input::Escape, ActiveTheme, TitleBar};
 use gpui_kit::{prelude::FluentBuilder, *};
 use tidemail_db::types::{
@@ -113,6 +115,7 @@ impl Shell {
             | StateEvent::AccountsChanged
             | StateEvent::SidebarChanged
             | StateEvent::StatusChanged
+            | StateEvent::ActivityChanged
             | StateEvent::ReadingChanged
             | StateEvent::ComposeChanged
             | StateEvent::SettingsChanged => cx.notify(),
@@ -164,16 +167,10 @@ impl Shell {
             }
             _ => {}
         });
-        // The "Synced N s ago" text ages: repaint now and then.
-        let mut age = std::time::Duration::ZERO;
         cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(status::SEND_TICK).await;
+            cx.background_executor().timer(Duration::from_secs(1)).await;
             let tick = this.update(cx, |this, cx| {
-                age += status::SEND_TICK;
-                if age >= status::TICK || !this.state.read(cx).status.sends.is_empty() {
-                    age = std::time::Duration::ZERO;
-                    cx.notify();
-                }
+                this.state.update(cx, |s, cx| s.refresh_activity(cx))
             });
             if tick.is_err() {
                 break;
@@ -676,7 +673,7 @@ impl Render for Shell {
                 this.state.update(cx, |s, cx| s.set_text_size(100, window, cx))
             }))
             .on_action(cx.listener(|this, _: &crate::actions::SyncNow, _, cx| {
-                this.state.update(cx, |s, cx| s.sync_now(cx))
+                this.state.update(cx, |s, cx| s.sync_now(None, cx))
             }))
             .on_action(cx.listener(|this, _: &ComposeNew, window, cx| {
                 this.open_compose(OutgoingMail::default(), window, cx)
@@ -1039,6 +1036,14 @@ impl Shell {
                 ),
             })
             .when(self.toast.is_some(), |d| d.child(div().flex_1()))
-            .child(div().flex_none().child(status::line(&self.state, cx)))
+            .child(
+                div()
+                    .flex_none()
+                    .h(ui::rem(26.))
+                    .max_w(ui::rem(300.))
+                    // Its text ends at the padding of the bar.
+                    .mr_neg_2()
+                    .child(status::line(&self.state, cx)),
+            )
     }
 }
