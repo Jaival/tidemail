@@ -137,8 +137,10 @@ pub fn icon(kind: &ActionKind) -> &'static str {
     }
 }
 
-/// Why Gmail did not do it. `error` is the text the engine stored.
+/// Why Gmail did not do it, without a full stop. `error` is the text the
+/// engine stored.
 pub fn reason(error: &str) -> String {
+    let error = error.trim_end_matches('.');
     let gmail = error.split_once("): ").filter(|(head, _)| head.starts_with("Gmail API "));
     match (error, gmail) {
         ("not found", _) => "Not in Gmail any more".into(),
@@ -237,5 +239,9 @@ mod tests {
             "Gmail said: Attachment too large"
         );
         assert_eq!(reason("something else"), "something else");
+        assert_eq!(
+            reason("Gmail API 503 (backendError): The service is currently unavailable."),
+            "Gmail said: The service is currently unavailable"
+        );
     }
 }

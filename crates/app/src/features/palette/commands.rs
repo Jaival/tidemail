@@ -53,6 +53,7 @@ fn shortcut_action(keys: &str) -> Option<Box<dyn Action>> {
         "Esc" => Box::new(CloseReader),
         "Ctrl+Z" => Box::new(Undo),
         "F5" => Box::new(SyncNow),
+        "Ctrl+J" => Box::new(ToggleActivity),
         "Ctrl+=" => Box::new(TextLarger),
         "Ctrl+-" => Box::new(TextSmaller),
         "Ctrl+0" => Box::new(TextReset),
@@ -128,10 +129,6 @@ pub(super) fn palette_items(state: &Entity<AppState>, cx: &App) -> Vec<Item> {
         let accounts = state.clone();
         items.push(Item::new("Accounts and sync…", move |_, cx| {
             accounts.update(cx, |s, cx| s.push_overlay(Overlay::Accounts, cx))
-        }));
-        let details = state.clone();
-        items.push(Item::new("Sync details…", move |_, cx| {
-            details.update(cx, |s, cx| s.push_overlay(Overlay::SyncDetails, cx))
         }));
         let signatures = state.clone();
         items.push(Item::new("Signatures…", move |_, cx| {

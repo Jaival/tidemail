@@ -11,13 +11,16 @@ use gpui_kit::{
 };
 use tidemail_db::{
     read,
-    types::{AccountSync, InboxGroup, OutgoingMail, ThreadSender, UnreadCount, View},
+    types::{
+        AccountSync, AccountSyncState, InboxGroup, OutgoingMail, RunningSend, SyncStatus,
+        ThreadSender, UnreadCount, View,
+    },
 };
 
 use super::{Open, Shell};
 use crate::{
     actions, data,
-    features::drafts::DRAFT,
+    features::{drafts::DRAFT, status::Fix},
     preset::Preset,
     settings::{ColorChoice, Settings, ThemePref, TEXT_SIZES},
     state::{self, Nav, Overlay, StateEvent},
@@ -183,7 +186,6 @@ fn overlays() -> Vec<Overlay> {
         Overlay::Appearance { fonts: false },
         Overlay::Appearance { fonts: true },
         Overlay::Accounts,
-        Overlay::SyncDetails,
     ]
 }
 
@@ -231,9 +233,8 @@ fn focus_returns_to_the_compose_field(cx: &mut TestAppContext) {
 fn the_top_overlay_is_shown(cx: &mut TestAppContext) {
     let (shell, cx) = shell(Preset::Tide, cx);
     for (below, top) in [
-        (Overlay::SyncDetails, Overlay::Palette),
         (Overlay::Palette, Overlay::GoPicker),
-        (Overlay::Accounts, Overlay::SyncDetails),
+        (Overlay::Accounts, Overlay::Palette),
         (Overlay::GoPicker, Overlay::Appearance { fonts: false }),
     ] {
         push(&shell, below.clone(), cx);
@@ -245,6 +246,152 @@ fn the_top_overlay_is_shown(cx: &mut TestAppContext) {
         cx.simulate_keystrokes("escape");
         assert_eq!(shown(&shell, cx), None);
         assert!(shell_focused(&shell, cx));
+    }
+}
+
+/// The Activity panel is on screen.
+fn activity(cx: &mut VisualTestContext) -> bool {
+    cx.run_until_parked();
+    cx.debug_bounds("activity").is_some()
+}
+
+#[gpui_kit::test]
+fn activity_leaves_the_keys_to_the_list(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Tide, cx);
+    cx.simulate_keystrokes("ctrl-j");
+    assert!(activity(cx) && shell_focused(&shell, cx));
+    cx.simulate_keystrokes("j");
+    assert_eq!(current(&shell, cx), (Some(4), true));
+    assert!(activity(cx));
+    // Esc is for Activity, then for the reader.
+    cx.simulate_keystrokes("escape");
+    assert!(!activity(cx));
+    assert_eq!(current(&shell, cx), (Some(4), true));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(current(&shell, cx), (Some(4), false));
+    cx.simulate_keystrokes("ctrl-j ctrl-j");
+    assert!(!activity(cx));
+}
+
+#[gpui_kit::test]
+fn esc_closes_an_overlay_then_activity_then_compose(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Tide, cx);
+    cx.simulate_keystrokes("c");
+    let field = cx.update(|window, cx| window.focused(cx));
+    cx.simulate_keystrokes("ctrl-j");
+    push(&shell, Overlay::Palette, cx);
+    assert!(activity(cx));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(shown(&shell, cx), None);
+    assert!(activity(cx));
+    assert!(cx.update(|window, cx| window.focused(cx)) == field);
+    cx.simulate_keystrokes("escape");
+    assert!(!activity(cx) && shell.read_with(cx, |s, _| s.compose.is_some()));
+    cx.simulate_keystrokes("escape");
+    assert!(shell.read_with(cx, |s, _| s.compose.is_none()));
+}
+
+#[gpui_kit::test]
+fn a_click_on_the_status_line_opens_activity_and_one_beside_it_closes_it(cx: &mut TestAppContext) {
+    for preset in [Preset::Tide, Preset::Command] {
+        let mut cx = cx.clone();
+        let (_, cx) = shell(preset, &mut cx);
+        cx.simulate_resize(size(px(1200.), px(800.)));
+        cx.simulate_keystrokes("c");
+        let field = cx.update(|window, cx| window.focused(cx));
+        click_on("status-line", cx);
+        assert!(activity(cx), "{preset:?}");
+        // On the panel itself nothing happens.
+        let panel = cx.debug_bounds("activity").unwrap();
+        cx.simulate_click(panel.origin + gpui_kit::point(px(30.), px(20.)), Modifiers::none());
+        assert!(activity(cx), "{preset:?}");
+        click_on("status-line", cx);
+        assert!(!activity(cx), "{preset:?}");
+        cx.simulate_keystrokes("ctrl-j");
+        assert!(activity(cx), "{preset:?}");
+        cx.simulate_click(gpui_kit::point(px(600.), px(100.)), Modifiers::none());
+        assert!(!activity(cx), "{preset:?}");
+        assert!(cx.update(|window, cx| window.focused(cx)) == field, "{preset:?}");
+    }
+}
+
+/// The reader's webview lies above everything that GPUI draws.
+#[gpui_kit::test]
+fn activity_keeps_clear_of_the_reader(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Tide, cx);
+    for (width, text) in [(1200., 100), (900., 100), (900., 150)] {
+        cx.simulate_resize(size(px(width), px(640.)));
+        shell.update_in(cx, |s, window, cx| {
+            s.state.update(cx, |s, cx| {
+                s.set_text_size(text, window, cx);
+                s.activity_open = false;
+                s.toggle_activity(cx);
+                assert!(!s.reader_covered());
+            })
+        });
+        assert!(activity(cx));
+        let (panel, sheet) = (cx.debug_bounds("activity").unwrap(), cx.debug_bounds("sheet").unwrap());
+        assert!(panel.right() < sheet.left(), "{width} {text}: {panel:?} {sheet:?}");
+        let line = cx.debug_bounds("status-line").unwrap();
+        assert!(panel.bottom() < line.top(), "{width} {text}: {panel:?} {line:?}");
+        assert!(panel.top() > px(0.));
+    }
+    // In Command it lies over the mail: the webview has to go.
+    shell.update(cx, |s, cx| {
+        s.state.update(cx, |s, _| {
+            s.settings.preset = Preset::Command;
+            assert!(s.reader_covered());
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn activity_takes_the_undo_of_a_toast(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Tide, cx);
+    let send = RunningSend {
+        id: 3,
+        account_id: 1,
+        subject: "Saturday".into(),
+        to: "Ann".into(),
+        due: tidemail_db::now_ms() + 600_000,
+        retrying: false,
+        can_undo: true,
+        percent: None,
+    };
+    let sync = AccountSync { account_id: 1, state: AccountSyncState::Idle, ..Default::default() };
+    let status = SyncStatus { accounts: vec![sync], sends: vec![send], ..Default::default() };
+    shell.update(cx, |s, cx| {
+        s.state.update(cx, |s, cx| {
+            s.on_status(status, cx);
+            cx.emit(StateEvent::SendQueued { outbox_id: 3 });
+        })
+    });
+    cx.run_until_parked();
+    let toast = |cx: &mut VisualTestContext| {
+        shell.update(cx, |s, cx| s.toast_content(true, cx).is_some())
+    };
+    assert!(toast(cx));
+    cx.simulate_keystrokes("ctrl-j");
+    assert!(activity(cx) && !toast(cx));
+    // The message comes back to compose: Activity makes room.
+    click_on("Undo", cx);
+    assert!(!activity(cx));
+}
+
+#[gpui_kit::test]
+fn a_toast_goes_when_activity_used_its_undo(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Tide, cx);
+    shell.update(cx, |s, cx| {
+        s.state.update(cx, |_, cx| {
+            let text = "Archived".into();
+            cx.emit(StateEvent::ActionDone { text, action_ids: vec![7], offer: None });
+        })
+    });
+    // The undo of another job leaves it.
+    for (id, stays) in [(8, true), (7, false)] {
+        shell.update(cx, |s, cx| s.state.update(cx, |s, cx| s.run_fix(Fix::Undo(vec![id]), cx)));
+        // Before the engine answers: it does not know these actions.
+        assert_eq!(shell.read_with(cx, |s, _| s.toast.is_some()), stays);
     }
 }
 

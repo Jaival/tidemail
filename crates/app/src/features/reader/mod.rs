@@ -478,7 +478,7 @@ impl Reader {
         let state = self.state.read(cx);
         let on = self.html_mode
             && state.selected.is_some()
-            && !state.overlay_open()
+            && !state.reader_covered()
             // A new message covers the reader; an inline reply does not.
             && !(state.composing && state.compose_thread.is_none())
             && (state.spec().reader == ReaderPlacement::Split || state.reading);

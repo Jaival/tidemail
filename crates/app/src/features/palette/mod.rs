@@ -117,10 +117,7 @@ pub fn open(
                 delete_project_items(state, project_key, name, *threads),
             )
         }
-        Overlay::Toast
-        | Overlay::Appearance { .. }
-        | Overlay::Accounts
-        | Overlay::SyncDetails => return None,
+        Overlay::Toast | Overlay::Appearance { .. } | Overlay::Accounts => return None,
     };
     let picker = cx.new(|cx| {
         let mut picker =

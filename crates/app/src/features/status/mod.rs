@@ -1,24 +1,20 @@
 //! What Tidemail does at the moment. The status line says the most important
 //! part: a problem with its button, "Offline since 14:20", the first job, or
-//! "Up to date".
+//! "Up to date". A click opens the rest: the Activity panel.
 
-mod details;
 mod jobs;
+mod panel;
 mod track;
 mod words;
 
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{prelude::FluentBuilder, *};
 use tidemail_db::types::{Account, SyncStatus};
 
-use crate::{
-    format,
-    state::{AppState, Overlay},
-    theme::colors,
-    ui,
-};
+use crate::{format, state::AppState, theme::colors, ui};
 
-pub use details::SyncDetails;
 pub use jobs::{Download, Facts, Fix, Key};
+pub use panel::ActivityPanel;
 pub use track::Activity;
 
 use jobs::{Group, Job};
@@ -89,14 +85,18 @@ fn headline(jobs: &[Job], status: &SyncStatus, accounts: &[Account]) -> Headline
     }
 }
 
-/// The button of a job.
-fn fix_button(id: impl Into<ElementId>, fix: &Fix, state: &Entity<AppState>, cx: &App) -> Stateful<Div> {
+/// The button of a job. Its id says what it does: the job can change between
+/// mouse down and up, and the click must not go to another one.
+fn fix_button(fix: &Fix, state: &Entity<AppState>, cx: &App) -> Stateful<Div> {
+    let id = ElementId::Name(format!("{fix:?}").into());
     let (fix, state) = (fix.clone(), state.clone());
     ui::text_button(id, fix.label(), colors(cx))
+        .debug_selector(|| fix.label().into())
+        .font_weight(FontWeight::SEMIBOLD)
         .on_click(move |_, _, cx| state.update(cx, |s, cx| s.run_fix(fix.clone(), cx)))
 }
 
-/// The status line. It fills its box; a click opens Sync details.
+/// The status line. It fills its box; a click opens Activity and closes it.
 pub fn line(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
     let c = colors(cx);
     let s = state.read(cx);
@@ -106,7 +106,7 @@ pub fn line(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
         Tone::Busy => (c.fg, c.accent),
         Tone::Bad => (c.danger, c.danger),
     };
-    let open = state.clone();
+    let (open, toggle) = (s.activity_open, state.clone());
     div()
         .size_full()
         .flex()
@@ -125,8 +125,12 @@ pub fn line(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
                 .gap_2()
                 .rounded(px(ui::RADIUS))
                 .cursor_pointer()
-                .hover(|d| d.bg(c.hover))
+                .map(|d| match open {
+                    true => d.bg(c.nav_selected),
+                    false => d.hover(|d| d.bg(c.hover)),
+                })
                 .text_color(color)
+                .tooltip(|window, cx| Tooltip::new("Activity  Ctrl+J").build(window, cx))
                 .child(div().flex_none().child(ui::icon(h.icon, 16., icon)))
                 .child(div().flex_1().min_w_0().truncate().child(h.text))
                 .when_some(h.percent, |d, p| d.child(div().flex_none().child(format!("{p} %"))))
@@ -140,13 +144,11 @@ pub fn line(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
                             .child(more),
                     )
                 })
-                .on_click(move |_, _, cx| {
-                    open.update(cx, |s, cx| s.push_overlay(Overlay::SyncDetails, cx))
-                }),
+                // The focus stays in the compose field.
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(move |_, _, cx| toggle.update(cx, |s, cx| s.toggle_activity(cx))),
         )
-        .when_some(h.fix, |d, fix| {
-            d.child(fix_button("status-fix", &fix, state, cx).h_full().px_2())
-        })
+        .when_some(h.fix, |d, fix| d.child(fix_button(&fix, state, cx).h_full().px_2()))
 }
 
 #[cfg(test)]

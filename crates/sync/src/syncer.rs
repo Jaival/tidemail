@@ -192,7 +192,7 @@ fn after_error(e: &Error, backoff: Duration) -> (AccountSyncState, Duration) {
     }
 }
 
-/// A sync error for the Sync details panel.
+/// A sync error for the Activity panel.
 fn error_text(e: &Error) -> String {
     match e {
         Error::Api(ApiError::Offline(_)) => "No connection to Gmail".into(),

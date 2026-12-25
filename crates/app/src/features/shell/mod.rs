@@ -32,7 +32,7 @@ use crate::{
         },
         reader::Reader,
         search::{Results, Search, SearchEvent},
-        status::{self, SyncDetails},
+        status::{self, ActivityPanel, Fix},
     },
     format,
     preset::{NavStyle, ReaderPlacement},
@@ -54,7 +54,6 @@ enum Open {
     Picker(Overlay, Entity<Picker>),
     Appearance(Entity<Appearance>),
     Accounts(Entity<AccountsPanel>),
-    SyncDetails(Entity<SyncDetails>),
 }
 
 impl Open {
@@ -63,7 +62,6 @@ impl Open {
             Open::Picker(overlay, _) => overlay.clone(),
             Open::Appearance(a) => a.read(cx).overlay(),
             Open::Accounts(_) => Overlay::Accounts,
-            Open::SyncDetails(_) => Overlay::SyncDetails,
         }
     }
 
@@ -72,7 +70,6 @@ impl Open {
             Open::Picker(_, view) => view.clone().into(),
             Open::Appearance(view) => view.clone().into(),
             Open::Accounts(view) => view.clone().into(),
-            Open::SyncDetails(view) => view.clone().into(),
         }
     }
 }
@@ -88,6 +85,8 @@ pub struct Shell {
     /// The top overlay. While it is open it has the focus: the single-key
     /// shortcuts are off.
     open: Option<Open>,
+    /// While it is open (`AppState::activity_open`). Overlays draw over it.
+    activity: Option<Entity<ActivityPanel>>,
     toast: Option<Toast>,
     toast_timer: Option<Task<()>>,
     /// Compose form: a new message in the reader's place, a reply / forward
@@ -110,7 +109,7 @@ impl Shell {
         let drafts = cx.new(|cx| DraftList::new(state.clone(), cx));
         let reader = cx.new(|cx| Reader::new(state.clone(), window, cx));
         let search = cx.new(|cx| Search::new(state.clone(), window, cx));
-        let sub = cx.subscribe_in(&state, window, |this, _, event, window, cx| match event {
+        let sub = cx.subscribe_in(&state, window, |this, state, event, window, cx| match event {
             StateEvent::NavChanged
             | StateEvent::AccountsChanged
             | StateEvent::SidebarChanged
@@ -119,7 +118,15 @@ impl Shell {
             | StateEvent::ReadingChanged
             | StateEvent::ComposeChanged
             | StateEvent::SettingsChanged => cx.notify(),
-            StateEvent::OverlaysChanged => this.sync_open(window, cx),
+            StateEvent::OverlaysChanged => {
+                let open = state.read(cx).activity_open;
+                let panel = this.activity.take().filter(|_| open);
+                this.activity = panel.or_else(|| {
+                    open.then(|| cx.new(|cx| ActivityPanel::new(state.clone(), cx)))
+                });
+                this.sync_open(window, cx);
+                cx.notify();
+            }
             StateEvent::ActionDone { text, action_ids, offer } => this.show_toast(
                 Toast::new(Tone::Info, text.clone())
                     .undo(Undo::Actions(action_ids.clone()))
@@ -137,6 +144,12 @@ impl Shell {
                 }),
                 window, cx,
             ),
+            StateEvent::FixRun(fix) => {
+                // Its "Undo" was used.
+                if this.toast.as_ref().is_some_and(|t| same_undo(fix, t)) {
+                    this.close_toast(cx);
+                }
+            }
             StateEvent::SendQueued { outbox_id } => this.show_toast(
                 Toast::new(Tone::Info, "Sending…").undo(Undo::Send(*outbox_id)),
                 window, cx,
@@ -196,6 +209,7 @@ impl Shell {
             search,
             focus,
             open: None,
+            activity: None,
             toast: None,
             toast_timer: None,
             compose: None,
@@ -228,9 +242,6 @@ impl Shell {
             }
             (Some(Overlay::Accounts), _) => {
                 Some(Open::Accounts(cx.new(|cx| AccountsPanel::new(state, window, cx))))
-            }
-            (Some(Overlay::SyncDetails), _) => {
-                Some(Open::SyncDetails(cx.new(|cx| SyncDetails::new(state, window, cx))))
             }
             (Some(overlay), _) => palette::open(&overlay, &state, window, cx)
                 .map(|picker| Open::Picker(overlay, picker)),
@@ -422,11 +433,11 @@ impl Shell {
         compose.read(cx).thread().is_none().then(|| compose.clone())
     }
 
-    /// Esc: close the top overlay (Appearance puts back its settings).
-    /// False if none is open.
+    /// Esc: close the top overlay (Appearance puts back its settings), else
+    /// Activity. False if none is open.
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(top) = self.state.read(cx).top_overlay().cloned() else {
-            return false;
+            return self.state.update(cx, |s, cx| s.close_activity(cx));
         };
         match (&top, &self.open) {
             (Overlay::Appearance { .. }, Some(Open::Appearance(a))) => {
@@ -601,6 +612,17 @@ impl Render for Shell {
                     this.search.update(cx, |s, cx| s.clear(window, cx))
                 }
             }))
+            // Activity lies over the search and compose fields: their Esc is
+            // for it first.
+            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
+                let overlay = this.state.read(cx).overlay_open();
+                if !overlay && this.state.update(cx, |s, cx| s.close_activity(cx)) {
+                    cx.stop_propagation();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleActivity, _, cx| {
+                this.state.update(cx, |s, cx| s.toggle_activity(cx))
+            }))
             .on_action(cx.listener(|this, _: &CommandPalette, window, cx| {
                 match this.state.read(cx).top_overlay() {
                     // Done or Cancel first: the palette would stack over it.
@@ -740,13 +762,30 @@ impl Render for Shell {
             .child(self.title_bar(window, cx))
             .child(self.body(window, cx))
             .when(spec.hint_bar, |d| d.child(self.hint_bar(cx)))
+            .children(self.activity.clone())
             .when_some(self.open.as_ref(), |d, open| d.child(open.view()))
     }
 }
 
+/// The button of a job and the "Undo" of the toast do the same.
+fn same_undo(fix: &Fix, toast: &Toast) -> bool {
+    match (fix, &toast.undo) {
+        (Fix::Undo(ids), Some(Undo::Actions(of))) => ids.iter().any(|id| of.contains(id)),
+        (Fix::TakeBack(id), Some(Undo::Send(of))) => id == of,
+        _ => false,
+    }
+}
+
 impl Shell {
+    /// Activity shows a job with the same "Undo".
+    fn in_activity(&self, toast: &Toast, cx: &App) -> bool {
+        let s = self.state.read(cx);
+        let mut fixes = s.activity.jobs.iter().flat_map(|j| &j.fixes);
+        s.activity_open && toast.offer.is_none() && fixes.any(|fix| same_undo(fix, toast))
+    }
+
     fn toast_content(&self, stacked: bool, cx: &Context<Self>) -> Option<Div> {
-        let toast = self.toast.as_ref()?;
+        let toast = self.toast.as_ref().filter(|t| !self.in_activity(t, cx))?;
         Some(palette::toast::content(
             toast,
             stacked,
@@ -928,14 +967,16 @@ impl Shell {
                             (false, Some(_)) => d,
                         })
                         .when_some(self.toast_content(true, cx), |d, t| {
-                            d.child(
+                            // Over Activity too, but not over an overlay: that
+                            // comes later.
+                            d.child(deferred(
                                 div()
                                     .absolute()
                                     .bottom_3()
                                     .left_3()
                                     .right_3()
                                     .child(palette::toast::card(t, cx)),
-                            )
+                            ))
                         }),
                 ),
         )
@@ -998,6 +1039,8 @@ impl Shell {
         };
         // The open form handles its keys, also while focus is elsewhere.
         let target = self.compose().map_or(self.focus.clone(), |f| f.focus_handle(cx));
+        let toast = self.toast_content(false, cx);
+        let toasting = toast.is_some();
         div()
             .h(ui::rem(30.))
             .flex_none()
@@ -1005,7 +1048,7 @@ impl Shell {
             .flex()
             .items_center()
             .gap_4()
-            .map(|d| match self.toast_content(false, cx) {
+            .map(|d| match toast {
                 // Toasts take the place of the hints (never over the webview).
                 Some(t) => d.child(t),
                 // Hints that do not fit wrap to a second line, out of sight.
@@ -1035,7 +1078,7 @@ impl Shell {
                         })),
                 ),
             })
-            .when(self.toast.is_some(), |d| d.child(div().flex_1()))
+            .when(toasting, |d| d.child(div().flex_1()))
             .child(
                 div()
                     .flex_none()

@@ -25,10 +25,10 @@ use crate::{
     data::{self, Db},
     features::{
         palette::toast::RuleOffer,
-        status::{Activity, Download, Facts, Key},
+        status::{Activity, Download, Facts, Fix, Key},
     },
     format,
-    preset::{Preset, PresetSpec},
+    preset::{Preset, PresetSpec, ReaderPlacement},
     settings::{Settings, ThemePref},
 };
 
@@ -172,8 +172,6 @@ pub enum Overlay {
     Appearance { fonts: bool },
     /// How much mail each account keeps; download older mail (`features::accounts`).
     Accounts,
-    /// Last and next check, what is left, the last error (`features::status`).
-    SyncDetails,
     /// Not pushed: toasts sit in the list pane or hint bar, never over the webview (ADR 0002).
     #[allow(dead_code)]
     Toast,
@@ -226,6 +224,8 @@ pub enum StateEvent {
     },
     /// Compose opened or closed (`AppState::composing`).
     ComposeChanged,
+    /// A button of a job was used (`AppState::run_fix`).
+    FixRun(Fix),
     /// A message went into the send queue; `outbox_id` undoes it.
     SendQueued {
         outbox_id: i64,
@@ -270,6 +270,8 @@ pub struct AppState {
     pub status: SyncStatus,
     /// The jobs of the status line, made from `status` and `downloads`.
     pub activity: Activity,
+    /// The Activity panel is open. It is no overlay: the keys of the list work.
+    pub activity_open: bool,
     /// Attachments on their way.
     pub downloads: Vec<Download>,
     pub settings: Settings,
@@ -323,6 +325,7 @@ impl AppState {
             composing: false,
             compose_thread: None,
             activity,
+            activity_open: false,
             downloads: Vec::new(),
             status,
             settings,
@@ -658,6 +661,12 @@ impl AppState {
 
     pub fn overlay_open(&self) -> bool {
         !self.overlays.is_empty()
+    }
+
+    /// Something is drawn over the reader. In Tide, Activity stays beside it.
+    pub fn reader_covered(&self) -> bool {
+        let replaced = self.spec().reader == ReaderPlacement::Replace;
+        self.overlay_open() || self.activity_open && replaced
     }
 
     pub fn top_overlay(&self) -> Option<&Overlay> {

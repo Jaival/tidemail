@@ -49,11 +49,30 @@ impl AppState {
         }
     }
 
+    pub fn toggle_activity(&mut self, cx: &mut Context<Self>) {
+        self.activity_open = !self.activity_open;
+        cx.emit(StateEvent::OverlaysChanged);
+    }
+
+    /// `false`: it is not open.
+    pub fn close_activity(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.activity_open;
+        if open {
+            self.toggle_activity(cx);
+        }
+        open
+    }
+
     /// The button of a job.
     pub fn run_fix(&mut self, fix: Fix, cx: &mut Context<Self>) {
+        cx.emit(StateEvent::FixRun(fix.clone()));
         match fix {
             Fix::Undo(ids) => self.undo(ids, cx),
-            Fix::TakeBack(id) | Fix::EditSend(id) => self.take_back_send(id, cx),
+            Fix::TakeBack(id) | Fix::EditSend(id) => {
+                // The message opens in compose.
+                self.close_activity(cx);
+                self.take_back_send(id, cx);
+            }
             Fix::RetrySend(id) => self.engine_write("Retry", cx, move |e| e.retry_send(id)),
             // One that fails does not stop the others.
             Fix::RetryActions(ids) => self.engine_write("Retry", cx, move |e| {

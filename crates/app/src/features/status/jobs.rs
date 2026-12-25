@@ -216,6 +216,14 @@ impl Peaks {
     }
 }
 
+/// "3 h" for an account that was not synced for that long and has a problem.
+/// Not while it tries again. Without a network the line says "Offline"; when
+/// that comes back, this account follows the first one in seconds.
+pub fn late(a: &AccountSync, now: i64) -> Option<String> {
+    let since = a.failing_since.filter(|_| a.state == AccountSyncState::Idle)?;
+    (now - since >= LATE_MS).then(|| format::age(now - a.last_sync_at.unwrap_or(since)))
+}
+
 /// `left` is not more than `peak`, and `peak` not 0.
 fn percent(peak: u32, left: u32) -> u8 {
     (u64::from(peak - left) * 100 / u64::from(peak)) as u8
@@ -270,13 +278,9 @@ fn problems(f: Facts, now: i64) -> Vec<Job> {
             need(Key::SignIn(id), "icons/tide-alert.svg", title, why.into(), vec![Fix::SignIn]);
             continue;
         }
-        // Not while it tries again. Without a network the line says "Offline";
-        // when that comes back, this account follows the first one in seconds.
-        let failing = a.failing_since.filter(|_| a.state == AccountSyncState::Idle);
-        let Some(since) = failing.filter(|since| now - since >= LATE_MS) else {
+        let Some(age) = late(a, now) else {
             continue;
         };
-        let age = format::age(now - a.last_sync_at.unwrap_or(since));
         let why = a.last_error.as_ref().map(|e| words::reason(&e.text));
         let next = a.next_check_at.filter(|at| *at > now);
         let next = next.map(|at| format!("next try in {}", until(at, now)));
@@ -472,12 +476,12 @@ fn backfill(a: &AccountSync, b: Backfill, name: &str) -> Option<Job> {
         true => (
             Key::OlderMail(id),
             "icons/tide-archive.svg",
-            "Downloading older mail",
+            "Older mail",
             format!("Older mail of {name} is here"),
         ),
     };
     let mail = match a.sync_from {
-        Some(from) => format!("mail since {}", format::long_date(from)),
+        Some(from) => format!("since {}", format::long_date(from)),
         None => "all mail".into(),
     };
     Some(Job {
@@ -510,7 +514,7 @@ fn bodies(a: &AccountSync, name: &str, peaks: &mut Peaks) -> Option<Job> {
         ..Job::new(
             key,
             "icons/tide-drafts.svg",
-            "Downloading message text",
+            "Message text",
             format!("{name} · {} left", plural(left as usize, "message")),
         )
     })
@@ -803,7 +807,7 @@ pub mod tests {
     #[test]
     fn mail_that_comes_in() {
         let from = Some(1_750_000_000_000);
-        let since = format!("mail since {}", format::long_date(1_750_000_000_000));
+        let since = format!("since {}", format::long_date(1_750_000_000_000));
         let first = Some(Backfill { percent: 61, older: false });
         let older = Some(Backfill { percent: 12, older: true });
         let mut s = calm();
@@ -814,7 +818,7 @@ pub mod tests {
             rows(&s),
             [
                 a(Now, "First sync", &personal, Some(61), ""),
-                a(Now, "Downloading older mail", "Atlas Work · all mail", Some(12), ""),
+                a(Now, "Older mail", "Atlas Work · all mail", Some(12), ""),
             ]
         );
         s.accounts[0].state = AccountSyncState::Offline;
@@ -830,7 +834,7 @@ pub mod tests {
             jobs_of(&s, &mut peaks).pop().map(row)
         };
         assert_eq!(one(49), None, "a normal poll");
-        let title = "Downloading message text";
+        let title = "Message text";
         let row = |detail, percent| Some(a(Now, title, detail, Some(percent), ""));
         assert_eq!(one(4_812), row("Personal · 4,812 messages left", 0));
         assert_eq!(one(1), row("Personal · 1 message left", 99));
