@@ -21,15 +21,18 @@ Phase 4 (inbox groups, projects; ADR 0005) is built. History up to 2026-12-16 (P
   3. PR #41 `sync-and-sign-in` (base `safe-sending`): sync, sign-in and opened messages after a failure. Has slice 1 (engine) of `plans/025-sync.md`.
   4. PR #43 `projects-and-accounts` (base `sync-and-sign-in`): project renames, files of deleted accounts, an error box at a failed start.
   5. PR #44 `clean-up` (base `projects-and-accounts`): test folders, the editor spike, old comments, search snippets without HTML.
-- Activity and the status line (`plans/027-activity.md`), 2026-12-25: local branch `activity`, not pushed, no PR. It holds both stacks (#32 to #44, joined without the unused import `Snippet`) and three commits. Cross-checked by Gemini 4 Neon per commit.
+- Activity and the status line (`plans/027-activity.md`), 2026-12-25: branch `activity`, pushed 2026-12-26, no PR. It holds both stacks (#32 to #44, joined without the unused import `Snippet`) and its own commits. Cross-checked by Gemini 4 Neon per commit.
   - The engine tells one entry per request and per message (`RunningAction`, `RunningSend` in `crates/db/src/types.rs`), and says `Syncing` only while it lists mail or after "Sync now".
   - One list of jobs (`crates/app/src/features/status/jobs.rs`) feeds the status line and the panel (`panel.rs`). `track.rs` keeps "Just done".
-  - Looked at with fake states on a copy of `bench.db`: Tide and Command, dark, light and high contrast, 100 % and 150 %, 900 px and wide. Not tried with a real mailbox.
+  - Looked at with fake states on a copy of `bench.db`: Tide and Command, dark, light and high contrast, 100 % and 150 %, 900 px and wide.
+  - Tried on 2026-12-26 with a fake Gmail server (a throwaway build, not in the repo) on a copy of `bench.db`: archive, trash, label, move, star, undo, compose, reply, forward with files, draft, project rename, download, first sync, message text, sign-out and sign-in, offline, refused sign-in, an account that fails, failed actions and sends with Retry, Edit and Dismiss; Tide and Command, dark, light and high contrast, 900x640 and 150 %. Not tried with a real mailbox.
+  - Three faults found there and fixed: an action behind a failing one stood under "Now" without end; "Sign in" on an account that exists said "Added … downloads the last 6 months"; a click in an HTML message did not close the panel.
+  - Left open (not from this branch): in compose, Esc does nothing while no field has the focus; `e` on an archived thread in the search results archives it again; Gmail errors that cannot pass (400) are retried like others (8 times for actions, 3 for sends).
 
 ## Next
 
 - Try the test build of `activity` with the real mailbox: send, reply, draft, project rename, sign-out, and Activity (`Ctrl+J`) while these run and without a network. Make a copy of the database folder first.
-- Then merge: #32, #33, #35, #36, #37, #38, and #39, #41, #43, #44, each group in this order; #40 at any time. Push `activity` last, as its own PR.
+- Then merge: #32, #33, #35, #36, #37, #38, and #39, #41, #43, #44, each group in this order; #40 at any time. Open the PR of `activity` last.
 
 ## Open decisions
 
