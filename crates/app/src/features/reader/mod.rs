@@ -198,6 +198,7 @@ impl Reader {
             loaded_tx: tx,
             mut loaded,
             mut menus,
+            mut clicks,
         } = match built {
             Ok(built) => built,
             Err(e) => {
@@ -224,6 +225,15 @@ impl Reader {
                     if let Some(text) = page::parse_selection(&json).filter(|_| this.nonce == nonce) {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
                     }
+                });
+            }
+        })
+        .detach();
+        // A click outside the Activity panel closes it, also one in the page.
+        cx.spawn(async move |this, cx| {
+            while let Some(()) = clicks.next().await {
+                let _ = this.update(cx, |this, cx| {
+                    this.state.update(cx, |s, cx| s.close_activity(cx))
                 });
             }
         })
