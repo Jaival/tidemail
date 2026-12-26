@@ -300,11 +300,18 @@ pub fn running(
     now: i64,
     recent: &VecDeque<Ticket>,
 ) -> Result<Vec<RunningAction>> {
+    // An earlier action of the thread that waits for its next try holds this
+    // one back (`UNBLOCKED`). An undo window that ends later still counts.
     let mut groups = conn.prepare_cached(
-        "SELECT created_at, min(id), count(*), min(account_id), max(account_id), \
-         min(next_attempt_at), max(last_error IS NOT NULL), \
-         max(attempts) = 0 AND min(next_attempt_at) > ?1 \
-         FROM action_queue WHERE failed = 0 GROUP BY created_at ORDER BY created_at",
+        "SELECT q.created_at, min(q.id), count(*), min(q.account_id), max(q.account_id), \
+         min(max(q.next_attempt_at, COALESCE(e.next_attempt_at, 0))), \
+         max(q.last_error IS NOT NULL) \
+           OR min(e.id IS NOT NULL AND e.next_attempt_at >= q.next_attempt_at), \
+         max(q.attempts) = 0 AND min(q.next_attempt_at) > ?1 \
+         FROM action_queue q LEFT JOIN action_queue e ON e.id = ( \
+           SELECT min(b.id) FROM action_queue b WHERE b.thread_id = q.thread_id \
+           AND b.failed = 0 AND b.id < q.id AND b.last_error IS NOT NULL) \
+         WHERE q.failed = 0 GROUP BY q.created_at ORDER BY q.created_at",
     )?;
     let mut first = conn.prepare_cached(
         "SELECT json_extract(q.payload_json, '$.kind'), COALESCE(t.subject, '') \

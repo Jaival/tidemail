@@ -1191,6 +1191,26 @@ async fn status_has_one_entry_per_request() {
     assert!(rest.due > h.engine.inner.clock.now_ms());
 }
 
+#[tokio::test(start_paused = true)]
+async fn an_action_behind_one_that_fails_waits_with_it() {
+    let (h, ids) = many_threads(2).await;
+    h.gmail.st().fail_modify = Some(ApiError::Other("boom".into()));
+    act(&h, &ids[..1], ActionKind::Star);
+    act(&h, &ids[..1], ActionKind::Archive);
+    until(|| h.engine.status().actions[0].retrying).await;
+    // Past the undo window of the second.
+    secs(6).await;
+    let waiting = h.engine.status().actions;
+    assert_eq!(waiting.len(), 2);
+    assert!(waiting[1].retrying && waiting[1].due == waiting[0].due, "{waiting:?}");
+    // In its undo window, a request with such a thread does not wait yet.
+    act(&h, &ids, ActionKind::MarkRead);
+    let held = h.engine.status().actions.pop().unwrap();
+    assert!(held.threads == 2 && !held.retrying, "{held:?}");
+    h.gmail.st().fail_modify = None;
+    until(|| h.engine.status().actions.is_empty()).await;
+}
+
 /// `n` threads of one message each, all in the inbox. No polls: they write
 /// to the database at their own times.
 async fn many_threads(n: i64) -> (H, Vec<i64>) {
