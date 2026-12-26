@@ -50,26 +50,20 @@ impl AppState {
         });
     }
 
-    /// Browser sign-in for a new Gmail account; its backfill starts after.
+    /// Browser sign-in: for a new Gmail account, whose backfill starts after,
+    /// or for one that signs in again.
     pub fn add_account(&mut self, cx: &mut Context<Self>) {
         cx.emit(StateEvent::Notice {
             text: "Sign in to Google in your browser…".into(),
         });
         let engine = self.engine.clone();
+        let before: Vec<i64> = self.accounts.iter().map(|a| a.id).collect();
         cx.spawn(async move |this, cx| {
             let result = engine.add_account().await;
             let _ = this.update(cx, |this, cx| match result {
                 Ok(account) => {
-                    cx.emit(StateEvent::Notice {
-                        text: format!(
-                            "Added {}. Tidemail downloads the last 6 months of mail. \
-                             This can take a while for a big mailbox. It runs while \
-                             Tidemail is open or in the tray, and needs internet. For \
-                             older mail, open Accounts and sync (Ctrl+K).",
-                            account.email
-                        )
-                        .into(),
-                    });
+                    let text = signed_in(&account.email, before.contains(&account.id));
+                    cx.emit(StateEvent::Notice { text: text.into() });
                     this.reload_accounts(cx);
                 }
                 Err(e) => cx.emit(StateEvent::ActionFailed {
@@ -116,6 +110,18 @@ impl AppState {
     }
 }
 
+/// `again`: Tidemail has the mail of this account.
+fn signed_in(email: &str, again: bool) -> String {
+    if again {
+        return format!("Signed in to {email} again.");
+    }
+    format!(
+        "Added {email}. Tidemail downloads the last 6 months of mail. This can take a \
+         while for a big mailbox. It runs while Tidemail is open or in the tray, and needs \
+         internet. For older mail, open Accounts and sync (Ctrl+K)."
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use tidemail_db::types::{Account, AccountSyncState};
@@ -146,5 +152,13 @@ mod tests {
         assert!(state.needs_sign_in(&out));
         assert!(state.needs_sign_in(&refused));
         assert!(!state.needs_sign_in(&fine));
+    }
+
+    #[test]
+    fn only_a_new_account_is_told_about_the_download() {
+        let new = super::signed_in("a@example.com", false);
+        assert!(new.contains("downloads the last 6 months"));
+        let again = super::signed_in("a@example.com", true);
+        assert_eq!(again, "Signed in to a@example.com again.");
     }
 }
