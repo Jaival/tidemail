@@ -214,6 +214,10 @@ pub enum StateEvent {
     ActionFailed {
         text: SharedString,
     },
+    /// Sign-in needs `config.toml`: the toast offers the guide.
+    SetupNeeded {
+        text: SharedString,
+    },
     /// A queued message was sent, or failed for good (toast).
     SendFinished {
         sent: bool,

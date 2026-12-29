@@ -66,6 +66,9 @@ impl AppState {
                     cx.emit(StateEvent::Notice { text: text.into() });
                     this.reload_accounts(cx);
                 }
+                Err(e) if format::is_setup_error(&e) => cx.emit(StateEvent::SetupNeeded {
+                    text: format::user_error(&e).into(),
+                }),
                 Err(e) => cx.emit(StateEvent::ActionFailed {
                     text: format!("Sign-in failed. {}", format::user_error(&e)).into(),
                 }),

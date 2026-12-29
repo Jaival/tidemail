@@ -9,6 +9,7 @@ on:
   pull_request:
     paths:
       - installer/**
+      - about.toml
       - .github/workflows/release.yml
 
 permissions:
@@ -39,6 +40,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Build the app
         run: cargo build --release --locked -p tidemail
+      - name: Collect the licences of the libraries
+        shell: bash
+        env:
+          NAME: cargo-about-0.9.3-x86_64-pc-windows-msvc
+          SHA256: 9e2942533ef1c592c4a70bdb384cae1550a3f5fc9ae40379b6662e3d2f16fe02
+        run: |
+          curl -sSfLO "https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/$NAME.tar.gz"
+          echo "$SHA256 *$NAME.tar.gz" | sha256sum -c -
+          tar xzf "$NAME.tar.gz"
+          mkdir -p target/licenses
+          "./$NAME/cargo-about.exe" generate --locked --fail -m crates/app/Cargo.toml -c about.toml -o target/licenses/libraries.txt installer/licenses.hbs
       - name: Build the installer
         run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\tidemail.iss'
       - name: Install it

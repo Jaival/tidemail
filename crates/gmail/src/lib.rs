@@ -88,7 +88,7 @@ pub fn load_config_from(path: &Path) -> Result<Config, Error> {
     let at = path.display();
     let text = std::fs::read_to_string(path).map_err(|e| {
         Error::Config(format!(
-            "cannot read {at}: {e}. Create it with client_id and client_secret (see README)"
+            "cannot read {at}: {e}. Create it with client_id and client_secret (see docs/google-sign-in.md)"
         ))
     })?;
     let config: Config = toml::from_str(&text).map_err(|e| {

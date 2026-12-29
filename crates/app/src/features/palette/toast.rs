@@ -25,9 +25,21 @@ pub struct Toast {
     /// What "Undo" reverts; `None` for errors and notices.
     pub undo: Option<Undo>,
     pub tone: Tone,
-    /// A second button: "Always for this sender" after `p` (ADR 0005).
-    pub offer: Option<RuleOffer>,
+    /// A second button.
+    pub offer: Option<Offer>,
 }
+
+/// What the second button of a toast does.
+pub enum Offer {
+    /// "Always for this sender" after `p` (ADR 0005).
+    Rule(RuleOffer),
+    /// How to set up the Google sign-in (`GUIDE_URL`).
+    SignInGuide,
+}
+
+/// The guide for the user's own Google client (`config.toml`).
+pub const GUIDE_URL: &str =
+    "https://github.com/Jaival/tidemail/blob/main/docs/google-sign-in.md";
 
 /// "Always for this sender": a project rule the user can confirm.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,13 +87,13 @@ impl Toast {
         self
     }
 
-    pub fn offer(mut self, offer: Option<RuleOffer>) -> Self {
+    pub fn offer(mut self, offer: Option<Offer>) -> Self {
         self.offer = offer;
         self
     }
 
     pub fn lifetime(&self) -> Duration {
-        if self.offer.is_some() {
+        if matches!(self.offer, Some(Offer::Rule(_))) {
             return SEND_LIFETIME;
         }
         match &self.undo {
@@ -151,8 +163,12 @@ pub fn content(
         .min_w_0()
         .text_color(if toast.tone == Tone::Error { c.danger } else { c.fg })
         .child(toast.text.clone());
-    let offer_btn = toast.offer.is_some().then(|| {
-        ui::text_button("toast-offer", "Always for this sender", c)
+    let offer_btn = toast.offer.as_ref().map(|offer| {
+        let label = match offer {
+            Offer::Rule(_) => "Always for this sender",
+            Offer::SignInGuide => "Open the guide",
+        };
+        ui::text_button("toast-offer", label, c)
             .font_weight(FontWeight::SEMIBOLD)
             .on_click(on_offer)
     });
