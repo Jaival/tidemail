@@ -11,6 +11,7 @@ use serde::Deserialize;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
+    task::JoinSet,
 };
 
 use crate::{tokens::RefreshStore, Config, Error, KeyringStore, SCOPE};
@@ -175,16 +176,31 @@ async fn respond(tab: &mut TcpStream, status: &str, page: &str) {
 }
 
 /// Accept connections until one carries the OAuth redirect; return the code
-/// and the browser tab's connection, which still waits for its page.
+/// and the browser tab's connection, which still waits for its page. Each
+/// connection is read on its own: browsers open spare ones, which stay silent
+/// or close.
 async fn wait_for_redirect(
     listener: &TcpListener,
     state: &str,
 ) -> Result<(String, TcpStream), Error> {
+    let mut tabs = JoinSet::new();
     loop {
-        let (mut stream, _) = listener.accept().await?;
-        let mut buf = vec![0u8; 8192];
-        let n = stream.read(&mut buf).await?;
-        let request = String::from_utf8_lossy(&buf[..n]);
+        let read = tokio::select! {
+            conn = listener.accept() => {
+                let (mut stream, _) = conn?;
+                tabs.spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = stream.read(&mut buf).await?;
+                    buf.truncate(n);
+                    Ok::<_, std::io::Error>((stream, buf))
+                });
+                continue;
+            }
+            Some(read) = tabs.join_next() => read,
+        };
+        // The browser dropped this connection.
+        let Ok(Ok((mut stream, buf))) = read else { continue };
+        let request = String::from_utf8_lossy(&buf);
         let target = request
             .lines()
             .next()

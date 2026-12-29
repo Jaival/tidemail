@@ -130,6 +130,46 @@ async fn sign_in_runs_pkce_flow_and_stores_refresh_token() {
     );
 }
 
+/// Browsers open spare connections and send nothing on them. One of these
+/// before the redirect must not hold up the sign-in.
+#[tokio::test]
+async fn sign_in_does_not_wait_for_a_silent_connection() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "at-1", "refresh_token": "rt-new",
+            "expires_in": 3600, "token_type": "Bearer"
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/gmail/v1/users/me/profile"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"emailAddress": "me@example.com"})))
+        .mount(&server)
+        .await;
+    let endpoints = Endpoints {
+        auth_url: format!("{}/auth", server.uri()),
+        token_url: format!("{}/token", server.uri()),
+        api_base: server.uri(),
+    };
+    let store = MemStore::default();
+    let mut silent = None;
+    let config = config();
+    let sign_in = sign_in_with(&config, &endpoints, &store, |url| {
+        let url = url::Url::parse(url).unwrap();
+        let q: HashMap<_, _> = url.query_pairs().into_owned().collect();
+        let port = url::Url::parse(&q["redirect_uri"]).unwrap().port().unwrap();
+        silent = Some(std::net::TcpStream::connect(("127.0.0.1", port)).unwrap());
+        let redirect = format!("{}?code=x&state={}", q["redirect_uri"], q["state"]);
+        tokio::spawn(async move { reqwest::get(redirect).await });
+        Ok(())
+    });
+    let signed = tokio::time::timeout(Duration::from_secs(10), sign_in).await;
+    assert_eq!(signed.expect("the sign-in waits").unwrap().email, "me@example.com");
+    drop(silent);
+}
+
 /// The Gmail permission box was left empty on Google's page: a token comes,
 /// but Gmail refuses. The browser must not say "Signed in".
 #[tokio::test]
@@ -192,6 +232,37 @@ async fn sign_in_rejects_state_mismatch() {
     assert!(matches!(err, Error::Auth(_)), "{err}");
 }
 
+/// Tokens from a server (which must stay alive) that gives `answer` to every
+/// refresh.
+async fn refresh_with(answer: ResponseTemplate) -> (MockServer, TokenSource) {
+    let server = MockServer::start().await;
+    Mock::given(method("POST")).respond_with(answer).mount(&server).await;
+    let store = Arc::new(MemStore::default());
+    store.set("a@x.com", "rt").unwrap();
+    let url = format!("{}/token", server.uri());
+    (server, TokenSource::new(config(), url, "a@x.com".into(), store))
+}
+
+/// Google has a problem, or there is no connection: the sign-in is still good.
+#[tokio::test]
+async fn failed_refresh_is_not_a_refused_sign_in() {
+    for answer in [
+        ResponseTemplate::new(503).set_body_string("try later"),
+        ResponseTemplate::new(429).set_body_string("too many"),
+        ResponseTemplate::new(200).set_body_string("<html>hotel wifi</html>"),
+    ] {
+        let (_server, ts) = refresh_with(answer).await;
+        let err = ts.access_token().await.unwrap_err();
+        assert!(matches!(err, Error::Token(_)), "{err}");
+    }
+    let store = Arc::new(MemStore::default());
+    store.set("a@x.com", "rt").unwrap();
+    // Nothing listens on this port.
+    let closed = "http://127.0.0.1:1/token".to_string();
+    let err = TokenSource::new(config(), closed, "a@x.com".into(), store).access_token().await.unwrap_err();
+    assert!(matches!(err, Error::Token(_)), "{err}");
+}
+
 #[tokio::test]
 async fn access_token_is_cached_and_revoked_token_is_auth_expired() {
     let server = MockServer::start().await;
@@ -229,6 +300,11 @@ async fn access_token_is_cached_and_revoked_token_is_auth_expired() {
         store.clone(),
     );
     assert!(matches!(ts.access_token().await, Err(Error::AuthExpired)));
+
+    // Refused for another reason (a wrong request): a sign-in problem too.
+    let wrong = ResponseTemplate::new(400).set_body_json(json!({"error": "invalid_request"}));
+    let (_server, ts) = refresh_with(wrong).await;
+    assert!(matches!(ts.access_token().await, Err(Error::Auth(_))));
 
     // No stored token at all.
     let ts = TokenSource::new(
