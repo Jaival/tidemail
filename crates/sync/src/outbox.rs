@@ -27,6 +27,9 @@ const OFFLINE_RETRY: Duration = Duration::from_secs(10);
 const AUTH_RETRY: Duration = Duration::from_secs(60);
 /// A send that keeps failing is shown quickly (a bad request will not heal).
 const MAX_ATTEMPTS: u32 = 3;
+/// Why a failed message that may have reached Gmail cannot be edited.
+const MAYBE_SENT: &str = "This message may already be sent. Choose Retry: Tidemail then checks \
+                          with Gmail, and does not send it twice";
 /// How often a running upload reports its progress.
 const PROGRESS: Duration = Duration::from_millis(200);
 
@@ -45,6 +48,18 @@ fn snippet(body: &str) -> String {
     flat.chars().take(200).collect()
 }
 
+/// `Error::Invalid` when Gmail may already have message `id`: opening it to
+/// edit would make a second copy.
+pub(crate) fn check_not_maybe_sent(conn: &Connection, id: i64) -> Result<()> {
+    let maybe = conn
+        .prepare_cached("SELECT 1 FROM outbox WHERE id = ?1 AND maybe_sent_draft IS NOT NULL")?
+        .exists([id])?;
+    if maybe {
+        return Err(Error::Invalid(MAYBE_SENT.into()));
+    }
+    Ok(())
+}
+
 /// Remove the local copy of a queued message and its outbox row.
 pub(crate) fn delete_local(conn: &Connection, id: i64) -> Result<Option<(OutgoingMail, i64)>> {
     let row: Option<(i64, String)> = conn
@@ -59,13 +74,25 @@ pub(crate) fn delete_local(conn: &Connection, id: i64) -> Result<Option<(Outgoin
     let thread = store::delete_message(conn, account_id, &local)?.unwrap_or(-1);
     if thread >= 0 {
         write::recompute_thread(conn, thread)?;
+        // The thread was only this message: its actions have nothing to change.
+        conn.execute(
+            "DELETE FROM action_queue WHERE thread_id = ?1 \
+             AND NOT EXISTS (SELECT 1 FROM threads WHERE id = ?1)",
+            [thread],
+        )?;
     }
     Ok(Some((serde_json::from_str(&json)?, thread)))
 }
 
 /// Gmail confirmed: its ids replace the local ones. If the sync already
 /// stored Gmail's copy, the local one goes.
-fn confirm(conn: &Connection, id: i64, account_id: i64, sent: &MessageRef) -> Result<Vec<i64>> {
+fn confirm(
+    inner: &Inner,
+    conn: &Connection,
+    id: i64,
+    account_id: i64,
+    sent: &MessageRef,
+) -> Result<Vec<i64>> {
     let local = format!("{LOCAL_PREFIX}{id}");
     // Sent: its draft is done.
     conn.execute("DELETE FROM drafts WHERE outbox_id = ?1", [id])?;
@@ -77,15 +104,22 @@ fn confirm(conn: &Connection, id: i64, account_id: i64, sent: &MessageRef) -> Re
     let Some((message, local_thread)) = row else {
         return Ok(vec![]);
     };
-    let synced = conn
-        .prepare_cached("SELECT 1 FROM messages WHERE account_id = ?1 AND gmail_id = ?2")?
-        .query_row(params![account_id, sent.id], |_| Ok(()))
-        .optional()?
-        .is_some();
-    if synced {
+    let local_gmail: String = conn
+        .prepare_cached("SELECT gmail_id FROM threads WHERE id = ?1")?
+        .query_row([local_thread], |r| r.get(0))?;
+    // A new message has its own thread until Gmail names one.
+    let own_thread = local_gmail.starts_with(LOCAL_PREFIX);
+    let synced: Option<i64> = conn
+        .prepare_cached("SELECT thread_id FROM messages WHERE account_id = ?1 AND gmail_id = ?2")?
+        .query_row(params![account_id, sent.id], |r| r.get(0))
+        .optional()?;
+    if let Some(target) = synced {
         store::delete_message(conn, account_id, &local)?;
         write::recompute_thread(conn, local_thread)?;
-        return Ok(vec![local_thread]);
+        if own_thread {
+            inner.thread_confirmed(conn, local_thread, target, &sent.thread_id)?;
+        }
+        return Ok(vec![local_thread, target]);
     }
     // With files: fetch Gmail's copy (`format=full`) so the reader lists
     // them as attachments of the sent message.
@@ -98,18 +132,16 @@ fn confirm(conn: &Connection, id: i64, account_id: i64, sent: &MessageRef) -> Re
         .prepare_cached("SELECT id FROM threads WHERE account_id = ?1 AND gmail_id = ?2")?
         .query_row(params![account_id, sent.thread_id], |r| r.get(0))
         .optional()?;
-    let local_gmail: String = conn
-        .prepare_cached("SELECT gmail_id FROM threads WHERE id = ?1")?
-        .query_row([local_thread], |r| r.get(0))?;
     let target = match existing {
         Some(t) if t == local_thread => return Ok(vec![local_thread]),
         Some(t) => t,
         // Our own thread: it takes Gmail's id.
-        None if local_gmail.starts_with(LOCAL_PREFIX) => {
+        None if own_thread => {
             conn.execute(
                 "UPDATE threads SET gmail_id = ?2 WHERE id = ?1",
                 params![local_thread, sent.thread_id],
             )?;
+            inner.thread_confirmed(conn, local_thread, local_thread, &sent.thread_id)?;
             return Ok(vec![local_thread]);
         }
         // A reply Gmail put in a new thread (e.g. the subject was changed):
@@ -120,6 +152,9 @@ fn confirm(conn: &Connection, id: i64, account_id: i64, sent: &MessageRef) -> Re
         "UPDATE messages SET thread_id = ?2 WHERE id = ?1",
         params![message, target],
     )?;
+    if own_thread {
+        inner.thread_confirmed(conn, local_thread, target, &sent.thread_id)?;
+    }
     write::recompute_thread(conn, target)?;
     write::recompute_thread(conn, local_thread)?;
     Ok(vec![local_thread, target])
@@ -396,19 +431,25 @@ impl Inner {
 
     /// Take a message back out of the queue (undo, or edit after a
     /// failure): deletes the sent copy and returns what compose had. `None`
-    /// when it is being sent or already sent.
+    /// when it is being sent or already sent; `Error::Invalid` when it failed
+    /// but may have reached Gmail.
     pub fn cancel_send(&self, id: i64) -> Result<Option<OutgoingMail>> {
         let mut conn = self.fg();
         let tx = conn.transaction()?;
-        // attempts > 0 and not failed: in flight or waiting for a retry
-        // after an error that may have reached Gmail.
-        let cancellable = tx
-            .prepare_cached("SELECT 1 FROM outbox WHERE id = ?1 AND (attempts = 0 OR failed = 1)")?
-            .query_row([id], |_| Ok(()))
-            .optional()?
-            .is_some();
-        if !cancellable {
+        // Not failed, and tried or maybe sent: in flight or waiting for a
+        // retry after an error that may have reached Gmail.
+        let failed: Option<bool> = tx
+            .prepare_cached(
+                "SELECT failed FROM outbox WHERE id = ?1 \
+                 AND (failed = 1 OR (attempts = 0 AND maybe_sent_draft IS NULL))",
+            )?
+            .query_row([id], |r| r.get(0))
+            .optional()?;
+        let Some(failed) = failed else {
             return Ok(None);
+        };
+        if failed {
+            check_not_maybe_sent(&tx, id)?;
         }
         let taken = delete_local(&tx, id)?;
         tx.commit()?;
@@ -438,7 +479,9 @@ impl Inner {
                 .optional()?;
             thread
         };
-        self.notifier.data_changed(thread.into_iter().collect(), vec![]);
+        // It leaves Drafts until it fails again.
+        self.notifier
+            .data_changed(thread.into_iter().collect(), vec![crate::drafts::DRAFT.to_owned()]);
         self.notifier.status_changed(self.status());
         self.outbox_wake.notify_one();
         Ok(())
@@ -530,7 +573,7 @@ impl Inner {
                 Ok(sent) => {
                     let tx = conn.transaction()?;
                     let t = match sent {
-                        Some(sent) => confirm(&tx, id, account_id, &sent)?,
+                        Some(sent) => confirm(self, &tx, id, account_id, &sent)?,
                         // Its Gmail ids are unknown: the sync brings Gmail's copy.
                         None => {
                             tx.execute("DELETE FROM drafts WHERE outbox_id = ?1", [id])?;
@@ -541,15 +584,18 @@ impl Inner {
                     };
                     tx.commit()?;
                     self.sweep_files(&conn);
+                    // Actions on the new message waited for its Gmail thread id.
+                    self.sender_wake.notify_one();
                     outcome = Some(crate::SendOutcome::Sent);
                     t
                 }
                 Err(e @ ApiError::MaybeSent(_)) => {
                     // Gmail may have it: keep `attempts` raised so `cancel_send` refuses.
-                    // Retry like offline mail.
+                    // Retry until Gmail gives a clear answer; each try uploads the
+                    // message again, so wait longer each time.
                     conn.execute(
                         "UPDATE outbox SET offline = 1, next_attempt_at = ?2, last_error = ?3 WHERE id = ?1",
-                        params![id, now + OFFLINE_RETRY.as_millis() as i64, e.to_string()],
+                        params![id, now + backoff(attempts + 1).as_millis() as i64, e.to_string()],
                     )?;
                     thread_of(&conn)?
                 }

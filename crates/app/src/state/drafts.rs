@@ -87,7 +87,7 @@ impl AppState {
                     text: "Too late to undo: the message is on its way".into(),
                 }),
                 Err(e) => cx.emit(StateEvent::ActionFailed {
-                    text: format!("Undo failed. {}", format::user_error(&e)).into(),
+                    text: format!("Cannot take the message back. {}", format::user_error(&e)).into(),
                 }),
             });
         })
