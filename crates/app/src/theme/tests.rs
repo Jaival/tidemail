@@ -28,6 +28,7 @@ const HIGH: Rules = Rules {
 /// Every rule on every pane; returns the failures.
 fn check(name: &str, p: &Palette, dark: bool, r: &Rules) -> Vec<String> {
     let sel = selected_on_bg(p, dark);
+    let [window, sheet, raised] = steps(p, dark);
     let mut bad = Vec::new();
     let mut need = |what: &str, fg: u32, bg: u32, min: f32| {
         let got = contrast(fg, bg);
@@ -37,7 +38,14 @@ fn check(name: &str, p: &Palette, dark: bool, r: &Rules) -> Vec<String> {
             ));
         }
     };
-    for (pane, bg, scale) in [("bg", p.bg, 1.), ("chrome", p.chrome, 1.), ("selected", sel, 0.)] {
+    for (pane, bg, scale) in [
+        ("bg", p.bg, 1.),
+        ("chrome", p.chrome, 1.),
+        ("window", window, 1.),
+        ("sheet", sheet, 1.),
+        ("raised", raised, 1.),
+        ("selected", sel, 0.),
+    ] {
         // On the selection High contrast keeps the normal rules.
         let pick = |high: f32, normal: f32| if scale == 1. { high } else { normal };
         need(&format!("fg/{pane}"), p.fg, bg, pick(r.fg, NORMAL.fg));
@@ -62,7 +70,7 @@ fn built_in_themes_pass_the_contrast_rules() {
     let mut bad = Vec::new();
     for id in ThemeId::ALL {
         let rules = if id == ThemeId::HighContrast { &HIGH } else { &NORMAL };
-        bad.extend(check(id.title(), &id.palette(), id.is_dark(), rules));
+        bad.extend(check(&format!("{id:?}"), &id.palette(), id.is_dark(), rules));
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
@@ -95,6 +103,19 @@ fn every_derived_accent_passes_the_contrast_rules() {
     assert!(bad.is_empty(), "{} failures:\n{}", bad.len(), bad.join("\n"));
 }
 
+#[test]
+fn the_window_is_the_darkest_pane_in_dark_mode() {
+    // Command too: its chrome is lighter than its bg.
+    for preset in Preset::ALL {
+        let p = preset.spec().dark;
+        let [window, sheet, raised] = steps(&p, true).map(luminance);
+        assert!(window < luminance(p.bg).min(luminance(p.chrome)), "{preset:?}");
+        assert!(luminance(p.bg) < sheet && sheet < raised, "{preset:?}");
+    }
+    let high = ThemeId::HighContrast.palette();
+    assert_eq!(steps(&high, true), [0x000000, 0x000000, 0x141414]);
+}
+
 fn hue_of(c: u32) -> f32 {
     let h: Hsla = rgb(c).into();
     h.h * 360.
@@ -125,13 +146,13 @@ fn tint_off_is_grey_and_muted_is_calmer() {
 fn choice_picks_the_palette() {
     let mut s = Settings::default();
     assert_eq!(palette(&s, true), Preset::Tide.spec().dark);
-    s.colors_dark = ColorChoice::Theme { name: ThemeId::Fjord };
+    s.colors_dark = ColorChoice::Theme { name: ThemeId::Rose };
     s.colors_light = ColorChoice::Accent;
-    assert_eq!(palette(&s, true), ThemeId::Fjord.palette());
+    assert_eq!(palette(&s, true), ThemeId::Rose.palette());
     assert_eq!(palette(&s, false), derive(s.accent, false));
     // The preset still changes the layout, not a chosen theme.
     s.preset = Preset::Command;
-    assert_eq!(palette(&s, true), ThemeId::Fjord.palette());
+    assert_eq!(palette(&s, true), ThemeId::Rose.palette());
 }
 
 #[test]

@@ -53,3 +53,24 @@ want to choose colours without changing the layout (plan:
 The Paper layout is removed (ADR 0002): the display font and
 `headingsUseUiFont` are gone, and its colours are the themes `paper-dark` and
 `paper-light`.
+
+## Amended 2026-12-24: six themes
+
+Part of the "Open mail" look (`DESIGN.md`). The user approved the set.
+
+- **Themes now.** Dark: `midnight`, `graphite`, `rose`, `high-contrast`. Light:
+  `daylight`, `graphite-light`. The preset colours and the custom accent stay.
+- **Removed:** `fjord`, `forest`, `linen`, `paper-dark`, `paper-light`. Linen
+  and the two Paper themes are beige or brown, Fjord is the older slate-blue
+  look, and Forest is almost the same as Tide. A green or orange theme is still
+  possible with the custom accent.
+- A removed name in `settings.json` loads as the preset's colours, like any
+  unknown name.
+- **Graphite is now true grey**, with a light version. Its accent is its text
+  colour, so the accent alone marks nothing: text buttons are underlined, and
+  selected text and the thumb of a switch use the muted colour. Its `selected`
+  is a fixed grey, because muted text on a tint of the white accent is 3.96:1.
+- **Five steps are worked out from every palette**, not stored in it: `window`,
+  `sheet`, `raised`, `nav_selected` and `line` (`Colors` in
+  `crates/app/src/theme.rs`). Text, muted text and the accent pass the contrast
+  rules on `window`, `sheet` and `raised` too.
