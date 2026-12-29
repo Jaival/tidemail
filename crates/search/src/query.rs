@@ -21,6 +21,8 @@ use tidemail_db::rusqlite::{self, Connection};
 pub struct Parsed {
     /// FTS5 expressions, ANDed.
     fts: Vec<String>,
+    /// The free words and phrases, lowercase.
+    pub words: Vec<String>,
     attachment: bool,
     unread: bool,
     labels: Vec<String>,
@@ -138,6 +140,9 @@ impl Parsed {
                     continue;
                 }
                 p.fts.push(fts_str(&t.text, last));
+                if !t.text.is_empty() {
+                    p.words.push(t.text.to_lowercase());
+                }
                 continue;
             };
             let val = val.trim();

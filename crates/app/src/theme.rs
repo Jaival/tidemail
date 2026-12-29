@@ -25,9 +25,8 @@ pub const FONT_SIZE: f32 = 13.0;
 /// One palette, as `0xRRGGBB`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
-    /// List and reader panes.
+    /// With `chrome` it gives the window, the sheet and its cards ([`steps`]).
     pub bg: u32,
-    /// Navigation (sidebar, tabs, rail), title bar and hint bar.
     pub chrome: u32,
     pub fg: u32,
     pub muted_fg: u32,
@@ -35,14 +34,14 @@ pub struct Palette {
     pub accent: u32,
     /// Text on an accent fill.
     pub accent_fg: u32,
-    /// Selected row, active nav item. `None`: the accent at a low alpha.
+    /// Selected item of an overlay. `None`: the accent at a low alpha.
     pub selected: Option<u32>,
     /// Star.
     pub warning: u32,
     pub danger: u32,
 }
 
-/// Mail bodies sit on this light surface in every preset and mode (ADR 0002).
+/// HTML mail sits on this light surface in every preset and mode (ADR 0002).
 const PAPER: u32 = 0xfdfcf9;
 const PAPER_FG: u32 = 0x1d1d1f;
 
@@ -56,16 +55,26 @@ pub struct Colors {
     pub border: Hsla,
     pub accent: Hsla,
     pub accent_fg: Hsla,
-    /// Selected row, active nav item.
+    /// Selected item of an overlay.
     pub selection: Hsla,
     pub hover: Hsla,
-    /// Text field fill: the border colour, or `bg` where a placeholder would not
-    /// read on the border (High contrast).
-    pub field: Hsla,
     pub warning: Hsla,
     pub danger: Hsla,
     pub paper: Hsla,
     pub paper_fg: Hsla,
+    /// Behind the title bar, the navigation, the list and the hint bar.
+    pub window: Hsla,
+    /// The open mail, its row, and the panels over the window.
+    pub sheet: Hsla,
+    /// Buttons and cards on the sheet, tags and avatars in the list, the search
+    /// field.
+    pub raised: Hsla,
+    /// What must stand out from both: the toast, the chosen part of a switch.
+    pub lightest: Hsla,
+    /// Selected folder.
+    pub nav_selected: Hsla,
+    /// Hairline.
+    pub line: Hsla,
 }
 
 impl Global for Colors {}
@@ -81,6 +90,9 @@ fn alpha(c: Hsla, a: f32) -> Hsla {
 /// Alpha of a chip's fill, a tint of its text colour.
 pub const CHIP_ALPHA: f32 = 0.16;
 
+/// Alpha of the accent behind selected text.
+const TEXT_SELECTION_ALPHA: f32 = 0.3;
+
 /// Alpha of the accent tint used as the selection when a palette has none.
 fn selection_alpha(dark: bool) -> f32 {
     if dark {
@@ -90,10 +102,38 @@ fn selection_alpha(dark: bool) -> f32 {
     }
 }
 
+/// High contrast: its border is bright, and tells the panes apart.
+fn bright_border(p: &Palette) -> bool {
+    contrast(p.muted_fg, p.border) < 4.5
+}
+
+/// `window`, `sheet` and `raised` of [`Colors`], worked out from a palette.
+fn steps(p: &Palette, dark: bool) -> [u32; 3] {
+    if bright_border(p) {
+        [p.bg, p.bg, 0x141414]
+    } else if dark {
+        // The darker pane: Command's chrome is lighter than its bg.
+        let base = if luminance(p.chrome) < luminance(p.bg) {
+            p.chrome
+        } else {
+            p.bg
+        };
+        [
+            blend(0x000000, base, 0.22),
+            blend(p.fg, p.bg, 0.03),
+            blend(p.fg, p.bg, 0.08),
+        ]
+    } else {
+        [blend(p.fg, p.chrome, 0.04), p.bg, blend(p.fg, p.bg, 0.04)]
+    }
+}
+
 impl Colors {
     pub fn new(p: &Palette, dark: bool) -> Self {
         let fg = hsla(p.fg);
         let accent = hsla(p.accent);
+        let bright_border = bright_border(p);
+        let [window, sheet, raised] = steps(p, dark).map(hsla);
         Self {
             bg: hsla(p.bg),
             chrome: hsla(p.chrome),
@@ -106,16 +146,31 @@ impl Colors {
                 .selected
                 .map_or_else(|| alpha(accent, selection_alpha(dark)), hsla),
             hover: alpha(fg, if dark { 0.05 } else { 0.04 }),
-            field: hsla(if contrast(p.muted_fg, p.border) >= 4.5 {
-                p.border
-            } else {
-                p.bg
-            }),
             warning: hsla(p.warning),
             danger: hsla(p.danger),
             paper: hsla(PAPER),
             paper_fg: hsla(PAPER_FG),
+            window,
+            sheet,
+            raised,
+            lightest: if dark { raised } else { sheet },
+            nav_selected: alpha(fg, if bright_border { 0.18 } else { 0.08 }),
+            line: if bright_border {
+                hsla(p.border)
+            } else {
+                alpha(fg, 0.09)
+            },
         }
+    }
+
+    /// High contrast: black on black shows no surface, so the sheet needs an edge.
+    pub fn sheet_is_window(&self) -> bool {
+        self.sheet == self.window
+    }
+
+    /// Graphite: the accent is the text colour, so on its own it marks nothing.
+    pub fn accent_is_text(&self) -> bool {
+        self.accent == self.fg
     }
 }
 
@@ -213,6 +268,8 @@ pub fn apply_mode(settings: &Settings, dark: bool, window: &mut Window, cx: &mut
     window.set_rem_size(px(ui::REM * settings.text_scale()));
     fonts::register(f.ui, cx);
     fonts::register(f.code(), cx);
+    // On Graphite's accent, a thumb in the text colour would not show.
+    let thumb = if c.accent_is_text() { c.muted_fg } else { c.fg };
     Theme::update(cx, |t| {
         t.font_family = f.ui.family.into();
         t.mono_font_family = f.code().family.into();
@@ -230,7 +287,7 @@ pub fn apply_mode(settings: &Settings, dark: bool, window: &mut Window, cx: &mut
         t.ring = c.accent;
         t.caret = c.accent;
         t.link = c.accent;
-        t.selection = alpha(c.accent, 0.3);
+        t.selection = alpha(c.accent, TEXT_SELECTION_ALPHA);
         t.input = c.border;
         t.popover = c.bg;
         t.popover_foreground = c.fg;
@@ -256,7 +313,7 @@ pub fn apply_mode(settings: &Settings, dark: bool, window: &mut Window, cx: &mut
         t.slider_bar = c.accent;
         t.slider_thumb = c.fg;
         t.switch = c.border;
-        t.switch_thumb = c.fg;
+        t.switch_thumb = thumb;
     });
     cx.set_global(c);
 }

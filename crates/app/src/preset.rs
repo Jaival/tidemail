@@ -65,7 +65,7 @@ impl PresetSpec {
 const TIDE: PresetSpec = PresetSpec {
     nav: NavStyle::Sidebar,
     row: RowStyle::TwoLine,
-    row_height: 56.0,
+    row_height: 62.0,
     reader: ReaderPlacement::Split,
     open_on_move: true,
     hint_bar: false,
@@ -93,14 +93,14 @@ const TIDE: PresetSpec = PresetSpec {
         accent_fg: 0xffffff,
         selected: None,
         warning: 0xb47a0e,
-        danger: 0xc93c3c,
+        danger: 0xc03939,
     },
 };
 
 const COMMAND: PresetSpec = PresetSpec {
     nav: NavStyle::Tabs,
     row: RowStyle::OneLine,
-    row_height: 32.0,
+    row_height: 36.0,
     reader: ReaderPlacement::Replace,
     open_on_move: false,
     hint_bar: true,
@@ -127,8 +127,8 @@ const COMMAND: PresetSpec = PresetSpec {
         accent: 0x6a4ddd,
         accent_fg: 0xffffff,
         selected: None,
-        warning: 0xb47a0e,
-        danger: 0xc23535,
+        warning: 0xb2790e,
+        danger: 0xbf3434,
     },
 };
 

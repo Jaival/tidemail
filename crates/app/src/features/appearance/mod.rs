@@ -1,12 +1,12 @@
-//! The Appearance overlay (`Overlay::Appearance`): Light / Dark / System, one
+//! The Appearance overlay (`Overlay::Appearance`): System / Light / Dark, one
 //! colour choice per mode (preset colours, a built-in theme or the custom
 //! accent), the accent itself (12 swatches, a hue slider, two switches, a
 //! contrast readout), and on the Fonts tab the fonts and their switches.
 //!
-//! Every change applies at once and shows the mode being edited; nothing is
-//! saved until Done. Esc or Cancel puts back what was there when it opened.
-//! No dimmed backdrop: the panel sits at the right so the app shows each
-//! change.
+//! Every change applies at once: a pick for the other mode shows that mode.
+//! Nothing is saved until Done. Esc or Cancel puts back what was there when it
+//! opened. No dimmed backdrop: the panel sits at the right so the app shows
+//! each change.
 
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::switch::Switch;
@@ -37,7 +37,7 @@ pub struct Appearance {
     /// Settings when it opened; Cancel puts them back.
     original: Settings,
     draft: Settings,
-    /// Which mode's colours are edited (and shown meanwhile).
+    /// The mode on screen; the accent's controls change it.
     editing_dark: bool,
     tab: Tab,
     /// The overlay this view belongs to.
@@ -107,21 +107,17 @@ impl Appearance {
         self.edit(|s| s.theme = pref, window, cx);
     }
 
-    fn edit_mode(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.editing_dark = dark;
-        self.preview(window, cx);
-    }
-
-    fn choice(&self) -> ColorChoice {
-        if self.editing_dark {
+    fn choice(&self, dark: bool) -> ColorChoice {
+        if dark {
             self.draft.colors_dark
         } else {
             self.draft.colors_light
         }
     }
 
-    fn pick(&mut self, choice: ColorChoice, window: &mut Window, cx: &mut Context<Self>) {
-        let dark = self.editing_dark;
+    /// The colours of one mode; the app shows it.
+    fn pick(&mut self, dark: bool, choice: ColorChoice, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing_dark = dark;
         self.edit(
             |s| match dark {
                 true => s.colors_dark = choice,
@@ -132,10 +128,10 @@ impl Appearance {
         );
     }
 
-    /// Change the accent; the edited mode switches to it too.
+    /// Change the accent; the mode on screen switches to it too.
     fn edit_accent(&mut self, f: impl FnOnce(&mut Accent), window: &mut Window, cx: &mut Context<Self>) {
         f(&mut self.draft.accent);
-        self.pick(ColorChoice::Accent, window, cx);
+        self.pick(self.editing_dark, ColorChoice::Accent, window, cx);
     }
 
     fn close(&self, cx: &mut Context<Self>) {
@@ -162,150 +158,98 @@ impl Appearance {
         self.close(cx);
     }
 
-    /// A choice card: a small picture of the app in `p`, then its name.
+    /// A choice for one mode: a small picture of the app in `p`, then its name.
     fn card(
         &self,
+        dark: bool,
         ix: usize,
         title: SharedString,
         p: &Palette,
         choice: ColorChoice,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let ui = colors(cx);
-        let k = Colors::new(p, self.editing_dark);
-        let on = self.choice() == choice;
-        let bar = |w: f32, c: Hsla| div().w(px(w)).h(px(5.)).rounded(px(2.)).bg(c);
-        let row = |sel: bool, unread: bool| {
-            div()
-                .h(px(16.))
-                .px(px(5.))
-                .flex()
-                .gap(px(4.))
-                .items_center()
-                .rounded(px(3.))
-                .when(sel, |d| d.bg(k.selection))
-                .child(ui::dot(unread.then_some(k.accent), 4.))
-                .child(bar(
-                    if unread { 46. } else { 38. },
-                    if unread { k.fg } else { k.muted_fg },
-                ))
-        };
-        let picture = div()
-            .h(px(64.))
-            .flex()
-            .overflow_hidden()
-            .rounded(px(7.))
-            .border_1()
-            .border_color(k.border)
-            .bg(k.bg)
-            .child(
-                div()
-                    .w(px(16.))
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .pt(px(6.))
-                    .gap(px(4.))
-                    .bg(k.chrome)
-                    .child(div().size(px(8.)).rounded(px(2.)).bg(k.accent))
-                    .child(div().size(px(6.)).rounded(px(2.)).bg(k.muted_fg.opacity(0.4))),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .p(px(5.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(row(true, true))
-                    .child(row(false, false))
-                    .child(
-                        div()
-                            .mt(px(2.))
-                            .px(px(5.))
-                            .child(div().w(px(24.)).h(px(9.)).rounded(px(2.)).bg(k.accent)),
-                    ),
-            );
-        // A bare cell around the padded card, as for the font chips.
+        let c = colors(cx);
+        let on = self.choice(dark) == choice;
+        let id = if dark { "appearance-dark" } else { "appearance-light" };
+        // A bare cell around the card, as for the font chips.
         let card = div()
-            .id(("appearance-card", ix))
+            .id((id, ix))
+            .debug_selector(move || format!("{id}-{ix}"))
             .w_full()
-            .p(px(3.))
             .flex()
             .flex_col()
             .gap(px(5.))
-            .rounded(px(10.))
-            .border_2()
-            .border_color(if on { ui.accent } else { ui.accent.opacity(0.) })
             .cursor_pointer()
-            .hover(|s| s.bg(ui.hover))
-            .on_click(cx.listener(move |this, _, window, cx| this.pick(choice, window, cx)))
-            .child(picture)
+            .text_size(ui::rem(ui::TEXT_SM))
+            .map(|d| match on {
+                true => d.text_color(c.fg).font_weight(FontWeight::SEMIBOLD),
+                false => d.text_color(c.muted_fg).hover(|s| s.text_color(c.fg)),
+            })
+            .on_click(cx.listener(move |this, _, window, cx| this.pick(dark, choice, window, cx)))
             .child(
                 div()
-                    .px(px(2.))
-                    .text_size(ui::rem(ui::TEXT_SM))
-                    .text_color(if on { ui.fg } else { ui.muted_fg })
-                    .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
-                    .truncate()
-                    .child(title),
-            );
+                    .relative()
+                    .child(picture(&Colors::new(p, dark), c.line))
+                    .when(on, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .inset(px(-4.))
+                                .rounded(px(PICTURE_RADIUS + 4.))
+                                .border_2()
+                                .border_color(c.accent),
+                        )
+                    }),
+            )
+            .child(div().truncate().child(title));
         div().flex_1().min_w_0().child(card).into_any_element()
     }
 
     fn colours_tab(&self, cx: &mut Context<Self>) -> Div {
         let c = *colors(cx);
-        let dark = self.editing_dark;
-        let pref = self.draft.theme;
-        let mode_row = segments(
-            [
-                ("System", pref == ThemePref::System),
-                ("Light", pref == ThemePref::Light),
-                ("Dark", pref == ThemePref::Dark),
-            ],
-            "appearance-mode",
-            &c,
-            cx,
-            |this, ix, w, cx| {
-                let pref = [ThemePref::System, ThemePref::Light, ThemePref::Dark][ix];
-                this.set_mode(pref, w, cx)
-            },
-        );
-        let edit_row = segments(
-            [("Dark mode", dark), ("Light mode", !dark)],
-            "appearance-edit",
-            &c,
-            cx,
-            |this, ix, w, cx| this.edit_mode(ix == 0, w, cx),
-        );
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(18.))
+            .child(ui::section("In dark mode", &c).child(grid(self.theme_cards(true, cx), 4)))
+            .child(ui::section("In light mode", &c).child(grid(self.theme_cards(false, cx), 4)))
+            .child(
+                ui::section("Custom accent", &c)
+                    .child(self.swatches(cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(format!("Any colour (hue {}°)", self.draft.accent.hue))
+                            .child(Slider::new(&self.hue).accessibility_label("Accent hue")),
+                    )
+                    .child(self.accent_switches(cx)),
+            )
+    }
 
+    /// The layout's own colours, the built-in themes and the custom accent, for
+    /// one mode.
+    fn theme_cards(&self, dark: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let spec = self.draft.preset.spec();
         let preset = if dark { spec.dark } else { spec.light };
-        let mut cards = vec![self.card(
-            0,
-            format!("{} colours", self.draft.preset.name()).into(),
-            &preset,
-            ColorChoice::Preset,
-            cx,
-        )];
+        let name = format!("{} colours", self.draft.preset.name());
+        let mut cards = vec![self.card(dark, 0, name.into(), &preset, ColorChoice::Preset, cx)];
         for id in ThemeId::ALL.into_iter().filter(|t| t.is_dark() == dark) {
-            let ix = cards.len();
-            cards.push(self.card(
-                ix,
-                id.title().into(),
-                &id.palette(),
-                ColorChoice::Theme { name: id },
-                cx,
-            ));
+            let choice = ColorChoice::Theme { name: id };
+            cards.push(self.card(dark, cards.len(), id.title().into(), &id.palette(), choice, cx));
         }
-        let ix = cards.len();
         let accent = derive::derive(self.draft.accent, dark);
-        cards.push(self.card(ix, "Custom accent".into(), &accent, ColorChoice::Accent, cx));
+        let choice = ColorChoice::Accent;
+        cards.push(self.card(dark, cards.len(), "Custom accent".into(), &accent, choice, cx));
+        cards
+    }
 
+    fn swatches(&self, cx: &mut Context<Self>) -> Div {
+        let c = *colors(cx);
         let accent = self.draft.accent;
-        let accent_on = self.choice() == ColorChoice::Accent;
-        let swatches = div()
+        let accent_on = self.choice(self.editing_dark) == ColorChoice::Accent;
+        div()
             .flex()
             .gap(px(6.))
             .children(SWATCHES.iter().enumerate().map(|(ix, &(name, hue))| {
@@ -325,57 +269,35 @@ impl Appearance {
                             .update(cx, |s, cx| s.set_value(f32::from(hue), window, cx));
                         this.edit_accent(|a| a.hue = hue, window, cx);
                     }))
-            }));
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(14.))
-            .child(section("Mode", &c).child(mode_row))
-            .child(
-                section("Colours for", &c)
-                    .child(edit_row)
-                    .child(grid(cards, 4)),
-            )
-            .child(
-                section("Custom accent", &c)
-                    .child(swatches)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .child(format!("Any colour (hue {}°)", accent.hue))
-                            .child(Slider::new(&self.hue).accessibility_label("Accent hue")),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(24.))
-                            .child(
-                                Switch::new("appearance-muted")
-                                    .checked(accent.chroma == Chroma::Muted)
-                                    .label("Muted colours")
-                                    .on_click(cx.listener(|this, on: &bool, w, cx| {
-                                        let chroma = if *on { Chroma::Muted } else { Chroma::Normal };
-                                        this.edit_accent(|a| a.chroma = chroma, w, cx)
-                                    })),
-                            )
-                            .child(
-                                Switch::new("appearance-tint")
-                                    .checked(accent.tint)
-                                    .label("Tint backgrounds")
-                                    .on_click(cx.listener(|this, on: &bool, w, cx| {
-                                        let on = *on;
-                                        this.edit_accent(|a| a.tint = on, w, cx)
-                                    })),
-                            ),
-                    ),
-            )
-            .pb(px(14.))
+            }))
     }
 
-    /// Contrast of the edited palette's text, muted text and accent on its background.
+    fn accent_switches(&self, cx: &mut Context<Self>) -> Div {
+        let accent = self.draft.accent;
+        div()
+            .flex()
+            .gap(px(24.))
+            .child(
+                Switch::new("appearance-muted")
+                    .checked(accent.chroma == Chroma::Muted)
+                    .label("Muted colours")
+                    .on_click(cx.listener(|this, on: &bool, w, cx| {
+                        let chroma = if *on { Chroma::Muted } else { Chroma::Normal };
+                        this.edit_accent(|a| a.chroma = chroma, w, cx)
+                    })),
+            )
+            .child(
+                Switch::new("appearance-tint")
+                    .checked(accent.tint)
+                    .label("Tint backgrounds")
+                    .on_click(cx.listener(|this, on: &bool, w, cx| {
+                        let on = *on;
+                        this.edit_accent(|a| a.tint = on, w, cx)
+                    })),
+            )
+    }
+
+    /// Contrast of the text, the muted text and the accent on screen.
     fn readout(&self) -> String {
         let p = theme::palette(&self.draft, self.editing_dark);
         let ratio = |a: u32| format!("{:.1}:1", theme::contrast(a, p.bg));
@@ -400,93 +322,193 @@ impl Appearance {
             cx,
             |this, ix, w, cx| this.edit(|s| s.text_size = TEXT_SIZES[ix], w, cx),
         );
-        let chips = |id: &'static str,
-                         list: &'static [FontInfo],
-                         chosen: &'static FontInfo,
-                         set: fn(&mut Settings, &'static str)| {
-            let items = list
-                .iter()
-                .enumerate()
-                .map(|(ix, font)| {
-                    let on = std::ptr::eq(font, chosen);
-                    // A bare cell, like `grid`'s fillers: padding inside it
-                    // would widen the cell in a short last row.
-                    let chip = div()
-                        .id((id, ix))
-                        .w_full()
-                        .h(ui::rem(30.))
-                        .px(px(10.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(ui::RADIUS))
-                        .border_1()
-                        .border_color(if on { c.accent } else { c.border })
-                        .when(on, |d| d.bg(c.selection))
-                        .when(!on, |d| d.hover(|s| s.bg(c.hover)))
-                        .cursor_pointer()
-                        .font_family(font.family)
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            this.edit(|s| set(s, font.id), w, cx)
-                        }))
-                        .child(div().min_w_0().truncate().child(font.title));
-                    div().flex_1().min_w_0().child(chip).into_any_element()
-                })
-                .collect();
-            grid(items, 3)
-        };
-        let ui_chips = chips("appearance-ui-font", &UI_FONTS, f.ui, |s, id| {
+        let ui_chips = Self::font_chips("appearance-ui-font", &UI_FONTS, f.ui, |s, id| {
             s.ui_font = id.to_owned()
-        });
-        let code_chips = chips("appearance-code-font", &CODE_FONTS, f.mono, |s, id| {
+        }, cx);
+        let code_chips = Self::font_chips("appearance-code-font", &CODE_FONTS, f.mono, |s, id| {
             s.mono_font = id.to_owned()
-        });
+        }, cx);
         div()
             .flex()
             .flex_col()
+            .gap(px(18.))
+            .child(ui::section("Text size", &c).child(text_size))
+            .child(ui::section("Interface font", &c).child(ui_chips))
+            .child(ui::section("Code font", &c).child(code_chips))
+            .child(self.font_switches(&f, cx))
+            .child(ui::section("Sample", &c).child(sample(&f, &c)))
+    }
+
+    /// A chip per font of `list`, in that font; `set` writes the pick.
+    fn font_chips(
+        id: &'static str,
+        list: &'static [FontInfo],
+        chosen: &'static FontInfo,
+        set: fn(&mut Settings, &'static str),
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let c = *colors(cx);
+        let chips = list.iter().enumerate().map(|(ix, font)| {
+            // Not by address: a `const` list can have more than one.
+            let on = font.id == chosen.id;
+            // A bare cell, like `grid`'s fillers: padding inside it
+            // would widen the cell in a short last row.
+            let chip = div()
+                .id((id, ix))
+                .w_full()
+                .h(ui::rem(30.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .rounded(px(ui::RADIUS))
+                .border_1()
+                .border_color(if on { c.accent } else { c.line })
+                .when(on, |d| d.bg(c.selection))
+                .when(!on, |d| d.hover(|s| s.bg(c.hover)))
+                .cursor_pointer()
+                .font_family(font.family)
+                .on_click(cx.listener(move |this, _, w, cx| this.edit(|s| set(s, font.id), w, cx)))
+                .child(div().min_w_0().truncate().child(font.title));
+            div().flex_1().min_w_0().child(chip).into_any_element()
+        });
+        grid(chips.collect(), 3)
+    }
+
+    fn font_switches(&self, f: &Fonts, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                Switch::new("appearance-plain-mono")
+                    .checked(self.draft.plain_text_mono)
+                    .label("Show plain-text mail in the code font")
+                    .on_click(cx.listener(|this, on: &bool, w, cx| {
+                        let on = *on;
+                        this.edit(|s| s.plain_text_mono = on, w, cx)
+                    })),
+            )
+            .when(f.can_mask(), |d| {
+                d.child(
+                    Switch::new("appearance-mask")
+                        .checked(f.mask_secrets)
+                        .label("Hide secrets in code")
+                        .on_click(cx.listener(|this, on: &bool, w, cx| {
+                            let on = *on;
+                            this.edit(|s| s.mask_secrets = on, w, cx)
+                        })),
+                )
+            })
+    }
+
+    /// The title, the mode and the tabs.
+    fn head(&self, cx: &mut Context<Self>) -> Div {
+        let c = *colors(cx);
+        let (tab, pref) = (self.tab, self.draft.theme);
+        let modes = segments(
+            [
+                ("System", pref == ThemePref::System),
+                ("Light", pref == ThemePref::Light),
+                ("Dark", pref == ThemePref::Dark),
+            ],
+            "appearance-mode",
+            &c,
+            cx,
+            |this, ix, w, cx| {
+                let pref = [ThemePref::System, ThemePref::Light, ThemePref::Dark][ix];
+                this.set_mode(pref, w, cx)
+            },
+        );
+        let tabs = segments(
+            [("Colours", tab == Tab::Colours), ("Fonts", tab == Tab::Fonts)],
+            "appearance-tab",
+            &c,
+            cx,
+            |this, ix, _, cx| {
+                this.tab = if ix == 0 { Tab::Colours } else { Tab::Fonts };
+                cx.notify();
+            },
+        );
+        div()
+            .px(px(ui::PANEL_PAD))
+            .pt(px(18.))
+            .pb(px(14.))
+            .flex()
+            .flex_col()
             .gap(px(14.))
-            .child(section("Text size", &c).child(text_size))
-            .child(section("Interface font", &c).child(ui_chips))
-            .child(section("Code font", &c).child(code_chips))
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .child(
-                        Switch::new("appearance-plain-mono")
-                            .checked(self.draft.plain_text_mono)
-                            .label("Show plain-text mail in the code font")
-                            .on_click(cx.listener(|this, on: &bool, w, cx| {
-                                let on = *on;
-                                this.edit(|s| s.plain_text_mono = on, w, cx)
-                            })),
-                    )
-                    .when(f.can_mask(), |d| {
-                        d.child(
-                            Switch::new("appearance-mask")
-                                .checked(f.mask_secrets)
-                                .label("Hide secrets in code")
-                                .on_click(cx.listener(|this, on: &bool, w, cx| {
-                                    let on = *on;
-                                    this.edit(|s| s.mask_secrets = on, w, cx)
-                                })),
-                        )
-                    }),
+                    .items_center()
+                    .justify_between()
+                    .child(ui::panel_title("Appearance"))
+                    .child(modes.w(ui::rem(210.))),
             )
-            .child(section("Sample", &c).child(sample(&f, &c)))
-            .pb(px(14.))
+            .child(tabs)
+    }
+
+    /// `note`, Cancel and Done.
+    fn foot(note: String, cx: &mut Context<Self>) -> Div {
+        let c = *colors(cx);
+        ui::panel_foot()
+            .child(
+                div()
+                    .id("appearance-note")
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(ui::rem(ui::TEXT_SM))
+                    .text_color(c.muted_fg)
+                    .child(note),
+            )
+            .child(
+                ui::button("appearance-cancel", "Cancel", false, &c)
+                    .on_click(cx.listener(|this, _, w, cx| this.cancel(w, cx))),
+            )
+            .child(
+                ui::button("appearance-done", "Done", true, &c)
+                    .on_click(cx.listener(|this, _, w, cx| this.done(w, cx))),
+            )
     }
 }
 
-/// A heading and the controls below it.
-fn section(title: &'static str, c: &Colors) -> Div {
-    div().flex().flex_col().gap(px(6.)).child(
+/// Corners of a [`picture`], in px.
+const PICTURE_RADIUS: f32 = 9.;
+
+/// A small picture of the app in the colours `k`: the navigation, three rows
+/// (the second one is open) and the mail on its sheet. `edge` is drawn around it.
+fn picture(k: &Colors, edge: Hsla) -> Div {
+    let part = |x: f32, y: f32, h: f32, colour: Hsla| {
         div()
-            .text_size(ui::rem(ui::TEXT_XS))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(c.muted_fg)
-            .child(title),
-    )
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .h(px(h))
+            .rounded(px(2.))
+            .bg(colour)
+    };
+    let nav = k.muted_fg.opacity(0.7);
+    // High contrast shows its sheet with a line.
+    let line = |d: Div| d.when(k.sheet_is_window(), |d| d.border_1().border_color(k.line));
+    div()
+        .relative()
+        .h(px(60.))
+        .overflow_hidden()
+        .rounded(px(PICTURE_RADIUS))
+        .border_1()
+        .border_color(edge)
+        .bg(k.window)
+        .child(part(7., 8., 8., k.accent).w(px(26.)).rounded(px(3.)))
+        .child(part(7., 22., 3., nav).w(px(20.)))
+        .child(part(7., 30., 3., nav).w(px(16.)))
+        .child(line(part(40., 20., 16., k.sheet).w(px(40.)).rounded(px(0.)).rounded_l(px(4.))))
+        .child(line(part(76., 6., 46., k.sheet).right(px(6.)).rounded(px(5.))))
+        .child(part(45., 11., 3., k.muted_fg).w(px(22.)))
+        .child(part(45., 26., 3., k.fg).w(px(26.)))
+        .child(part(45., 43., 3., k.muted_fg).w(px(20.)))
+        .child(part(84., 14., 5., k.fg).w(px(30.)))
+        .child(part(84., 26., 3., k.muted_fg).right(px(14.)))
+        .child(part(84., 33., 3., k.muted_fg).right(px(22.)))
 }
 
 /// `items` in rows of `n`, padded so every cell has the same width.
@@ -494,14 +516,14 @@ fn grid(mut items: Vec<AnyElement>, n: usize) -> Div {
     while !items.len().is_multiple_of(n) {
         items.push(div().flex_1().min_w_0().into_any_element());
     }
-    let mut rows = div().flex().flex_col().gap(px(6.));
+    let mut rows = div().flex().flex_col().gap(px(10.));
     let mut items = items.into_iter();
     loop {
         let row: Vec<AnyElement> = items.by_ref().take(n).collect();
         if row.is_empty() {
             break rows;
         }
-        rows = rows.child(div().flex().gap(px(6.)).children(row));
+        rows = rows.child(div().flex().gap(px(12.)).children(row));
     }
 }
 
@@ -516,26 +538,25 @@ fn segments<const N: usize>(
     div()
         .flex()
         .p(px(3.))
-        .gap(px(2.))
-        .rounded(px(ui::RADIUS))
-        .bg(c.chrome)
+        .rounded(px(ui::RADIUS + 3.))
+        .bg(c.window)
+        .when(c.sheet_is_window(), |d| d.border_1().border_color(c.line))
         .children(items.into_iter().enumerate().map(|(ix, (label, on))| {
             div()
                 .id((id, ix))
+                .debug_selector(move || format!("{id}-{ix}"))
                 .flex_1()
                 .h(ui::rem(26.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(ui::RADIUS_SM))
+                .rounded(px(ui::RADIUS))
                 .text_size(ui::rem(ui::TEXT_SM))
                 .cursor_pointer()
-                .when(on, |d| {
-                    d.bg(c.selection)
-                        .text_color(c.fg)
-                        .font_weight(FontWeight::SEMIBOLD)
+                .map(|d| match on {
+                    true => d.bg(c.lightest).shadow_sm().font_weight(FontWeight::SEMIBOLD),
+                    false => d.text_color(c.muted_fg).hover(|s| s.text_color(c.fg)),
                 })
-                .when(!on, |d| d.text_color(c.muted_fg).hover(|s| s.bg(c.hover)))
                 .on_click(cx.listener(move |this, _, w, cx| on_pick(this, ix, w, cx)))
                 .child(label.into())
         }))
@@ -549,10 +570,9 @@ fn sample(f: &Fonts, c: &Colors) -> impl IntoElement {
         .flex_col()
         .gap(px(10.))
         .p(px(10.))
-        .rounded(px(ui::RADIUS))
-        .bg(c.bg)
-        .border_1()
-        .border_color(c.border)
+        .rounded(px(ui::RADIUS_LG))
+        .bg(c.window)
+        .when(c.sheet_is_window(), |d| d.border_1().border_color(c.line))
         .child(
             div()
                 .h(ui::rem(56.))
@@ -561,7 +581,7 @@ fn sample(f: &Fonts, c: &Colors) -> impl IntoElement {
                 .gap(px(10.))
                 .items_center()
                 .rounded(px(ui::RADIUS))
-                .bg(c.selection)
+                .bg(c.sheet)
                 .child(ui::dot(Some(c.accent), 8.))
                 .child(
                     div()
@@ -596,7 +616,7 @@ fn sample(f: &Fonts, c: &Colors) -> impl IntoElement {
                 .px(px(8.))
                 .py(px(6.))
                 .rounded(px(ui::RADIUS))
-                .bg(c.chrome)
+                .bg(c.sheet)
                 .font_family(f.code().family)
                 .text_size(ui::rem(ui::TEXT_SM))
                 .text_color(c.fg)
@@ -607,108 +627,34 @@ fn sample(f: &Fonts, c: &Colors) -> impl IntoElement {
 }
 
 impl Render for Appearance {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = *colors(cx);
-        let tab = self.tab;
-        let tabs = segments(
-            [("Colours", tab == Tab::Colours), ("Fonts", tab == Tab::Fonts)],
-            "appearance-tab",
-            &c,
-            cx,
-            |this, ix, _, cx| {
-                this.tab = if ix == 0 { Tab::Colours } else { Tab::Fonts };
-                cx.notify();
-            },
-        );
-        let (body, note) = match tab {
+        let (body, note) = match self.tab {
             Tab::Colours => (self.colours_tab(cx), self.readout()),
             Tab::Fonts => (
                 self.fonts_tab(cx),
                 "Fonts: SIL Open Font License 1.1".to_owned(),
             ),
         };
-        let max_h = window.viewport_size().height - px(72.);
         let panel = ui::panel("appearance", &c)
             .key_context("TidemailAppearance")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &OpenThread, w, cx| this.done(w, cx)))
-            .w(ui::rem(600.))
+            .w(ui::rem(592.))
             .max_w_full()
-            .max_h(max_h)
-            .child(
-                div()
-                    .p(px(18.))
-                    .pb(px(12.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .text_size(ui::rem(ui::TEXT_LG))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Appearance"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(ui::rem(ui::TEXT_SM))
-                                    .text_color(c.muted_fg)
-                                    .child("One choice for dark mode and one for light. System follows Windows."),
-                            ),
-                    )
-                    .child(tabs),
-            )
+            .child(self.head(cx))
             .child(
                 div()
                     .id("appearance-body")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(px(18.))
+                    .px(px(ui::PANEL_PAD))
+                    // Room for the frame around the pictures of the first row.
+                    .pt(px(4.))
                     .child(body),
             )
-            .child(
-                div()
-                    .p(px(14.))
-                    .flex()
-                    .gap(px(8.))
-                    .justify_end()
-                    .items_center()
-                    .border_t_1()
-                    .border_color(c.border)
-                    .child(
-                        div()
-                            .id("appearance-note")
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(ui::rem(ui::TEXT_SM))
-                            .text_color(c.muted_fg)
-                            .child(note),
-                    )
-                    .child(ui::button("appearance-cancel", "Cancel", false, &c).on_click(
-                        cx.listener(|this, _, w, cx| this.cancel(w, cx)),
-                    ))
-                    .child(ui::button("appearance-done", "Done", true, &c).on_click(
-                        cx.listener(|this, _, w, cx| this.done(w, cx)),
-                    )),
-            );
-        deferred(
-            div()
-                .id("appearance-layer")
-                .absolute()
-                .inset_0()
-                .occlude()
-                .flex()
-                .justify_end()
-                .items_start()
-                .pt(px(52.))
-                .pr(px(16.))
-                .child(panel),
-        )
+            .child(Self::foot(note, cx));
+        ui::side_layer("appearance-layer", panel)
     }
 }

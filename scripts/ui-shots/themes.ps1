@@ -6,9 +6,8 @@ param([string]$Only = "", [string]$Colors = "", [string]$Tag = "th",
       [string]$Exe = "target\release\tidemail.exe", [string]$BenchDb = "bench.db")
 $open = @{ tide = "send:j"; command = "send:{ENTER}" }
 $combos = @(
-  @("midnight", "dark", ""), @("graphite", "dark", ""), @("fjord", "dark", ""), @("forest", "dark", ""),
-  @("rose", "dark", ""), @("high-contrast", "dark", ""), @("daylight", "light", ""), @("linen", "light", ""),
-  @("paper-dark", "dark", ""), @("paper-light", "light", ""),
+  @("midnight", "dark", ""), @("graphite", "dark", ""), @("rose", "dark", ""), @("high-contrast", "dark", ""),
+  @("daylight", "light", ""), @("graphite-light", "light", ""),
   @("accent", "dark", "268,normal,true"), @("accent", "light", "268,normal,true"),
   @("accent", "dark", "150,muted,true"), @("accent", "light", "150,muted,true"),
   @("accent", "dark", "25,normal,false"), @("accent", "light", "25,normal,false")

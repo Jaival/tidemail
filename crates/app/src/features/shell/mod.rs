@@ -1,6 +1,7 @@
 //! Window content: title bar with the search slot, sidebar, thread list, reader.
 //! Owns keyboard focus and routes actions.
 
+mod calm;
 mod groups;
 pub mod nav;
 mod sidebar;
@@ -21,7 +22,7 @@ use crate::{
         appearance::Appearance,
         compose::{Compose, ComposeEvent},
         drafts::DraftList,
-        list::ThreadList,
+        list::{row, ThreadList},
         palette::{
             self,
             toast::{Tone, Toast, Undo},
@@ -41,6 +42,10 @@ use crate::{
 /// List width from which "Mark all read" and "Archive all" fit beside the
 /// inbox tabs.
 const MARK_ALL_MIN: f32 = 380.0;
+/// From the sheet to the window's edges, in px.
+const SHEET_GAP: f32 = 8.0;
+/// Widest sheet in Command, where it has the whole window; in px at 100 %.
+const SHEET_MAX: f32 = 780.0;
 
 /// The view of the top overlay.
 enum Open {
@@ -465,6 +470,27 @@ impl Shell {
         }
     }
 
+    /// The inbox group that is empty, while nothing else is open: the shell says
+    /// "All clear".
+    fn clear_group(&self, cx: &App) -> Option<InboxGroup> {
+        let busy = self.search.read(cx).active || self.state.read(cx).selected.is_some();
+        self.list.read(cx).clear_group(cx).filter(|_| !busy)
+    }
+
+    /// What the sheet says while no mail is open.
+    fn sheet_text(&self, cx: &App) -> &'static str {
+        let empty = match self.in_drafts(cx) {
+            true => self.drafts.read(cx).is_empty(),
+            false => self.list.read(cx).is_empty(),
+        };
+        match self.results(cx) {
+            Some(r) if r.read(cx).is_empty() => "No mail matches",
+            Some(_) => "Pick a result",
+            None if empty => "Nothing here",
+            None => "Select a thread",
+        }
+    }
+
     /// The results list, while a query is active.
     fn results(&self, cx: &App) -> Option<Entity<Results>> {
         let s = self.search.read(cx);
@@ -516,6 +542,7 @@ impl Render for Shell {
             .compose
             .as_ref()
             .is_some_and(|(c, _)| c.read(cx).focused(window, cx));
+        let c = colors(cx);
         let theme = cx.theme();
         let spec = self.state.read(cx).spec();
         let mut context = KeyContext::default();
@@ -538,8 +565,8 @@ impl Render for Shell {
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme.background)
-            .text_color(theme.foreground)
+            .bg(c.window)
+            .text_color(c.fg)
             .font_family(theme.font_family.clone())
             .text_size(theme.font_size)
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| {
@@ -739,7 +766,7 @@ impl Shell {
         // Command: the input replaces the tabs while it has focus or a query is active.
         let search_open = self.search.read(cx).active || self.search.read(cx).focused;
         let tabs = s.spec().nav == NavStyle::Tabs && !search_open;
-        TitleBar::new().h(ui::rem(34.)).child(
+        TitleBar::new().h(ui::rem(34.)).bg(c.window).border_b_0().child(
             div()
                 .flex_1()
                 .min_w_0()
@@ -778,14 +805,16 @@ impl Shell {
         )
     }
 
-    /// Above the list (Tide), `width` px wide: the inbox tabs, or the view's
-    /// title and unread count.
+    /// Above the list, `width` px wide: the inbox tabs, or the view's title and
+    /// unread count.
     fn list_header(&self, width: f32, cx: &App) -> impl IntoElement {
         let s = self.state.read(cx);
         let c = colors(cx);
         // Drafts lists the drafts table: the DRAFT label count does not apply.
         let unread = if DraftList::active(s) { 0 } else { s.unread(&s.nav.view) };
-        let groups = groups::render(&self.state, false, cx);
+        let spec = s.spec();
+        let groups = groups::render(&self.state, spec.nav == NavStyle::Tabs, cx);
+        let (left, right) = row::inset(spec.row);
         // The three tabs with their counts need the whole of a narrow list.
         let fits = groups.is_none() || width >= MARK_ALL_MIN * s.settings.text_scale();
         let mark_all = unread > 0 && fits;
@@ -797,31 +826,18 @@ impl Shell {
             .flex()
             .items_center()
             .gap_2()
+            .pl(px(left))
+            .pr(px(right))
             .map(|d| match groups {
-                Some(tabs) => d.px_2().child(tabs),
+                Some(tabs) => d.child(tabs),
                 None => d
-                    .px_4()
                     .child(
                         div()
-                            .text_size(ui::rem(ui::TEXT_LG + 2.))
+                            .text_size(ui::rem(ui::TEXT_LG))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(s.nav.title.clone()),
                     )
-                    .when(ended_project, |d| {
-                        d.child(
-                            div()
-                                .px(px(6.))
-                                .h(ui::rem(18.))
-                                .flex()
-                                .items_center()
-                                .rounded(px(ui::RADIUS_SM))
-                                .border_1()
-                                .border_color(c.border)
-                                .text_size(ui::rem(ui::TEXT_XS))
-                                .text_color(c.muted_fg)
-                                .child("Ended"),
-                        )
-                    })
+                    .when(ended_project, |d| d.child(ui::tag("Ended", c)))
                     .when(unread > 0, |d| {
                         d.child(
                             div()
@@ -837,13 +853,11 @@ impl Shell {
                     div()
                         .id("mark-all-read")
                         .flex_none()
-                        .px_2()
                         .py_1()
-                        .rounded(px(ui::RADIUS))
                         .cursor_pointer()
                         .text_size(ui::rem(ui::TEXT_SM))
                         .text_color(c.muted_fg)
-                        .hover(|d| d.bg(c.border).text_color(c.fg))
+                        .hover(|d| d.text_color(c.fg))
                         .on_click(|_, window, cx| {
                             window.dispatch_action(Box::new(MarkAllRead), cx)
                         })
@@ -863,23 +877,30 @@ impl Shell {
         let spec = s.spec();
         let c = colors(cx);
         let searching = self.search.read(cx).active;
+        let clear = self.clear_group(cx).map(|group| calm::render(group, &self.state, cx));
+        let sheet = |view: AnyElement| ui::sheet(c).debug_selector(|| "sheet".into()).child(view);
         let row = div().flex_1().min_h_0().flex();
         if spec.reader == ReaderPlacement::Replace {
             // Command: one pane; the reader replaces the list while reading.
-            let compose = self.compose_in_pane(cx);
-            return row.child(div().size_full().map(|d| match (compose, s.reading, searching) {
-                (Some(compose), ..) => d.child(compose),
-                (None, true, _) => d.child(self.reader.clone()),
-                (None, false, true) => d.child(self.search.read(cx).results.clone()),
-                (None, false, false) => match groups::render(&self.state, true, cx) {
-                    Some(tabs) => d
-                        .flex()
-                        .flex_col()
-                        .child(tabs.h(ui::rem(36.)).flex_none().px_3())
-                        .child(div().flex_1().min_h_0().child(self.list_view(cx))),
-                    None => d.child(self.list_view(cx)),
-                },
-            }));
+            let open = match self.compose_in_pane(cx) {
+                Some(compose) => Some(compose.into_any_element()),
+                None => s.reading.then(|| self.reader.clone().into_any_element()),
+            };
+            let pane = div().size_full().flex();
+            return row.child(match (open, searching) {
+                (Some(view), _) => pane
+                    .justify_center()
+                    .px(px(SHEET_GAP))
+                    .child(sheet(view).max_w(ui::rem(SHEET_MAX))),
+                (None, true) => pane.child(self.search.read(cx).results.clone()),
+                (None, false) => pane
+                    .flex_col()
+                    .child(self.list_header(window.viewport_size().width.into(), cx))
+                    .child(div().flex_1().min_h_0().map(|d| match clear {
+                        Some(clear) => d.px(px(SHEET_GAP)).child(clear),
+                        None => d.child(self.list_view(cx)),
+                    })),
+            });
         }
         let list_width = spec.list_width_in(
             window.viewport_size().width.into(),
@@ -896,9 +917,6 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .relative()
-                .bg(c.bg)
-                .border_x_1()
-                .border_color(c.border)
                 .when(!searching, |d| d.child(self.list_header(list_width, cx)))
                 .child(
                     div()
@@ -906,19 +924,20 @@ impl Shell {
                         .min_h_0()
                         // The toast sits over the list.
                         .relative()
-                        .child(match searching {
-                            true => self.search.read(cx).results.clone().into_any_element(),
-                            false => self.list_view(cx).into_any_element(),
+                        .map(|d| match (searching, &clear) {
+                            (true, _) => d.child(self.search.read(cx).results.clone()),
+                            (false, None) => d.child(self.list_view(cx)),
+                            // The sheet says it.
+                            (false, Some(_)) => d,
                         })
                         .when_some(self.toast_content(true, cx), |d, t| {
-                            let tone = self.toast.as_ref().map_or(Tone::Info, |t| t.tone);
                             d.child(
                                 div()
                                     .absolute()
                                     .bottom_3()
                                     .left_3()
                                     .right_3()
-                                    .child(palette::toast::card(t, tone, cx)),
+                                    .child(palette::toast::card(t, cx)),
                             )
                         }),
                 ),
@@ -928,11 +947,16 @@ impl Shell {
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .bg(c.bg)
-                .map(|d| match self.compose_in_pane(cx) {
-                    Some(compose) => d.child(compose),
-                    None => d.child(self.reader.clone()),
-                }),
+                .pr(px(SHEET_GAP))
+                .pb(px(SHEET_GAP))
+                .child(sheet(match (self.compose_in_pane(cx), clear) {
+                    (Some(compose), _) => compose.into_any_element(),
+                    (None, Some(clear)) => clear.into_any_element(),
+                    (None, None) if s.selected.is_none() => {
+                        ui::empty(self.sheet_text(cx), cx).into_any_element()
+                    }
+                    (None, None) => self.reader.clone().into_any_element(),
+                })),
         )
     }
 
@@ -984,9 +1008,6 @@ impl Shell {
             .flex()
             .items_center()
             .gap_4()
-            .bg(c.chrome)
-            .border_t_1()
-            .border_color(c.border)
             .map(|d| match self.toast_content(false, cx) {
                 // Toasts take the place of the hints (never over the webview).
                 Some(t) => d.child(t),

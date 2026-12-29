@@ -152,12 +152,10 @@ impl Render for SyncDetails {
             .max_h(window.viewport_size().height - px(96.))
             .child(
                 div()
-                    .px(px(16.))
-                    .pt(px(14.))
-                    .pb(px(10.))
-                    .text_size(ui::rem(ui::TEXT_LG))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Sync details"),
+                    .px(px(ui::PANEL_PAD))
+                    .pt(px(18.))
+                    .pb(px(12.))
+                    .child(ui::panel_title("Sync details")),
             )
             .child(
                 div()
@@ -165,8 +163,7 @@ impl Render for SyncDetails {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(px(16.))
-                    .pb(px(14.))
+                    .px(px(ui::PANEL_PAD))
                     .flex()
                     .flex_col()
                     .gap(px(14.))
@@ -181,12 +178,7 @@ impl Render for SyncDetails {
                     .children(cards),
             )
             .child(
-                div()
-                    .p(px(12.))
-                    .flex()
-                    .gap(px(8.))
-                    .border_t_1()
-                    .border_color(c.border)
+                ui::panel_foot()
                     .child(
                         ui::button("sync-details-now", "Sync now", false, &c).on_click(
                             cx.listener(|this, _, _, cx| {

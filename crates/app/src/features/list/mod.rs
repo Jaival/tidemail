@@ -1,11 +1,14 @@
 //! Virtualized thread list for the current view. Pages through the database
-//! with keyset cursors; j/k move the selection (and open per the preset).
+//! with keyset cursors; j/k move the selection (and open per the preset). In
+//! Tide the rows stand under day headings.
 
+mod items;
 pub(crate) mod row;
 
 use std::{ops::Range, time::Duration};
 
-use gpui_kit::*;
+use chrono::{Local, NaiveDate};
+use gpui_kit::{base::{v_virtual_list, VirtualListScrollHandle}, *};
 use tidemail_db::{
     read,
     types::{project_key, Cursor, InboxGroup, ThreadRow, View, ARCHIVE_KEY},
@@ -14,11 +17,39 @@ use tidemail_db::{
 use crate::{
     data::PAGE,
     format,
+    preset::RowStyle,
     state::{AppState, StateEvent},
+    theme::colors,
+    ui,
 };
+use items::{Item, Items};
 
 /// Load the next page when the visible range comes this close to the end.
 const LOAD_AHEAD: usize = 30;
+/// Height of a day heading, in px at 100 % text size.
+const HEADING: f32 = 32.0;
+
+/// What the headings and their places depend on, besides the rows.
+#[derive(Clone, Copy, PartialEq)]
+struct Layout {
+    today: NaiveDate,
+    row_height: f32,
+    text_scale: f32,
+    /// Command has rows only.
+    headings: bool,
+}
+
+impl Layout {
+    fn now(state: &AppState) -> Self {
+        let (spec, text_scale) = (state.spec(), state.settings.text_scale());
+        Self {
+            today: Local::now().date_naive(),
+            row_height: spec.row_height * text_scale,
+            text_scale,
+            headings: spec.row == RowStyle::TwoLine,
+        }
+    }
+}
 
 pub struct ThreadList {
     state: Entity<AppState>,
@@ -28,10 +59,14 @@ pub struct ThreadList {
     loading: Option<Task<()>>,
     refresh: Option<Task<()>>,
     pub error: Option<SharedString>,
-    pub scroll: UniformListScrollHandle,
-    /// Highest row index painted so far in this view (bench: blank rows).
-    pub painted_to: usize,
+    /// The rows and headings on screen, and what they were made for.
+    items: Items,
+    layout: Layout,
+    /// Of the list with headings, and of the list with rows only.
+    scroll: VirtualListScrollHandle,
+    rows_scroll: UniformListScrollHandle,
     _subscription: Subscription,
+    _midnight: Task<()>,
 }
 
 impl ThreadList {
@@ -56,13 +91,29 @@ impl ThreadList {
                     this.schedule_refresh(cx);
                 }
             }
+            StateEvent::SettingsChanged => {
+                // Not only in `render`: Command does not draw the list while
+                // a mail is open, and `reveal` needs the new layout.
+                this.follow_layout(cx);
+                cx.notify();
+            }
             StateEvent::SelectionChanged
             | StateEvent::AccountsChanged
-            | StateEvent::SettingsChanged
             | StateEvent::ReadingChanged => cx.notify(),
             _ => {}
         });
+        // A new day has new headings; `render` makes them.
+        let midnight = cx.spawn(async move |this, cx| loop {
+            let wait = format::until_midnight(Local::now()) + Duration::from_secs(1);
+            cx.background_executor().timer(wait).await;
+            if this.update(cx, |_, cx| cx.notify()).is_err() {
+                return;
+            }
+        });
+        let layout = Layout::now(state.read(cx));
         Self {
+            items: Items::of(&first.items, layout),
+            layout,
             state,
             view,
             rows: first.items,
@@ -70,16 +121,57 @@ impl ThreadList {
             loading: None,
             refresh: None,
             error: None,
-            scroll: UniformListScrollHandle::new(),
-            painted_to: 0,
+            scroll: VirtualListScrollHandle::new(),
+            rows_scroll: UniformListScrollHandle::new(),
             _subscription: sub,
+            _midnight: midnight,
         }
     }
 
     /// Row height of the active preset at the current text size.
-    pub fn row_height(&self, cx: &App) -> f32 {
-        let s = self.state.read(cx);
-        s.spec().row_height * s.settings.text_scale()
+    pub fn row_height(&self) -> f32 {
+        self.layout.row_height
+    }
+
+    /// Height of all loaded rows and their headings.
+    pub fn height(&self) -> f32 {
+        self.items.height()
+    }
+
+    /// The scroll position of the list on screen.
+    pub fn scroll(&self) -> ScrollHandle {
+        match self.layout.headings {
+            true => self.scroll.base_handle().clone(),
+            false => self.rows_scroll.0.borrow().base_handle.clone(),
+        }
+    }
+
+    /// Put the headings between the rows, after the rows or the layout changed.
+    fn arrange(&mut self, cx: &App) {
+        self.layout = Layout::now(self.state.read(cx));
+        self.items = Items::of(&self.rows, self.layout);
+    }
+
+    /// `arrange`, if the day, the preset or the text size is another one now.
+    fn follow_layout(&mut self, cx: &App) {
+        if self.layout != Layout::now(self.state.read(cx)) {
+            self.arrange(cx);
+        }
+    }
+
+    /// Scroll just enough to show the row at `ix`, with the heading above it.
+    fn reveal(&self, ix: usize) {
+        if !self.layout.headings {
+            return self.rows_scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        }
+        let handle = self.scroll.base_handle();
+        let (row, room) = (self.items.span(ix), f32::from(handle.bounds().size.height));
+        // Before the first draw there is no room: the list starts at its top.
+        if room > 0. {
+            let top = -f32::from(handle.offset().y);
+            let top = top.max(row.end - room).min(row.start);
+            handle.set_offset(point(px(0.), px(-top)));
+        }
     }
 
     /// Another page exists beyond the loaded rows.
@@ -103,7 +195,7 @@ impl ThreadList {
         let Some(row) = self.rows.get(ix).cloned() else {
             return;
         };
-        self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        self.reveal(ix);
         self.state.update(cx, |s, cx| match open {
             true => s.open_in_list(&row, self.rows.iter().skip(ix + 1).map(|r| r.id), cx),
             false => s.select(&row, cx),
@@ -144,12 +236,34 @@ impl ThreadList {
         self.rows.clear();
         self.next = None;
         self.error = None;
-        self.painted_to = 0;
         self.refresh = None;
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.arrange(cx);
+        self.scroll.base_handle().set_offset(Point::default());
+        self.rows_scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.loading = None;
         self.load_more(cx);
         cx.notify();
+    }
+
+    /// The view has no mail.
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty() && self.loading.is_none()
+    }
+
+    /// The inbox group of the view, if it has no mail and its first sync is done.
+    pub fn clear_group(&self, cx: &App) -> Option<InboxGroup> {
+        let s = self.state.read(cx);
+        // The engine reports at the start how far each account is.
+        let synced = !s.status.accounts.is_empty() && s.first_sync_done(self.view.account_id);
+        InboxGroup::from_key(&self.view.label_key)
+            .filter(|_| self.is_empty() && self.error.is_none() && !s.accounts.is_empty() && synced)
+    }
+
+    /// The rows before `end` are on screen or were passed.
+    fn painted_to(&mut self, end: usize, cx: &mut Context<Self>) {
+        if end + LOAD_AHEAD >= self.rows.len() {
+            self.load_more(cx);
+        }
     }
 
     fn load_more(&mut self, cx: &mut Context<Self>) {
@@ -170,6 +284,7 @@ impl ThreadList {
                     Ok(page) => {
                         this.rows.extend(page.items);
                         this.next = page.next;
+                        this.arrange(cx);
                     }
                     Err(e) => this.error = Some(e.into()),
                 }
@@ -212,6 +327,7 @@ impl ThreadList {
                 let Ok((rows, next)) = result else { return };
                 this.rows = rows;
                 this.next = next;
+                this.arrange(cx);
                 // While a search is shown the selection belongs to its results:
                 // a thread that leaves the hidden list must not move it.
                 let gone = !this.state.read(cx).searching
@@ -242,11 +358,10 @@ impl ThreadList {
             .as_deref()
             .filter(|p| project_key(p) != self.view.label_key);
         let r = row::Row {
-            thread: row,
             selected: state.selected == Some(row.id),
             account,
-            snippet: None,
             project,
+            ..row::Row::of(row)
         };
         let id = row.id;
         let open = cx.listener(move |this, _, _, cx| {
@@ -254,8 +369,22 @@ impl ThreadList {
                 this.open_index(ix, cx)
             }
         });
-        row::thread(("row", id as u64), &r, &self.state, open, cx).into_any_element()
+        row::thread(("row", id as u64), &r, row, &self.state, open, cx).into_any_element()
     }
+}
+
+/// Names the days of the rows under it.
+fn heading(text: SharedString, cx: &App) -> impl IntoElement {
+    div()
+        .debug_selector(|| format!("heading-{text}"))
+        .size_full()
+        .flex()
+        .items_end()
+        .pl(px(row::inset(RowStyle::TwoLine).0))
+        .pb(px(5.))
+        .text_size(ui::rem(ui::TEXT_XS))
+        .text_color(colors(cx).muted_fg)
+        .child(text.clone())
 }
 
 /// The row `by` rows from the current one, kept inside a list of `len`; the
@@ -267,17 +396,19 @@ pub fn step(current: Option<usize>, by: isize, len: usize) -> usize {
 impl Render for ThreadList {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(error) = &self.error {
-            return crate::ui::empty("Could not open mailbox", error.clone(), cx).into_any_element();
+            return ui::empty("Could not open the mailbox.", cx)
+                .child(error.clone())
+                .into_any_element();
         }
         if self.state.read(cx).accounts.is_empty() {
             let state = self.state.clone();
-            return crate::ui::no_accounts(
+            return ui::no_accounts(
                 move |_, _, cx| state.update(cx, |s, cx| s.add_account(cx)),
                 cx,
             )
             .into_any_element();
         }
-        if self.rows.is_empty() && self.loading.is_none() {
+        if self.is_empty() {
             let s = self.state.read(cx);
             let text = if s.first_sync_done(self.view.account_id) {
                 match InboxGroup::from_key(&self.view.label_key) {
@@ -288,23 +419,40 @@ impl Render for ThreadList {
             } else {
                 "Messages will appear here after sync starts.".into()
             };
-            return crate::ui::empty("Nothing here", text, cx).into_any_element();
+            return ui::empty(text, cx).into_any_element();
         }
+        self.follow_layout(cx);
         let dots = self.view.account_id.is_none();
+        if self.layout.headings {
+            return v_virtual_list(
+                cx.entity(),
+                "threads",
+                self.items.sizes(),
+                move |this, range, _window, cx| {
+                    this.painted_to(this.items.rows_before(range.end), cx);
+                    range
+                        .map(|ix| match this.items.get(ix) {
+                            Item::Heading(text) => heading(text.clone(), cx).into_any_element(),
+                            Item::Row(ix) => this.render_row(&this.rows[*ix], dots, cx),
+                        })
+                        .collect()
+                },
+            )
+            .track_scroll(&self.scroll)
+            .size_full()
+            .into_any_element();
+        }
         uniform_list(
             "threads",
             self.rows.len(),
             cx.processor(move |this, range: Range<usize>, _window, cx| {
-                this.painted_to = this.painted_to.max(range.end);
-                if range.end + LOAD_AHEAD >= this.rows.len() {
-                    this.load_more(cx);
-                }
+                this.painted_to(range.end, cx);
                 range
                     .map(|ix| this.render_row(&this.rows[ix], dots, cx))
                     .collect::<Vec<_>>()
             }),
         )
-        .track_scroll(&self.scroll)
+        .track_scroll(&self.rows_scroll)
         .size_full()
         .into_any_element()
     }

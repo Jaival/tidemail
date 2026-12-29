@@ -2,13 +2,16 @@
 //! list, the search results and Drafts. No frame is presented in a test, so
 //! the reader never starts its WebView2 host.
 
+use std::time::Duration;
+
+use chrono::{Days, Local};
 // No glob: it would shadow the `#[test]` that `#[gpui_kit::test]` expands to.
 use gpui_kit::{
-    App, AppContext, Entity, EntityId, Modifiers, TestAppContext, VisualTestContext,
+    px, size, App, AppContext, Entity, EntityId, Modifiers, TestAppContext, VisualTestContext,
 };
 use tidemail_db::{
     read,
-    types::{OutgoingMail, ThreadSender, View},
+    types::{AccountSync, InboxGroup, OutgoingMail, ThreadSender, UnreadCount, View},
 };
 
 use super::{Open, Shell};
@@ -16,9 +19,10 @@ use crate::{
     actions, data,
     features::drafts::DRAFT,
     preset::Preset,
-    settings::Settings,
-    state::{self, Nav, Overlay},
-    theme,
+    settings::{ColorChoice, Settings, ThemePref, TEXT_SIZES},
+    state::{self, Nav, Overlay, StateEvent},
+    theme::{self, ThemeId},
+    ui,
 };
 
 /// The mail of `shell`: threads 4 to 1 in Main, newest first. A search for
@@ -104,6 +108,56 @@ fn appearance(s: &Shell) -> Option<EntityId> {
 
 fn shell_focused(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
     shell.update_in(cx, |s, window, _| s.focus.is_focused(window))
+}
+
+/// Gaps around the sheet: left, right and bottom, in px.
+fn sheet_gaps(cx: &mut VisualTestContext) -> (f32, f32, f32) {
+    let window = cx.update(|window, _| window.viewport_size());
+    let sheet = cx.debug_bounds("sheet").expect("sheet drawn");
+    (
+        sheet.left().into(),
+        (window.width - sheet.right()).into(),
+        (window.height - sheet.bottom()).into(),
+    )
+}
+
+#[gpui_kit::test]
+fn the_sheet_stands_free_of_the_window_edges(cx: &mut TestAppContext) {
+    let (_, cx) = shell(Preset::Tide, cx);
+    // The empty state, an open thread and a new message share it.
+    let (_, right, bottom) = sheet_gaps(cx);
+    assert_eq!((right, bottom), (8., 8.));
+    for key in ["j", "c"] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        let (_, right, bottom) = sheet_gaps(cx);
+        assert_eq!((right, bottom), (8., 8.), "after {key}");
+    }
+}
+
+#[gpui_kit::test]
+fn command_reads_on_a_sheet_above_the_hint_bar(cx: &mut TestAppContext) {
+    let (_, cx) = shell(Preset::Command, cx);
+    assert!(cx.debug_bounds("sheet").is_none(), "the list has no sheet");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let (left, right, bottom) = sheet_gaps(cx);
+    assert_eq!((left, bottom), (right, 30.));
+    let sheet = cx.debug_bounds("sheet").expect("sheet drawn");
+    assert_eq!(f32::from(sheet.size.width), super::SHEET_MAX);
+    // A window narrower than that keeps the gaps.
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(700.), gpui_kit::px(640.)));
+    cx.run_until_parked();
+    assert_eq!(sheet_gaps(cx), (8., 8., 30.));
+}
+
+#[gpui_kit::test]
+fn a_tide_row_meets_the_sheet(cx: &mut TestAppContext) {
+    let (_, cx) = shell(Preset::Tide, cx);
+    let row = cx.debug_bounds("row-4").expect("row drawn");
+    let sheet = cx.debug_bounds("sheet").expect("sheet drawn");
+    assert_eq!(row.right(), sheet.left());
+    assert_eq!(f32::from(row.size.height), 62.);
 }
 
 /// One overlay of each kind of view, and pickers with and without a thread.
@@ -245,6 +299,89 @@ fn accounts_saves_a_typed_signature_when_it_closes(cx: &mut TestAppContext) {
     }
 }
 
+/// Which of these buttons the accounts panel shows for account 1.
+fn account_buttons(cx: &mut VisualTestContext) -> Vec<&'static str> {
+    ["accounts-1-sign-in", "accounts-1-1 year", "accounts-1-2 years", "accounts-1-All mail"]
+        .into_iter()
+        .filter(|s| cx.debug_bounds(s).is_some())
+        .map(|s| s.trim_start_matches("accounts-1-"))
+        .collect()
+}
+
+#[gpui_kit::test]
+fn accounts_offers_only_what_reaches_further_back(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Tide, cx);
+    cx.simulate_resize(size(px(1200.), px(900.)));
+    push(&shell, Overlay::Accounts, cx);
+    let now = tidemail_db::now_ms();
+    let day = |n: i64| Some(now - n * 86_400_000);
+    // No sync yet.
+    assert_eq!(account_buttons(cx), Vec::<&str>::new());
+    for (sync_from, signed_out, want) in [
+        (day(180), false, vec!["1 year", "2 years", "All mail"]),
+        (day(360), false, vec!["2 years", "All mail"]),
+        (day(800), false, vec!["All mail"]),
+        (None, false, vec![]),
+        (day(180), true, vec!["sign-in"]),
+    ] {
+        shell.update(cx, |s, cx| {
+            s.state.update(cx, |s, cx| {
+                s.accounts[0].signed_out = signed_out;
+                s.status.accounts =
+                    vec![AccountSync { account_id: 1, sync_from, ..Default::default() }];
+                cx.emit(StateEvent::StatusChanged);
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(account_buttons(cx), want, "{sync_from:?} {signed_out}");
+    }
+    click_on("accounts-done", cx);
+    assert_eq!(shown(&shell, cx), None);
+}
+
+fn click_on(selector: &'static str, cx: &mut VisualTestContext) {
+    let bounds = cx.debug_bounds(selector).expect(selector);
+    cx.simulate_click(bounds.center(), Modifiers::none());
+}
+
+#[gpui_kit::test]
+fn appearance_shows_a_pick_and_keeps_it_on_done(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Tide, cx);
+    cx.simulate_resize(size(px(1200.), px(900.)));
+    let settings =
+        |cx: &VisualTestContext| shell.read_with(cx, |s, cx| s.state.read(cx).settings.clone());
+    let before = settings(cx);
+    push(&shell, Overlay::Appearance { fonts: false }, cx);
+    // Its first dark theme after the layout's own colours, then the fonts.
+    click_on("appearance-mode-2", cx);
+    click_on("appearance-dark-1", cx);
+    click_on("appearance-tab-1", cx);
+    click_on("appearance-text-size-4", cx);
+    let picked = Settings {
+        theme: ThemePref::Dark,
+        colors_dark: ColorChoice::Theme {
+            name: ThemeId::ALL.into_iter().find(|t| t.is_dark()).unwrap(),
+        },
+        text_size: TEXT_SIZES[4],
+        ..before.clone()
+    };
+    assert_eq!(settings(cx), picked);
+    // The larger text can push the button out of the window.
+    cx.simulate_resize(size(px(1800.), px(1400.)));
+    click_on("appearance-cancel", cx);
+    assert_eq!((settings(cx), shown(&shell, cx)), (before, None));
+
+    push(&shell, Overlay::Appearance { fonts: false }, cx);
+    click_on("appearance-mode-2", cx);
+    // A pick for the light mode, while dark stays the choice.
+    click_on("appearance-light-1", cx);
+    click_on("appearance-done", cx);
+    assert_eq!(shown(&shell, cx), None);
+    let kept = settings(cx);
+    assert_eq!((kept.theme, kept.colors_dark), (ThemePref::Dark, ColorChoice::Preset));
+    assert!(matches!(kept.colors_light, ColorChoice::Theme { name } if !name.is_dark()));
+}
+
 /// The current thread, and whether the reader is on screen.
 fn current(shell: &Entity<Shell>, cx: &VisualTestContext) -> (Option<i64>, bool) {
     shell.read_with(cx, |s, cx| {
@@ -315,6 +452,137 @@ fn list_keys_open_only_while_reading_in_command(cx: &mut TestAppContext) {
     }
 }
 
+/// Threads in Main: `today` of today and `yesterday` of the day before. Ids go
+/// up with the date.
+fn two_days(today: i64, yesterday: i64) -> String {
+    let noon = |back| {
+        let day = Local::now().date_naive() - Days::new(back);
+        let noon = day.and_hms_opt(12, 0, 0).unwrap().and_local_timezone(Local);
+        noon.unwrap().timestamp_millis()
+    };
+    let mut mail = MAIL.split("INSERT INTO threads").next().unwrap().to_string();
+    for id in 1..=today + yesterday {
+        let date = id + if id > yesterday { noon(0) } else { noon(1) };
+        mail += &format!(
+            "INSERT INTO threads (id, account_id, gmail_id, last_date, subject, snippet, participants,
+                                  message_count, unread_count, has_attachment, is_starred)
+             VALUES ({id}, 1, 't{id}', {date}, 'Zebra', '', 'Bob', 1, 0, 0, 0);"
+        );
+    }
+    mail + &MAIL[MAIL.find("INSERT INTO thread_labels").unwrap()..]
+}
+
+fn top_and_bottom(selector: &'static str, cx: &mut VisualTestContext) -> Option<(f32, f32)> {
+    let b = cx.debug_bounds(selector)?;
+    Some((b.top().into(), b.bottom().into()))
+}
+
+#[gpui_kit::test]
+fn day_headings_stand_over_the_rows_of_tide_only(cx: &mut TestAppContext) {
+    let (shell, cx) = shell_with(Preset::Tide, &two_days(13, 1), 0, cx);
+    cx.update(|window, _| {
+        window.set_rem_size(px(ui::REM));
+        window.refresh();
+    });
+    cx.simulate_resize(size(px(1200.), px(1200.)));
+    cx.run_until_parked();
+    let top = |s, cx: &mut VisualTestContext| top_and_bottom(s, cx).map(|b| b.0);
+    let bottom = |s, cx: &mut VisualTestContext| top_and_bottom(s, cx).map(|b| b.1);
+    assert!(bottom("heading-Today", cx).is_some());
+    assert_eq!(bottom("heading-Today", cx), top("row-14", cx));
+    assert_eq!(bottom("row-14", cx), top("row-13", cx));
+    assert_eq!(bottom("row-2", cx), top("heading-Yesterday", cx));
+    assert_eq!(bottom("heading-Yesterday", cx), top("row-1", cx));
+
+    // The only mail of a day leaves with its heading, and the next one opens.
+    click(1, cx);
+    cx.simulate_keystrokes("e");
+    // As the engine reports it.
+    shell.update(cx, |s, cx| {
+        s.state.update(cx, |_, cx| {
+            cx.emit(StateEvent::DataChanged { thread_ids: vec![1], label_keys: vec![] })
+        })
+    });
+    cx.executor().advance_clock(Duration::from_millis(20));
+    cx.run_until_parked();
+    assert_eq!(top("heading-Yesterday", cx), None);
+    assert_eq!(current(&shell, cx), (Some(2), true));
+
+    // The results are in the order of the search, and Command has short rows.
+    search(&shell, cx);
+    assert!(top("row-14", cx).is_some());
+    assert_eq!(top("heading-Today", cx), None);
+    cx.simulate_keystrokes("escape");
+    shell.update(cx, |s, cx| {
+        s.state.update(cx, |s, cx| {
+            s.settings.preset = Preset::Command;
+            cx.emit(StateEvent::SettingsChanged);
+            s.close_reader(cx);
+        })
+    });
+    cx.run_until_parked();
+    assert!(top("row-14", cx).is_some());
+    assert_eq!(top("heading-Today", cx), None);
+}
+
+/// Down over two pages and up again: the row is in sight, and so is the heading
+/// of the first row of a day.
+#[gpui_kit::test]
+fn j_and_k_keep_the_row_and_its_heading_in_sight(cx: &mut TestAppContext) {
+    let (shell, cx) = shell_with(Preset::Tide, &two_days(13, 97), 0, cx);
+    cx.update(|window, _| window.set_rem_size(px(ui::REM)));
+    cx.simulate_resize(size(px(1200.), px(700.)));
+    cx.run_until_parked();
+    let list = shell.read_with(cx, |s, cx| s.list.read(cx).scroll().bounds());
+    assert!(list.size.height > px(400.));
+    let check = |id: i64, cx: &mut VisualTestContext| {
+        assert_eq!(current(&shell, cx), (Some(id), true));
+        let sight = |b: Option<gpui_kit::Bounds<gpui_kit::Pixels>>| {
+            b.is_some_and(|b| b.top() >= list.top() - px(0.1) && b.bottom() <= list.bottom() + px(0.1))
+        };
+        let row: &'static str = Box::leak(format!("row-{id}").into_boxed_str());
+        assert!(sight(cx.debug_bounds(row)), "{row}");
+        match id {
+            110 => assert!(sight(cx.debug_bounds("heading-Today"))),
+            97 => assert!(sight(cx.debug_bounds("heading-Yesterday"))),
+            _ => {}
+        }
+    };
+    for id in (1..=110).rev() {
+        cx.simulate_keystrokes("j");
+        check(id, cx);
+    }
+    for id in 2..=110 {
+        cx.simulate_keystrokes("k");
+        check(id, cx);
+    }
+}
+
+/// Command does not draw the list while a mail is open; the list still follows.
+#[gpui_kit::test]
+fn the_list_follows_the_keys_after_a_switch_to_command(cx: &mut TestAppContext) {
+    let (shell, cx) = shell_with(Preset::Tide, &two_days(13, 97), 0, cx);
+    cx.simulate_resize(size(px(1200.), px(700.)));
+    cx.simulate_keystrokes("j");
+    shell.update(cx, |s, cx| {
+        s.state.update(cx, |s, cx| {
+            s.settings.preset = Preset::Command;
+            cx.emit(StateEvent::SettingsChanged);
+        })
+    });
+    cx.run_until_parked();
+    for _ in 0..60 {
+        cx.simulate_keystrokes("j");
+    }
+    assert_eq!(current(&shell, cx), (Some(50), true));
+    assert!(cx.debug_bounds("row-50").is_none());
+    cx.simulate_keystrokes("escape");
+    assert_eq!(current(&shell, cx), (Some(50), false));
+    let list = shell.read_with(cx, |s, cx| s.list.read(cx).scroll().bounds());
+    let row = cx.debug_bounds("row-50").expect("row drawn");
+    assert!(row.top() >= list.top() && row.bottom() <= list.bottom() + px(0.1));
+}
+
 /// Search for "zebra" and put the focus back on the shell, as a click does.
 fn search(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     cx.simulate_keystrokes("/");
@@ -369,6 +637,24 @@ fn result_keys_open_only_while_reading_in_command(cx: &mut TestAppContext) {
         clear(&shell, cx);
         walk(&shell, &[(key, 3, reading)], cx);
     }
+}
+
+/// Command draws no reader before a result opens: the mail and the words of the
+/// search reach it in one frame.
+#[gpui_kit::test]
+fn a_result_opens_at_its_top_with_the_quote_that_has_the_word(cx: &mut TestAppContext) {
+    let text = format!("{}On Tuesday, Ann wrote:\n> A zebra?", "Noon works.\n".repeat(200));
+    let mail = format!(
+        "{MAIL} INSERT INTO bodies (message_id, text, sanitizer_version) VALUES (3, '{text}', 1);"
+    );
+    let (shell, cx) = shell_with(Preset::Command, &mail, 0, cx);
+    search(&shell, cx);
+    walk(&shell, &[("j", 3, false), ("enter", 3, true)], cx);
+    shell.read_with(cx, |s, cx| {
+        let text = s.reader.read(cx).text();
+        assert!(text.quote().is_some_and(|(_, open)| open));
+        assert_eq!(text.top(cx), px(0.));
+    });
 }
 
 fn go_drafts(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
@@ -440,6 +726,96 @@ fn list_keys_do_nothing_in_an_empty_list(cx: &mut TestAppContext) {
     }
 }
 
+/// The engine's report on the account; `synced`: its first sync is done.
+fn report(shell: &Entity<Shell>, synced: bool, cx: &mut VisualTestContext) {
+    shell.update(cx, |s, cx| {
+        s.state.update(cx, |s, cx| {
+            s.status.accounts = vec![AccountSync {
+                account_id: 1,
+                last_sync_at: synced.then_some(1),
+                ..Default::default()
+            }];
+            cx.emit(StateEvent::StatusChanged);
+        })
+    });
+    cx.run_until_parked();
+}
+
+/// The mail of [`MAIL`] with no thread in Main.
+fn clear_main() -> &'static str {
+    MAIL.split("INSERT INTO thread_labels").next().unwrap()
+}
+
+#[gpui_kit::test]
+fn an_empty_inbox_is_calm_and_leads_to_the_next_unread_group(cx: &mut TestAppContext) {
+    let (shell, cx) = shell_with(Preset::Tide, clear_main(), 0, cx);
+    let label = |cx: &VisualTestContext| {
+        shell.read_with(cx, |s, cx| s.state.read(cx).nav.view.label_key.clone())
+    };
+    // Nothing is clear before the mail is here.
+    assert!(cx.debug_bounds("calm").is_none());
+    report(&shell, false, cx);
+    assert!(cx.debug_bounds("calm").is_none());
+    report(&shell, true, cx);
+    assert!(cx.debug_bounds("calm").is_some());
+    assert!(cx.debug_bounds("calm-next").is_none(), "no group has unread mail");
+
+    shell.update(cx, |s, cx| {
+        s.state.update(cx, |s, cx| {
+            s.unread = vec![UnreadCount {
+                label_key: InboxGroup::Bulk.key().into(),
+                account_id: 1,
+                count: 2,
+            }];
+            cx.emit(StateEvent::SidebarChanged);
+        })
+    });
+    cx.run_until_parked();
+    click_on("calm-next", cx);
+    cx.run_until_parked();
+    assert_eq!(label(cx), InboxGroup::Bulk.key());
+
+    // An empty list that is no inbox group keeps its plain text.
+    go_drafts(&shell, cx);
+    assert!(cx.debug_bounds("calm").is_none());
+    assert_eq!(shell.read_with(cx, |s, cx| s.sheet_text(cx)), "Nothing here");
+}
+
+/// Command does not draw the list meanwhile; new mail still brings it back.
+#[gpui_kit::test]
+fn new_mail_ends_the_calm(cx: &mut TestAppContext) {
+    for preset in [Preset::Tide, Preset::Command] {
+        let (shell, cx) = shell_with(preset, clear_main(), 0, cx);
+        report(&shell, true, cx);
+        assert!(cx.debug_bounds("calm").is_some());
+        shell.update(cx, |s, cx| {
+            s.state.update(cx, |s, cx| {
+                let label = "INSERT INTO thread_labels (label_key, last_date, thread_id, account_id)
+                             VALUES ('INBOX/main', 4, 4, 1);";
+                s.db.with(|c| c.execute_batch(label)).unwrap();
+                cx.emit(StateEvent::DataChanged { thread_ids: vec![], label_keys: vec![] });
+            })
+        });
+        cx.executor().advance_clock(Duration::from_millis(20));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("calm").is_none(), "{preset:?}");
+        assert!(cx.debug_bounds("row-4").is_some(), "{preset:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn the_sheet_says_what_to_do_in_a_search(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Tide, cx);
+    let text = |cx: &VisualTestContext| shell.read_with(cx, |s, cx| s.sheet_text(cx));
+    assert_eq!(text(cx), "Select a thread");
+    search(&shell, cx);
+    assert_eq!(text(cx), "Pick a result");
+    cx.simulate_keystrokes("/");
+    cx.simulate_input("quagga");
+    cx.run_until_parked();
+    assert_eq!(text(cx), "No mail matches");
+}
+
 /// Click the row of a thread (or a draft).
 fn click(id: i64, cx: &mut VisualTestContext) {
     let selector: &'static str = format!("row-{id}").leak();
@@ -455,6 +831,25 @@ fn a_click_opens_the_thread_of_the_row(cx: &mut TestAppContext) {
     search(&shell, cx);
     click(3, cx);
     assert_eq!(current(&shell, cx), (Some(3), true));
+}
+
+#[gpui_kit::test]
+fn a_click_downloads_the_attachment(cx: &mut TestAppContext) {
+    let mail = format!(
+        "{MAIL}
+        UPDATE messages SET has_attachment = 1 WHERE id = 4;
+        INSERT INTO attachments (id, message_id, part_id, filename, mime_type, size, is_inline)
+        VALUES (7, 4, '1', 'plan.pdf', 'application/pdf', 3, 0),
+               (8, 4, '2', 'logo.png', 'image/png', 3, 1);"
+    );
+    let (_, cx) = shell_with(Preset::Tide, &mail, 0, cx);
+    click(4, cx);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("attachment-8").is_none(), "part of the mail's text");
+    assert!(cx.debug_bounds("notice").is_none());
+    let card = cx.debug_bounds("attachment-7").expect("attachment drawn");
+    cx.simulate_click(card.center(), Modifiers::none());
+    assert!(cx.debug_bounds("notice").is_some(), "the reader says that it downloads");
 }
 
 #[gpui_kit::test]

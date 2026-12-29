@@ -30,7 +30,9 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
             .gap_1p5()
             .rounded(px(ui::RADIUS))
             .cursor_pointer()
-            .when(active, |d| d.bg(c.selection).text_color(c.fg))
+            .when(active, |d| {
+                d.bg(c.nav_selected).text_color(c.fg).font_weight(FontWeight::SEMIBOLD)
+            })
             .when(!active, |d| {
                 d.text_color(c.muted_fg).hover(|d| d.bg(c.hover))
             })
@@ -95,7 +97,9 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
         .gap_1p5()
         .rounded(px(ui::RADIUS))
         .cursor_pointer()
-        .when(in_project, |d| d.bg(c.selection).text_color(c.fg))
+        .when(in_project, |d| {
+            d.bg(c.nav_selected).text_color(c.fg).font_weight(FontWeight::SEMIBOLD)
+        })
         .when(!in_project, |d| {
             d.text_color(c.muted_fg).hover(|d| d.bg(c.hover))
         })

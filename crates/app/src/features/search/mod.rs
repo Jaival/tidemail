@@ -7,11 +7,8 @@
 
 use std::ops::Range;
 
-use gpui_kit::component::{
-    input::{Escape, Input, InputEvent, InputState},
-    ActiveTheme,
-};
-use gpui_kit::*;
+use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
+use gpui_kit::{prelude::FluentBuilder, *};
 use tidemail_db::types::{SearchHit, ThreadRow};
 
 use crate::{
@@ -47,7 +44,7 @@ pub struct Search {
 
 impl Search {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search  /"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let results = cx.new(|cx| Results::new(state.clone(), cx));
         let subscriptions = vec![
             cx.subscribe_in(&input, window, |this, _, event, _, cx| match event {
@@ -102,7 +99,11 @@ impl Search {
             self.open_first = false;
         }
         let active = self.active;
-        self.state.update(cx, |s, _| s.searching = active);
+        let words = tidemail_search::words(&query);
+        self.state.update(cx, |s, _| {
+            s.searching = active;
+            s.search_words = words;
+        });
         if !self.active {
             self.task = None;
             self.results.update(cx, |r, cx| r.set(Ok(Vec::new()), true, cx));
@@ -133,7 +134,7 @@ impl Search {
 
 impl Render for Search {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let c = colors(cx);
         div()
             .w_full()
             .h(ui::rem(26.))
@@ -141,16 +142,26 @@ impl Render for Search {
             .flex()
             .items_center()
             .rounded(px(ui::RADIUS))
-            .bg(crate::theme::colors(cx).field)
-            .border_1()
-            .border_color(theme.input)
-            .text_size(ui::rem(ui::TEXT_SM + 1.))
+            .bg(c.raised)
+            .border(px(1.5))
+            .border_color(match self.focused {
+                true => c.accent,
+                false if c.sheet_is_window() => c.line,
+                false => transparent_black(),
+            })
             // The input propagates Escape (it has nothing to dismiss).
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
                 this.clear(window, cx);
                 cx.emit(SearchEvent::Leave);
             }))
-            .child(Input::new(&self.input).appearance(false).cleanable(true))
+            .child(ui::icon("icons/tide-search.svg", 14., c.muted_fg))
+            .child(
+                Input::new(&self.input)
+                    .appearance(false)
+                    .cleanable(true)
+                    .text_size(ui::rem(ui::TEXT_SM + 1.)),
+            )
+            .when(!self.active, |d| d.child(ui::key("/", c)))
     }
 }
 
@@ -198,6 +209,10 @@ impl Results {
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
         cx.notify();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.hits.is_empty()
     }
 
     fn selected_index(&self, cx: &App) -> Option<usize> {
@@ -255,11 +270,12 @@ impl Results {
                     .account(hit.thread.account_id)
                     .map(|a| format::parse_color(&a.color));
                 let r = row::Row {
-                    thread: &hit.thread,
                     selected: state.selected == Some(hit.thread.id),
                     account,
-                    snippet: Some(&hit.snippet),
+                    snippet: &hit.snippet.text,
+                    marks: &hit.snippet.marks,
                     project: hit.thread.project.as_deref(),
+                    ..row::Row::of(&hit.thread)
                 };
                 let id = hit.thread.id;
                 let open = cx.listener(move |this, _, _, cx| {
@@ -267,7 +283,8 @@ impl Results {
                         this.move_to(ix, true, cx);
                     }
                 });
-                row::thread(("hit", id as u64), &r, &self.state, open, cx).into_any_element()
+                row::thread(("hit", id as u64), &r, &hit.thread, &self.state, open, cx)
+                    .into_any_element()
             })
             .collect()
     }
@@ -276,42 +293,28 @@ impl Results {
 impl Render for Results {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = colors(cx);
-        let note = |text: SharedString| {
-            div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(c.muted_fg)
-                .child(text)
-        };
+        // In the place of the list's header.
+        let (left, right) = row::inset(self.state.read(cx).spec().row);
         let header = div()
-            .h(ui::rem(32.))
+            .h(ui::rem(44.))
             .flex_none()
-            .px_4()
+            .pl(px(left))
+            .pr(px(right))
             .flex()
             .items_center()
             .text_size(ui::rem(ui::TEXT_SM))
             .text_color(c.muted_fg)
             .child(match self.hits.len() {
+                0 => "No results".to_string(),
                 1 => "1 result".to_string(),
                 // The query stops there: more mail can match.
                 n if n == LIMIT as usize => format!("Newest {n} results"),
-                n => format!("{n} results"),
+                n => format!("{n} results, newest first"),
             });
         let body = if let Some(e) = &self.error {
-            note(format!("Search failed: {e}").into()).into_any_element()
+            ui::empty(format!("Search failed: {e}"), cx).into_any_element()
         } else if self.hits.is_empty() {
-            note("No results".into())
-                .flex_col()
-                .gap_2()
-                .px_4()
-                .child(
-                    div()
-                        .text_size(ui::rem(ui::TEXT_SM))
-                        .text_center()
-                        .child("Try from:, to:, label:, has:attachment, before: or after:"),
-                )
+            ui::empty("Try from:, to:, label:, has:attachment, before: or after:", cx)
                 .into_any_element()
         } else {
             uniform_list(

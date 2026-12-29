@@ -194,8 +194,9 @@ mod tests {
         let s = Settings::from_json(&json!({
             "theme": "dark",
             "prefetch": 7,
-            "colorsDark": { "kind": "theme", "name": "solarized" },
-            "colorsLight": { "kind": "theme", "name": "linen" },
+            // A theme until 2026-12-24.
+            "colorsDark": { "kind": "theme", "name": "fjord" },
+            "colorsLight": { "kind": "theme", "name": "graphite-light" },
             "accent": { "hue": 400, "chroma": "normal", "tint": true },
             "uiFont": "comic-sans",
             "monoFont": 3,
@@ -205,7 +206,7 @@ mod tests {
         assert_eq!(s.theme, ThemePref::Dark);
         assert_eq!(s.prefetch, 10);
         assert_eq!(s.colors_dark, ColorChoice::Preset);
-        assert_eq!(s.colors_light, ColorChoice::Theme { name: ThemeId::Linen });
+        assert_eq!(s.colors_light, ColorChoice::Theme { name: ThemeId::GraphiteLight });
         assert_eq!(s.accent, Accent::default());
         assert_eq!(s.ui_font, "inter");
         assert_eq!(s.mono_font, "obel-mono");

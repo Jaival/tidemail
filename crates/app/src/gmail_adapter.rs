@@ -81,6 +81,23 @@ fn inline_data(root: &gm::Payload, part_id: &str) -> Option<Vec<u8>> {
     root.parts.iter().find_map(|p| inline_data(p, part_id))
 }
 
+/// A part that the reader shows inside `html` or not at all, so not in the
+/// attachment list. Gmail and Outlook give a `Content-ID` to files too: only a
+/// picture that the HTML points to is inline (some senders call it
+/// `octet-stream`). A part without a file name is no file.
+fn is_inline(a: &gm::AttachmentInfo, html: &str) -> bool {
+    let Some(cid) = &a.content_id else { return false };
+    let mime = a.mime_type.to_ascii_lowercase();
+    let picture = mime.starts_with("image/") || mime == "application/octet-stream";
+    let html = html.to_ascii_lowercase();
+    let url = format!("cid:{}", cid.to_ascii_lowercase());
+    // `cid:logo1` does not point to `logo`.
+    let used = html
+        .match_indices(&url)
+        .any(|(i, _)| !html[i + url.len()..].starts_with(|c: char| c.is_alphanumeric() || "@.-_".contains(c)));
+    a.filename.is_empty() || (picture && used)
+}
+
 fn to_remote(m: gm::Message, format: Format) -> Result<RemoteMessage, gm::Error> {
     let header = |name: &str| m.header(name).unwrap_or_default().to_string();
     let body = match (format, &m.payload) {
@@ -89,6 +106,7 @@ fn to_remote(m: gm::Message, format: Format) -> Result<RemoteMessage, gm::Error>
             let attachments: Vec<_> = gm::list_attachments(root)
                 .into_iter()
                 .map(|a| {
+                    let is_inline = is_inline(&a, bodies.html.as_deref().unwrap_or_default());
                     let part_id = a.part_id.unwrap_or_default();
                     RemoteAttachment {
                         data: inline_data(root, &part_id),
@@ -97,7 +115,7 @@ fn to_remote(m: gm::Message, format: Format) -> Result<RemoteMessage, gm::Error>
                         filename: a.filename,
                         mime_type: a.mime_type,
                         size: u32::try_from(a.size).unwrap_or(u32::MAX),
-                        is_inline: a.content_id.is_some(),
+                        is_inline,
                         content_id: a.content_id,
                     }
                 })
@@ -603,7 +621,8 @@ mod tests {
             .find(|a| a.filename == "p.png")
             .unwrap();
         assert_eq!(png.content_id.as_deref(), Some("cid1"));
-        assert!(png.is_inline);
+        // A text mail does not show it: it is a file.
+        assert!(!png.is_inline);
         assert_eq!(png.data.as_deref(), Some(&[1u8, 2, 3][..]));
         let pdf = body
             .attachments
@@ -613,6 +632,25 @@ mod tests {
         assert_eq!(pdf.attachment_id.as_deref(), Some("att1"));
         assert!(pdf.data.is_none());
         assert!(to_remote(m, Format::Metadata).unwrap().body.is_none());
+    }
+
+    #[test]
+    fn only_a_picture_in_the_html_is_inline() {
+        let part = |mime: &str, name: &str, cid: &str| gm::AttachmentInfo {
+            part_id: None,
+            filename: name.into(),
+            mime_type: mime.into(),
+            size: 1,
+            attachment_id: None,
+            content_id: Some(cid.into()),
+        };
+        let html = "<img src=\"cid:logo1@x\"><img src='CID:Photo'><a href=\"cid:bill\">bill</a>";
+        assert!(is_inline(&part("image/png", "logo.png", "logo1@x"), html));
+        assert!(is_inline(&part("application/octet-stream", "p.jpg", "Photo"), html));
+        assert!(is_inline(&part("text/html", "", "body"), html));
+        assert!(!is_inline(&part("application/pdf", "bill.pdf", "bill"), html));
+        assert!(!is_inline(&part("image/png", "a.png", "logo1"), html));
+        assert!(!is_inline(&part("image/jpeg", "holiday.jpg", "f_abc"), html));
     }
 
     #[test]

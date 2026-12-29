@@ -213,7 +213,7 @@ pub fn line(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
             .rounded(px(1.5))
             .overflow_hidden()
             .when_some(percent, |d, p| {
-                d.bg(c.border).child(
+                d.bg(c.line).child(
                     div()
                         .h_full()
                         .w(relative(f32::from(p) / 100.))
