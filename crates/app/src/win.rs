@@ -1,9 +1,10 @@
 //! Win32 glue GPUI does not offer on Windows: hide/show of the main window,
-//! DWM cloaking for the first-frame reveal, native popup menus, and the
-//! process start time.
+//! DWM cloaking for the first-frame reveal, native popup menus, the error box
+//! of a failed start, and the process start time.
 
 use gpui_kit::Window;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use windows_sys::core::w;
 use windows_sys::Win32::{
     Foundation::{FILETIME, HWND, POINT},
     Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK},
@@ -12,8 +13,9 @@ use windows_sys::Win32::{
         Threading::{GetCurrentProcess, GetProcessTimes},
     },
     UI::WindowsAndMessaging::{
-        AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, ShowWindow, TrackPopupMenuEx,
-        MF_SEPARATOR, MF_STRING, SW_HIDE, SW_SHOWNA, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+        AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, MessageBoxW, ShowWindow,
+        TrackPopupMenuEx, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MF_SEPARATOR, MF_STRING, SW_HIDE,
+        SW_SHOWNA, TPM_RETURNCMD, TPM_RIGHTBUTTON,
     },
 };
 
@@ -81,6 +83,18 @@ pub fn context_menu(owner: HWND, items: &[(&str, u32)]) -> Option<u32> {
         DestroyMenu(menu);
         (picked != 0).then_some(picked as u32)
     }
+}
+
+/// An error before there is a window. Returns when the user closes the box. It
+/// has its own thread, because it runs a message loop: on GPUI's thread that
+/// would call into GPUI in the middle of an update.
+pub fn error_box(text: &str) {
+    let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    let style = MB_OK | MB_ICONERROR | MB_SETFOREGROUND;
+    let shown = std::thread::spawn(move || unsafe {
+        MessageBoxW(std::ptr::null_mut(), wide.as_ptr(), w!("Tidemail"), style);
+    });
+    let _ = shown.join();
 }
 
 fn filetime_ms(t: FILETIME) -> f64 {

@@ -79,7 +79,8 @@ most 10,000 labels.
   hides it too and the state survives a lost database. Ctrl+K opens it again. A
   new reply does not.
 - **Delete** removes the label, never mail. It asks first, with the number of
-  threads. **Rename** to a name that exists is refused.
+  threads. **Rename** to a name that exists is refused. When one account cannot
+  rename, the others get the old name back, so the project stays one project.
 - An existing label can become a project: it is renamed, so its mail and Gmail
   filters stay.
 - The project view is the normal thread list. No notes, tasks, dates or files.
