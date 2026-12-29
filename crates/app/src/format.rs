@@ -148,14 +148,23 @@ pub fn parse_color(hex: &str) -> Hsla {
         .map_or_else(|| rgb(0x888888).into(), |v| rgb(v).into())
 }
 
+/// `config.toml` is missing or not valid.
+pub fn is_setup_error(e: &tidemail_sync::Error) -> bool {
+    use tidemail_sync::{api::ApiError, Error as E};
+    matches!(
+        e,
+        E::Api(ApiError::Setup(_)) | E::Gmail(tidemail_gmail::Error::Config(_))
+    )
+}
+
 /// A short message for the user. The raw error text goes to stderr.
 pub fn user_error(e: &tidemail_sync::Error) -> String {
     use tidemail_gmail::Error as G;
     use tidemail_sync::{api::ApiError as A, Error as E};
     eprintln!("tidemail: {e}");
     match e {
-        E::Api(A::Setup(_)) | E::Gmail(G::Config(_)) => format!(
-            "Gmail is not set up: create {} (see README)",
+        e if is_setup_error(e) => format!(
+            "Gmail is not set up. Put your Google client ID and secret in {}",
             tidemail_gmail::config_path().display()
         ),
         E::Api(A::Offline(_)) | E::Gmail(G::Http(_) | G::Token(_)) => "Offline. Try again when connected".into(),
@@ -284,8 +293,10 @@ mod tests {
     #[test]
     fn setup_error_names_the_config_file() {
         let e = tidemail_sync::Error::Api(tidemail_sync::api::ApiError::Setup("cannot read".into()));
+        assert!(is_setup_error(&e));
         assert!(user_error(&e).contains("config.toml"));
         let e = tidemail_sync::Error::Api(tidemail_sync::api::ApiError::Other("x".into()));
+        assert!(!is_setup_error(&e));
         assert!(!user_error(&e).contains('x'));
     }
 

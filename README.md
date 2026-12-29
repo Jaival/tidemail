@@ -17,14 +17,14 @@ Tidemail is a local-first Gmail client for Windows 11. Mailbox reads use one loc
 2. Build the app: `cargo build --release -p tidemail`.
 3. Build the installer: `& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer\tidemail.iss`. If Inno Setup is installed for all users, it is under `${env:ProgramFiles(x86)}` instead.
 
-The result is `target\installer\tidemail-setup-<version>.exe`. It installs for the current user in `%LOCALAPPDATA%\Programs\Tidemail`, without admin rights. To update, run a newer installer. An update or uninstall keeps the mailbox and settings in `%LOCALAPPDATA%\Tidemail`. The installer is not signed, so SmartScreen can show a warning. The PC needs the Visual C++ runtime and the WebView2 Runtime.
+The result is `target\installer\tidemail-setup-<version>.exe`. It installs for the current user in `%LOCALAPPDATA%\Programs\Tidemail`, without admin rights. To update, run a newer installer. An update or uninstall keeps the mailbox and settings in `%LOCALAPPDATA%\Tidemail`. The installer is not signed, so SmartScreen can show a warning. The app needs the WebView2 Runtime, which is part of Windows 11; the installer says so if it is missing. The Visual C++ runtime is built into the app (`.cargo/config.toml`).
 
 ### Release
 
 `.github/workflows/release.yml` builds the installer on GitHub.
 
 1. Set the new `version` in `Cargo.toml`, run `cargo update --workspace` to put it in `Cargo.lock`, and merge both files into `main`.
-2. Tag that commit and push the tag: `git tag v0.2.0`, then `git push origin v0.2.0`. The tag must match the version.
+2. Tag that commit and push the tag: `git tag -m "Tidemail 0.2.0" v0.2.0`, then `git push origin v0.2.0`. The tag must match the version.
 3. The workflow makes a draft release with the installer. Check it, then publish it on GitHub.
 
 To get an installer without a release, start the workflow by hand (Actions > Release > Run workflow). The installer is in the artifacts of the run.
@@ -41,18 +41,8 @@ Exclude that folder from Windows Defender, because real-time scanning slows SQLi
 
 ## Google sign-in setup
 
-Tidemail signs in with an OAuth client from your own Google Cloud project. The client ID and secret are read from a file and are not compiled into the app. Refresh tokens are kept in Windows Credential Manager.
+Tidemail signs in with a Google client that you make yourself; it takes about 10 minutes. Follow [Set up the Google sign-in](docs/google-sign-in.md). The client ID and secret are read from `%LOCALAPPDATA%\Tidemail\config.toml` and are not compiled into the app. Refresh tokens are kept in Windows Credential Manager.
 
-1. Open the [Google Cloud console](https://console.cloud.google.com/) and create a project (for example `tidemail`).
-2. Go to APIs & Services, then Library. Search for **Gmail API** and click Enable.
-3. Go to APIs & Services, then OAuth consent screen (Google Auth platform). Choose user type **External**. Fill in the app name and your email. Add the scope `https://www.googleapis.com/auth/gmail.modify`.
-4. On the same screen set the publishing status to **In production** (Publish app). The app stays unverified, so sign-in shows a "Google hasn't verified this app" warning: choose Advanced, then continue. Do not leave it in **Testing**: refresh tokens of apps in Testing expire after 7 days.
-5. Go to APIs & Services, then Credentials. Choose Create credentials, then OAuth client ID, with application type **Desktop app**. Copy the client ID and client secret.
-6. Create `%LOCALAPPDATA%\Tidemail\config.toml`:
+## License
 
-   ```toml
-   client_id = "1234567890-abc.apps.googleusercontent.com"
-   client_secret = "GOCSPX-..."
-   ```
-
-If the file is missing or invalid, sign-in fails with an error that names its path.
+[MIT](LICENSE). The fonts in `crates/app/assets/fonts` have their own licences, next to the files.

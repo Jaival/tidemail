@@ -41,3 +41,31 @@ Name: "{autoprograms}\Tidemail"; Filename: "{app}\tidemail.exe"; AppUserModelID:
 
 [Run]
 Filename: "{app}\tidemail.exe"; Description: "Start Tidemail"; Flags: postinstall nowait skipifsilent
+
+[Code]
+const
+  WebView2Key = 'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
+  WebView2Page = 'https://developer.microsoft.com/microsoft-edge/webview2/#download-the-webview2-runtime';
+
+function HasVersion(Root: Integer; Key: String): Boolean;
+var
+  Version: String;
+begin
+  Result := RegQueryStringValue(Root, Key, 'pv', Version)
+    and (Version <> '') and (Version <> '0.0.0.0');
+end;
+
+// The reader shows HTML mail with WebView2. Windows 11 has it, but it can be
+// removed.
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Error: Integer;
+begin
+  if (CurStep <> ssPostInstall) or WizardSilent then
+    Exit;
+  if HasVersion(HKLM32, 'SOFTWARE\' + WebView2Key) or HasVersion(HKCU, 'Software\' + WebView2Key) then
+    Exit;
+  if MsgBox('Tidemail needs the Microsoft Edge WebView2 Runtime to show messages, and this PC does not have it.'
+    + #13#10#13#10 + 'Open the download page now? Choose the Evergreen Bootstrapper there.', mbConfirmation, MB_YESNO) = IDYES then
+    ShellExec('open', WebView2Page, '', '', SW_SHOWNORMAL, ewNoWait, Error);
+end;

@@ -28,10 +28,15 @@ Phase 4 (inbox groups, projects; ADR 0005) is built. History up to 2026-12-16 (P
   - Tried on 2026-12-26 with a fake Gmail server (a throwaway build, not in the repo) on a copy of `bench.db`: archive, trash, label, move, star, undo, compose, reply, forward with files, draft, project rename, download, first sync, message text, sign-out and sign-in, offline, refused sign-in, an account that fails, failed actions and sends with Retry, Edit and Dismiss; Tide and Command, dark, light and high contrast, 900x640 and 150 %. The user tried the test build with the real mailbox on 2026-12-29: OK.
   - Three faults found there and fixed: an action behind a failing one stood under "Now" without end; "Sign in" on an account that exists said "Added … downloads the last 6 months"; a click in an HTML message did not close the panel.
   - Left open (not from this branch): in compose, Esc does nothing while no field has the focus; `e` on an archived thread in the search results archives it again; Gmail errors that cannot pass (400) are retried like others (8 times for actions, 3 for sends).
+- Release workflow (`.github/workflows/release.yml`), PR #46, merged 2026-12-29: a pushed tag builds the Windows installer and makes a draft release. `v0.2.0` is a draft; it still needs the Visual C++ runtime on the PC.
+- 0.2.1, for other people, branch `other-users`, 2026-12-29. Decided by the user: anyone may use the app, MIT licence, no Google client in the app or in GitHub secrets; each user makes their own.
+  - `docs/google-sign-in.md` is the guide. Without a valid `config.toml`, "Add account" shows a toast with "Open the guide".
+  - The Visual C++ runtime is built into the exe (`.cargo/config.toml`), and the installer offers the WebView2 download page if WebView2 is missing.
+  - Not tested: a Google client with the audience "Personal" (the guide recommends it for one account, from Google's help pages).
 
 ## Next
 
-- Release pipeline: installers for Windows, macOS and Linux, asked for by the user on 2026-12-29. Windows is on the branch `release-workflow`. The app does not compile on macOS or Linux yet; that port comes first and needs the user's decision (`docs/SPEC.md` says Windows only).
+- Linux (0.3.0), then macOS (0.4.0): planned, not approved by the user. The app does not compile there yet, and `docs/SPEC.md` says Windows only. The user has no Mac or Linux PC to test on.
 
 ## Open decisions
 

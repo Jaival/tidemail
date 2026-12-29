@@ -27,7 +27,7 @@ use crate::{
         list::{row, ThreadList},
         palette::{
             self,
-            toast::{Tone, Toast, Undo},
+            toast::{Offer, Toast, Tone, Undo, GUIDE_URL},
             Picker,
         },
         reader::Reader,
@@ -130,7 +130,7 @@ impl Shell {
             StateEvent::ActionDone { text, action_ids, offer } => this.show_toast(
                 Toast::new(Tone::Info, text.clone())
                     .undo(Undo::Actions(action_ids.clone()))
-                    .offer(offer.clone()),
+                    .offer(offer.clone().map(Offer::Rule)),
                 window, cx,
             ),
             StateEvent::GroupSet {
@@ -165,6 +165,10 @@ impl Shell {
             StateEvent::ActionFailed { text } => {
                 this.show_toast(Toast::new(Tone::Error, text.clone()), window, cx)
             }
+            StateEvent::SetupNeeded { text } => this.show_toast(
+                Toast::new(Tone::Error, text.clone()).offer(Some(Offer::SignInGuide)),
+                window, cx,
+            ),
             StateEvent::SendFinished { sent } => this.show_toast(
                 match sent {
                     true => Toast::new(Tone::Success, "Message sent"),
@@ -278,11 +282,18 @@ impl Shell {
         cx.notify();
     }
 
-    /// "Always for this sender" on the current toast.
+    /// The second button of the current toast.
     fn accept_offer(&mut self, cx: &mut Context<Self>) {
         if let Some(offer) = self.toast.take().and_then(|t| t.offer) {
             self.toast_timer = None;
-            self.state.update(cx, |s, cx| s.offer_rule(offer.pattern, offer.project, cx));
+            match offer {
+                Offer::Rule(rule) => self
+                    .state
+                    .update(cx, |s, cx| s.offer_rule(rule.pattern, rule.project, cx)),
+                Offer::SignInGuide => {
+                    let _ = tidemail_gmail::open_in_browser(GUIDE_URL);
+                }
+            }
             cx.notify();
         }
     }
