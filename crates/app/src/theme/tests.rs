@@ -57,8 +57,16 @@ fn check(name: &str, p: &Palette, dark: bool, r: &Rules) -> Vec<String> {
     // field: `Colors::new` uses its `bg`.
     let field = if r.muted > NORMAL.muted { p.bg } else { p.border };
     need("muted/field", p.muted_fg, field, NORMAL.muted);
-    need("muted/chip", p.muted_fg, blend(p.muted_fg, p.bg, CHIP_ALPHA), NORMAL.muted);
-    for (pane, bg) in [("bg", p.bg), ("chrome", p.chrome)] {
+    need("muted/chip", p.muted_fg, blend(p.muted_fg, sheet, CHIP_ALPHA), NORMAL.muted);
+    let marked = blend(p.accent, sheet, TEXT_SELECTION_ALPHA);
+    need("fg/selected text", p.fg, marked, 4.5);
+    need("selected text/sheet", marked, sheet, 1.2);
+    for (pane, bg) in [
+        ("bg", p.bg),
+        ("chrome", p.chrome),
+        ("window", window),
+        ("sheet", sheet),
+    ] {
         need(&format!("warning/{pane}"), p.warning, bg, 3.);
         need(&format!("danger/{pane}"), p.danger, bg, 4.5);
     }

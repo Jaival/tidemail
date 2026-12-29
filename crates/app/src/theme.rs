@@ -25,9 +25,10 @@ pub const FONT_SIZE: f32 = 13.0;
 /// One palette, as `0xRRGGBB`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
-    /// List and reader panes.
+    /// Overlays. With `chrome` it also gives the window, the sheet and its
+    /// cards ([`steps`]).
     pub bg: u32,
-    /// Navigation (sidebar, tabs, rail), title bar and hint bar.
+    /// The toast and the headers of overlays.
     pub chrome: u32,
     pub fg: u32,
     pub muted_fg: u32,
@@ -42,7 +43,7 @@ pub struct Palette {
     pub danger: u32,
 }
 
-/// Mail bodies sit on this light surface in every preset and mode (ADR 0002).
+/// HTML mail sits on this light surface in every preset and mode (ADR 0002).
 const PAPER: u32 = 0xfdfcf9;
 const PAPER_FG: u32 = 0x1d1d1f;
 
@@ -66,20 +67,16 @@ pub struct Colors {
     pub danger: Hsla,
     pub paper: Hsla,
     pub paper_fg: Hsla,
-    /// Behind the title bar, the navigation and the list.
-    #[allow(dead_code)] // Unused until slice 2 of plan 024 (frame and reader).
+    /// Behind the title bar, the navigation, the list and the hint bar.
     pub window: Hsla,
     /// The open mail.
-    #[allow(dead_code)] // Unused until slice 2 of plan 024.
     pub sheet: Hsla,
     /// Buttons and cards on the sheet.
-    #[allow(dead_code)] // Unused until slice 2 of plan 024.
     pub raised: Hsla,
     /// Selected folder.
     #[allow(dead_code)] // Unused until slice 3 of plan 024 (sidebar).
     pub nav_selected: Hsla,
     /// Hairline.
-    #[allow(dead_code)] // Unused until slice 2 of plan 024.
     pub line: Hsla,
 }
 
@@ -95,6 +92,9 @@ fn alpha(c: Hsla, a: f32) -> Hsla {
 
 /// Alpha of a chip's fill, a tint of its text colour.
 pub const CHIP_ALPHA: f32 = 0.16;
+
+/// Alpha of the accent behind selected text.
+const TEXT_SELECTION_ALPHA: f32 = 0.3;
 
 /// Alpha of the accent tint used as the selection when a palette has none.
 fn selection_alpha(dark: bool) -> f32 {
@@ -165,6 +165,11 @@ impl Colors {
                 alpha(fg, 0.09)
             },
         }
+    }
+
+    /// High contrast: black on black shows no surface, so the sheet needs an edge.
+    pub fn sheet_is_window(&self) -> bool {
+        self.sheet == self.window
     }
 
     /// Graphite: the accent is the text colour, so on its own it marks nothing.
@@ -267,13 +272,8 @@ pub fn apply_mode(settings: &Settings, dark: bool, window: &mut Window, cx: &mut
     window.set_rem_size(px(ui::REM * settings.text_scale()));
     fonts::register(f.ui, cx);
     fonts::register(f.code(), cx);
-    // Graphite's accent would hide selected text on the light paper, and the
-    // thumb of a switch that is on.
-    let (selection, thumb) = if c.accent_is_text() {
-        (c.muted_fg, c.muted_fg)
-    } else {
-        (c.accent, c.fg)
-    };
+    // On Graphite's accent, a thumb in the text colour would not show.
+    let thumb = if c.accent_is_text() { c.muted_fg } else { c.fg };
     Theme::update(cx, |t| {
         t.font_family = f.ui.family.into();
         t.mono_font_family = f.code().family.into();
@@ -291,7 +291,7 @@ pub fn apply_mode(settings: &Settings, dark: bool, window: &mut Window, cx: &mut
         t.ring = c.accent;
         t.caret = c.accent;
         t.link = c.accent;
-        t.selection = alpha(selection, 0.3);
+        t.selection = alpha(c.accent, TEXT_SELECTION_ALPHA);
         t.input = c.border;
         t.popover = c.bg;
         t.popover_foreground = c.fg;

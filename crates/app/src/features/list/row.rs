@@ -180,7 +180,7 @@ fn project(row: &Row, c: &Colors) -> Option<Div> {
             .items_center()
             .rounded(px(ui::RADIUS_SM))
             .border_1()
-            .border_color(c.border)
+            .border_color(c.line)
             .text_size(ui::rem(ui::TEXT_XS))
             .text_color(c.muted_fg)
             .child(name.to_owned()),

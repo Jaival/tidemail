@@ -144,7 +144,7 @@ impl Render for Search {
             .rounded(px(ui::RADIUS))
             .bg(c.field)
             .border_1()
-            .border_color(c.border)
+            .border_color(c.line)
             .text_size(ui::rem(ui::TEXT_SM + 1.))
             // The input propagates Escape (it has nothing to dismiss).
             .on_action(cx.listener(|this, _: &Escape, window, cx| {

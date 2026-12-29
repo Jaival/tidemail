@@ -1,7 +1,8 @@
 //! The built-in themes (ADR 0003). Midnight, Rosé, High contrast and Daylight:
 //! the "Theme options" board (`docs/design/themes-canvas-values.md`), copied as
 //! CSS HSL. The board has no danger colour; each mode gets one here. Daylight
-//! has muted text 1 % darker than the board, so it reads on the search field.
+//! has muted text 1 % darker than the board, so it reads on the search field;
+//! Midnight's is 1.5 % lighter, so it reads as a chip on the sheet.
 //! Graphite is grey only: its accent is its text colour.
 
 use serde::{Deserialize, Serialize};
@@ -50,7 +51,7 @@ const MIDNIGHT: Palette = Palette {
     bg: hsl(225., 12., 10.),
     chrome: hsl(225., 13., 7.5),
     fg: hsl(220., 14., 92.),
-    muted_fg: hsl(222., 8., 60.),
+    muted_fg: hsl(222., 8., 61.5),
     border: hsl(225., 9., 16.5),
     accent: hsl(228., 92., 69.),
     accent_fg: hsl(228., 45., 10.),
@@ -81,9 +82,9 @@ const GRAPHITE_LIGHT: Palette = Palette {
     border: 0xe4e4e4,
     accent: 0x171717,
     accent_fg: WHITE,
-    selected: Some(0xececec),
+    selected: Some(0xe0e0e0),
     warning: 0xb47a0e,
-    danger: 0xc93c3c,
+    danger: 0xc03939,
 };
 
 const ROSE: Palette = Palette {

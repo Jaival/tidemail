@@ -11,6 +11,10 @@ use gpui_kit::{
 
 use crate::{actions::READER_TEXT, ui};
 
+/// The editor's own padding left and right, in px. Without it the text lines
+/// up with the subject.
+const EDITOR_INSET: f32 = 12.0;
+
 pub struct TextBody {
     editor: Entity<EditorState>,
     /// Message the editor holds.
@@ -47,7 +51,7 @@ impl TextBody {
     }
 
     pub fn element(&self, font: SharedString, size: f32, color: Hsla) -> impl IntoElement {
-        div().key_context(READER_TEXT).size_full().child(
+        div().key_context(READER_TEXT).h_full().mx(px(-EDITOR_INSET)).child(
             Editor::new(&self.editor)
                 .readonly(true)
                 .appearance(false)

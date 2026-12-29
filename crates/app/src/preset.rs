@@ -93,7 +93,7 @@ const TIDE: PresetSpec = PresetSpec {
         accent_fg: 0xffffff,
         selected: None,
         warning: 0xb47a0e,
-        danger: 0xc93c3c,
+        danger: 0xc03939,
     },
 };
 
@@ -127,8 +127,8 @@ const COMMAND: PresetSpec = PresetSpec {
         accent: 0x6a4ddd,
         accent_fg: 0xffffff,
         selected: None,
-        warning: 0xb47a0e,
-        danger: 0xc23535,
+        warning: 0xb2790e,
+        danger: 0xbf3434,
     },
 };
 
