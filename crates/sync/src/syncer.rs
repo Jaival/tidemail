@@ -397,7 +397,8 @@ impl AccountLoop {
         Ok(true)
     }
 
-    /// Big accounts: only the last two years get bodies; older are deferred.
+    /// Bodies older than `Config::body_window` are deferred in accounts with more
+    /// than `Config::body_policy_threshold` messages.
     fn apply_body_policy(&self, conn: &Connection) -> Result<()> {
         let total: i64 = conn.query_row(
             "SELECT count(*) FROM messages WHERE account_id = ?1",

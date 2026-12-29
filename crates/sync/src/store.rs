@@ -1,5 +1,5 @@
 //! SQL for the sync engine: ingest remote messages, delete, local action
-//! application, snapshots. Move to `tidemail_db` on merge if shared.
+//! application, snapshots.
 
 use std::collections::{BTreeMap, HashMap};
 

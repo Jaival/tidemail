@@ -5,7 +5,7 @@ use rusqlite::{params, Connection, OptionalExtension, Result, Row};
 
 use crate::types::*;
 
-/// Hard cap on rows per IPC call.
+/// Hard cap on rows per query.
 pub const MAX_PAGE: u32 = 100;
 
 /// A local draft (alias `d`) is shown: not discarded, and not on its way out

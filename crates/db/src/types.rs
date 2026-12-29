@@ -1,7 +1,8 @@
-//! Types shared by the UI, sync engine and search. Frozen for Phase 1G-B;
-//! changes go through docs/HANDOFF.md.
+//! Types shared by the UI, sync engine and search.
 //!
 //! Ids are SQLite rowids (`i64`). Timestamps are ms.
+
+use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
@@ -463,8 +464,6 @@ pub struct Body {
     pub load_images: bool,
 }
 
-// ---- Phase 1 types (commands are stubs in Phase 0) ----
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "type")]
 pub enum ActionKind {
@@ -515,8 +514,16 @@ pub struct SearchHit {
     pub thread: ThreadRow,
     /// Best-matching message in the thread.
     pub message_id: i64,
-    /// Snippet with matches wrapped in `<mark>`; all other text HTML-escaped.
-    pub snippet_html: String,
+    pub snippet: Snippet,
+}
+
+/// The part of a message that matches a search: one line of plain text.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snippet {
+    pub text: String,
+    /// Byte ranges of the matches in `text`.
+    pub marks: Vec<Range<usize>>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

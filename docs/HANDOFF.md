@@ -15,13 +15,21 @@ Phase 4 (inbox groups, projects; ADR 0005) is built. History up to 2026-12-16 (P
 - Installer (`installer/tidemail.iss`, Inno Setup 6, per user; steps in `README.md`). Tested on fake mail: install, update, uninstall, and the block while Tidemail runs. Not cross-checked (reviewer limit reached).
 - Text size setting (90-150 %: Appearance > Fonts, `Ctrl+=` / `Ctrl+-` / `Ctrl+0`, palette): PR #28. Sizes use `ui::rem`; HTML bodies use the WebView2 zoom. Cross-check (Gemini 4 Neon): 5 found, 5 fixed. The base of `ui::rem` must be `theme::FONT_SIZE`, because the library's `Root` sets the window rem to the theme font size on every frame. The missing `Ctrl+=` step was an older `settings.json` write that finished last; writes now run in order. Known: at 125-150 % in the smallest window, the last reader toolbar buttons are cut off (keys and `Ctrl+K` work).
 - Database upgrade: runs in one transaction (`migrate` in `crates/db/src/lib.rs`). Before, an upgrade that stopped in the middle left the inbox groups, Archive and projects empty. Tested by killing the upgrade of `bench.db` copies. A database that was already left empty this way is not repaired; nothing was released before the fix.
+- Code quality review, 2026-12-25: five PRs, all cross-checked by Gemini 4 Neon, none tried with a real mailbox. Not merged yet. What each one leaves open is in its text.
+  1. PR #39 `safe-sending` (base `main`): a message is not sent twice and not lost.
+  2. PR #40 `mail-content` (base `main`): what the reader, replies and drafts show.
+  3. PR #41 `sync-and-sign-in` (base `safe-sending`): sync, sign-in and opened messages after a failure. Has slice 1 (engine) of `plans/025-sync.md`.
+  4. PR #43 `projects-and-accounts` (base `sync-and-sign-in`): project renames, files of deleted accounts, an error box at a failed start.
+  5. PR #44 `clean-up` (base `projects-and-accounts`): test folders, the editor spike, old comments, search snippets without HTML.
 
 ## Next
 
-Nothing is planned. Pick from the open decisions below.
+- Merge #39, #41, #43 and #44 in this order; #40 at any time. They merge without a conflict with the "Open mail" PRs (#32 to #38), but when both are in, clippy reports the unused import `Snippet` in `crates/app/src/features/list/row.rs`: delete it. Then try them with the real mailbox: send, reply, draft, project rename, sign-out.
+- Sync status in the UI: slices 2 and 3 of `plans/025-sync.md`, after the two decisions below.
 
 ## Open decisions
 
+- Sync status: is "Up to date" without a time enough? Is one failing account shown at once, or after 2 minutes?
 - Gmail filters in Tidemail: need the scope `gmail.settings.basic` and a new sign-in. Plan 014 is done, so this can be decided now.
 
 ## Gotchas

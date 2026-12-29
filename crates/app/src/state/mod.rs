@@ -1,5 +1,4 @@
-//! Shared app state: one entity per window. Frozen for Phase 1G-B; changes
-//! go through docs/HANDOFF.md.
+//! Shared app state: one entity per window.
 //!
 //! Views read fields directly and call methods to change them. Every change
 //! emits a [`StateEvent`]; views subscribe to the ones they need.

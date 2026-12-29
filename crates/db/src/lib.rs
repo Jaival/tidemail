@@ -1,5 +1,5 @@
 //! Tidemail database: one SQLite file, schema migrations, list/read queries
-//! and the shared row types that cross the IPC boundary.
+//! and the row types that the other crates share.
 
 pub mod read;
 pub mod rules;

@@ -98,8 +98,8 @@ impl Inner {
     /// The last message of a thread (our unsent copies only when nothing
     /// else is there), with its headers and body. Messages stored before
     /// migration 0009, or without a body yet, are fetched from Gmail first
-    /// (one `messages.get`, 5 units); offline, the reply is built from what
-    /// is stored (To from the joined To / Cc text, no threading ids).
+    /// (one full `messages.get`); offline, the reply is built from what is
+    /// stored (To from the joined To / Cc text, no threading ids).
     pub async fn reply_source(&self, thread_id: i64) -> Result<ReplySource> {
         let last = {
             let conn = self.fg();

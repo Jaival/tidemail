@@ -151,8 +151,8 @@ Users did not find the Markdown. Compose has a button row above the body (Bold, 
 
 ## Slice 0 result (2026-11-24): pass
 
-Spike: `crates/app/examples/editor_spike.rs` (`--bench` prints timings),
-screenshots: `scripts/ui-shots/spike.ps1`.
+The spike was a throwaway program and is deleted. Its last version is in commit
+`9bd5138`: `crates/app/examples/editor_spike.rs` and `scripts/ui-shots/spike.ps1`.
 
 - **Setup that works:** `EditorState::new(..).soft_wrap(true).line_number(false)
   .folding(false).indent_guides(false).auto_close(false).smart_indent(false)`,

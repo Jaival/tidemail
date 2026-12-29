@@ -28,8 +28,8 @@ pub(crate) fn http_client() -> reqwest::Client {
 }
 
 pub(crate) const GOOGLE_API_BASE: &str = "https://gmail.googleapis.com";
-/// Headers asked for in `format=metadata`. More headers cost no quota
-/// (`messages.get` is 5 units either way). Reply / threading use the last four.
+/// Headers asked for in `format=metadata`. More headers cost no quota. Reply /
+/// threading use the last four.
 pub(crate) const METADATA_HEADERS: [&str; 9] = [
     "From",
     "To",
@@ -510,7 +510,7 @@ impl GmailClient {
     }
 }
 
-/// `(format name, query pairs)` for `messages.get`; shared with the batch builder.
+/// Quota units of one `messages.get`; shared with the batch builder.
 pub(crate) fn message_get_cost(format: MessageFormat) -> u32 {
     match format {
         MessageFormat::Metadata => cost::MESSAGES_GET,
@@ -518,6 +518,7 @@ pub(crate) fn message_get_cost(format: MessageFormat) -> u32 {
     }
 }
 
+/// `(format name, query pairs)` for `messages.get`; shared with the batch builder.
 pub(crate) fn message_get_query(
     format: MessageFormat,
 ) -> (&'static str, Vec<(&'static str, String)>) {

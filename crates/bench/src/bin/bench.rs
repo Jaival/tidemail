@@ -1,5 +1,5 @@
 //! Rust bench: `bench --db bench.db [--json]`. Build with `--release`.
-//! Exits 1 if any budget is missed. Stub features (Phase 1) report SKIP.
+//! Exits 1 if any budget is missed.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -10,7 +10,7 @@ use tidemail_db::read;
 use tidemail_db::types::{ActionKind, ActionRequest, InboxGroup, SyncStatus, View};
 
 /// Rust-side budgets (ms). The spec budgets are end to end; these leave room
-/// for IPC and paint.
+/// for the UI and paint.
 const LIST_PAGE_P95: f64 = 10.0;
 const OPEN_DB_FIRST_PAGE: f64 = 100.0;
 const THREAD_OPEN_P95: f64 = 15.0;

@@ -5,8 +5,6 @@
 //! executor. Only the newest query is kept: a new query drops the task of the
 //! previous one, so a stale result is never applied.
 
-mod snippet;
-
 use std::ops::Range;
 
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
@@ -20,8 +18,6 @@ use crate::{
     theme::colors,
     ui,
 };
-
-pub use snippet::Snippet;
 
 /// Hits per query (`tidemail_search` caps it at one page).
 const LIMIT: u32 = 100;
@@ -169,14 +165,9 @@ impl Render for Search {
     }
 }
 
-struct Hit {
-    thread: ThreadRow,
-    snippet: Snippet,
-}
-
 pub struct Results {
     state: Entity<AppState>,
-    hits: Vec<Hit>,
+    hits: Vec<SearchHit>,
     error: Option<SharedString>,
     scroll: UniformListScrollHandle,
     _subscription: Subscription,
@@ -206,13 +197,7 @@ impl Results {
     fn set(&mut self, hits: Result<Vec<SearchHit>, String>, top: bool, cx: &mut Context<Self>) {
         match hits {
             Ok(hits) => {
-                self.hits = hits
-                    .into_iter()
-                    .map(|h| Hit {
-                        snippet: snippet::parse(&h.snippet_html),
-                        thread: h.thread,
-                    })
-                    .collect();
+                self.hits = hits;
                 self.error = None;
             }
             Err(e) => {
