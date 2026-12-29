@@ -15,24 +15,23 @@ Phase 4 (inbox groups, projects; ADR 0005) is built. History up to 2026-12-16 (P
 - Installer (`installer/tidemail.iss`, Inno Setup 6, per user; steps in `README.md`). Tested on fake mail: install, update, uninstall, and the block while Tidemail runs. Not cross-checked (reviewer limit reached).
 - Text size setting (90-150 %: Appearance > Fonts, `Ctrl+=` / `Ctrl+-` / `Ctrl+0`, palette): PR #28. Sizes use `ui::rem`; HTML bodies use the WebView2 zoom. Cross-check (Gemini 4 Neon): 5 found, 5 fixed. The base of `ui::rem` must be `theme::FONT_SIZE`, because the library's `Root` sets the window rem to the theme font size on every frame. The missing `Ctrl+=` step was an older `settings.json` write that finished last; writes now run in order. Known: at 125-150 % in the smallest window, the last reader toolbar buttons are cut off (keys and `Ctrl+K` work).
 - Database upgrade: runs in one transaction (`migrate` in `crates/db/src/lib.rs`). Before, an upgrade that stopped in the middle left the inbox groups, Archive and projects empty. Tested by killing the upgrade of `bench.db` copies. A database that was already left empty this way is not repaired; nothing was released before the fix.
-- Code quality review, 2026-12-25: five PRs, all cross-checked by Gemini 4 Neon, none tried with a real mailbox. Not merged yet. What each one leaves open is in its text.
+- Code quality review, 2026-12-25: five PRs, all cross-checked by Gemini 4 Neon. Merged 2026-12-29 after the user tried the test build with the real mailbox. What each one leaves open is in its text.
   1. PR #39 `safe-sending` (base `main`): a message is not sent twice and not lost.
   2. PR #40 `mail-content` (base `main`): what the reader, replies and drafts show.
   3. PR #41 `sync-and-sign-in` (base `safe-sending`): sync, sign-in and opened messages after a failure. Has slice 1 (engine) of `plans/025-sync.md`.
   4. PR #43 `projects-and-accounts` (base `sync-and-sign-in`): project renames, files of deleted accounts, an error box at a failed start.
   5. PR #44 `clean-up` (base `projects-and-accounts`): test folders, the editor spike, old comments, search snippets without HTML.
-- Activity and the status line (`plans/027-activity.md`), 2026-12-25: branch `activity`, pushed 2026-12-26, no PR. It holds both stacks (#32 to #44, joined without the unused import `Snippet`) and its own commits. Cross-checked by Gemini 4 Neon per commit.
+- Activity and the status line (`plans/027-activity.md`), 2026-12-25: branch `activity`. It holds both stacks (#32 to #44, joined without the unused import `Snippet`) and its own commits. Cross-checked by Gemini 4 Neon per commit.
   - The engine tells one entry per request and per message (`RunningAction`, `RunningSend` in `crates/db/src/types.rs`), and says `Syncing` only while it lists mail or after "Sync now".
   - One list of jobs (`crates/app/src/features/status/jobs.rs`) feeds the status line and the panel (`panel.rs`). `track.rs` keeps "Just done".
   - Looked at with fake states on a copy of `bench.db`: Tide and Command, dark, light and high contrast, 100 % and 150 %, 900 px and wide.
-  - Tried on 2026-12-26 with a fake Gmail server (a throwaway build, not in the repo) on a copy of `bench.db`: archive, trash, label, move, star, undo, compose, reply, forward with files, draft, project rename, download, first sync, message text, sign-out and sign-in, offline, refused sign-in, an account that fails, failed actions and sends with Retry, Edit and Dismiss; Tide and Command, dark, light and high contrast, 900x640 and 150 %. Not tried with a real mailbox.
+  - Tried on 2026-12-26 with a fake Gmail server (a throwaway build, not in the repo) on a copy of `bench.db`: archive, trash, label, move, star, undo, compose, reply, forward with files, draft, project rename, download, first sync, message text, sign-out and sign-in, offline, refused sign-in, an account that fails, failed actions and sends with Retry, Edit and Dismiss; Tide and Command, dark, light and high contrast, 900x640 and 150 %. The user tried the test build with the real mailbox on 2026-12-29: OK.
   - Three faults found there and fixed: an action behind a failing one stood under "Now" without end; "Sign in" on an account that exists said "Added … downloads the last 6 months"; a click in an HTML message did not close the panel.
   - Left open (not from this branch): in compose, Esc does nothing while no field has the focus; `e` on an archived thread in the search results archives it again; Gmail errors that cannot pass (400) are retried like others (8 times for actions, 3 for sends).
 
 ## Next
 
-- Try the test build of `activity` with the real mailbox: send, reply, draft, project rename, sign-out, and Activity (`Ctrl+J`) while these run and without a network. Make a copy of the database folder first.
-- Then merge: #32, #33, #35, #36, #37, #38, and #39, #41, #43, #44, each group in this order; #40 at any time. Open the PR of `activity` last.
+- Release pipeline: installers for Windows, macOS and Linux, asked for by the user on 2026-12-29. Windows is on the branch `release-workflow`. The app does not compile on macOS or Linux yet; that port comes first and needs the user's decision (`docs/SPEC.md` says Windows only).
 
 ## Open decisions
 
