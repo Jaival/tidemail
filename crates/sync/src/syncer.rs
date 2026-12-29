@@ -409,12 +409,13 @@ impl AccountLoop {
 
     /// Re-sanitize bodies stored by an older `SANITIZER_VERSION`: refetch the
     /// raw HTML (format=full), newest first, after backfill and body passes
-    /// are done. Messages Gmail no longer has are deleted by `store_bodies`.
+    /// are done. Messages Gmail no longer has are deleted by `store_bodies`,
+    /// so not the ones it does not have yet (`local-`).
     async fn resanitize_batch(&self, api: &dyn GmailApi) -> Result<bool> {
         let rows: Vec<(i64, String)> = {
             let conn = lock(&self.db);
             let mut st = conn.prepare_cached(
-                "SELECT m.id, m.gmail_id FROM bodies b JOIN messages m ON m.id = b.message_id                  WHERE b.sanitizer_version < ?1 AND m.account_id = ?2                  ORDER BY m.internal_date DESC LIMIT ?3",
+                "SELECT m.id, m.gmail_id FROM bodies b JOIN messages m ON m.id = b.message_id                  WHERE b.sanitizer_version < ?1 AND m.account_id = ?2 AND m.gmail_id NOT LIKE 'local-%'                  ORDER BY m.internal_date DESC LIMIT ?3",
             )?;
             let rows = st.query_map(
                 params![tidemail_render::SANITIZER_VERSION, self.id, BODY_BATCH as i64],
@@ -880,13 +881,16 @@ async fn store_bodies(
     Ok(threads.into_iter().collect())
 }
 
+/// The bytes to store with a message, by part: small parts with a `Content-ID`
+/// (the HTML can show them, `is_inline` or not), and parts that come only with
+/// the message, without an id to download them later.
 pub(crate) async fn inline_blobs(api: &dyn GmailApi, m: &RemoteMessage) -> HashMap<String, Vec<u8>> {
     let mut out = HashMap::new();
     let Some(body) = &m.body else { return out };
     for a in body
         .attachments
         .iter()
-        .filter(|a| a.is_inline && a.content_id.is_some() && a.size < INLINE_MAX)
+        .filter(|a| (a.content_id.is_some() && a.size < INLINE_MAX) || a.attachment_id.is_none())
     {
         let data = match (&a.data, &a.attachment_id) {
             (Some(d), _) => Some(d.clone()),

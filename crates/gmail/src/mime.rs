@@ -51,25 +51,69 @@ fn decode_part(p: &Payload) -> Result<Option<String>, Error> {
     Ok(Some(enc.decode(&bytes).0.into_owned()))
 }
 
-fn find<'a>(p: &'a Payload, mime: &str) -> Option<&'a Payload> {
-    if is_body_candidate(p, mime) {
-        return Some(p);
+/// The text of a message or of one of its parts (attachments excluded).
+///
+/// The parts of a `multipart/alternative` are forms of one text: the first of
+/// each kind. Other containers hold pieces of one text (Apple Mail splits it
+/// around a file, mailing lists add a footer): all of them, in order. A mail
+/// inside the mail counts only when there is no other text.
+pub fn extract_bodies(p: &Payload) -> Result<Bodies, Error> {
+    if is_body_candidate(p, "text/html") {
+        return Ok(Bodies { html: decode_part(p)?, text: None });
     }
-    p.parts.iter().find_map(|c| find(c, mime))
+    if is_body_candidate(p, "text/plain") {
+        return Ok(Bodies { html: None, text: decode_part(p)? });
+    }
+    let mime = p.mime_type.to_ascii_lowercase();
+    let (mails, parts): (Vec<_>, Vec<_>) = p
+        .parts
+        .iter()
+        .partition(|c| c.mime_type.to_ascii_lowercase().starts_with("message/"));
+    let mut found = with_text(&parts)?;
+    if found.is_empty() {
+        found = with_text(&mails)?;
+        found.truncate(1);
+    }
+    if mime == "multipart/alternative" {
+        return Ok(Bodies {
+            html: found.iter_mut().find_map(|b| b.html.take()),
+            text: found.iter_mut().find_map(|b| b.text.take()),
+        });
+    }
+    let html = found.iter().any(|b| b.html.is_some()).then(|| {
+        found
+            .iter()
+            .map(|b| match b {
+                Bodies { html: Some(h), .. } => h.clone(),
+                b => text_as_html(b.text.as_deref().unwrap_or_default()),
+            })
+            .collect()
+    });
+    // A piece without a plain form is missing here: the HTML has all of them.
+    let texts: Option<Vec<String>> = found.into_iter().map(|b| b.text).collect();
+    Ok(Bodies {
+        html,
+        text: texts.filter(|t| !t.is_empty()).map(|t| t.join("\n\n")),
+    })
 }
 
-/// First `text/html` and first `text/plain` body part (attachments excluded).
-pub fn extract_bodies(root: &Payload) -> Result<Bodies, Error> {
-    Ok(Bodies {
-        html: find(root, "text/html")
-            .map(decode_part)
-            .transpose()?
-            .flatten(),
-        text: find(root, "text/plain")
-            .map(decode_part)
-            .transpose()?
-            .flatten(),
-    })
+/// The bodies of `parts`, without the blank ones.
+fn with_text(parts: &[&Payload]) -> Result<Vec<Bodies>, Error> {
+    let filled = |s: Option<String>| s.filter(|s| !s.trim().is_empty());
+    let mut out = Vec::new();
+    for p in parts {
+        let b = extract_bodies(p)?;
+        let b = Bodies { html: filled(b.html), text: filled(b.text) };
+        if b != Bodies::default() {
+            out.push(b);
+        }
+    }
+    Ok(out)
+}
+
+fn text_as_html(text: &str) -> String {
+    let text = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    format!("<div style=\"white-space: pre-wrap\">{text}</div>")
 }
 
 fn collect(p: &Payload, out: &mut Vec<AttachmentInfo>) {
@@ -164,6 +208,62 @@ mod tests {
         assert_eq!(a[0].size, 1234);
         assert_eq!(a[1].attachment_id.as_deref(), Some("att-pdf"));
         assert_eq!(a[1].content_id, None);
+    }
+
+    fn part(mime: &str, text: &str) -> serde_json::Value {
+        json!({"mimeType": mime, "body": {"size": text.len(), "data": b64(text.as_bytes())}})
+    }
+
+    fn bodies(mime: &str, parts: &[serde_json::Value]) -> Bodies {
+        let p = json!({"mimeType": mime, "parts": parts});
+        extract_bodies(&serde_json::from_value(p).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn text_around_a_file_is_joined() {
+        let pdf = json!({"mimeType": "application/pdf", "filename": "bill.pdf",
+                         "body": {"size": 9, "attachmentId": "a"}});
+        let b = bodies(
+            "multipart/mixed",
+            &[part("text/html", "<p>before</p>"), pdf.clone(), part("text/html", "<p>after</p>")],
+        );
+        assert_eq!(b.html.as_deref(), Some("<p>before</p><p>after</p>"));
+        assert_eq!(b.text, None);
+        let b = bodies("multipart/mixed", &[part("text/plain", "before"), pdf, part("text/plain", "after")]);
+        assert_eq!(b.html, None);
+        assert_eq!(b.text.as_deref(), Some("before\n\nafter"));
+    }
+
+    #[test]
+    fn a_footer_joins_both_forms_of_the_text() {
+        let both = json!({"mimeType": "multipart/alternative", "parts": [
+            part("text/plain", "hi"), part("text/html", "<p>hi</p>")
+        ]});
+        let footer = part("text/plain", "-- \nlist <a@b.c>");
+        let b = bodies("multipart/mixed", &[both, part("text/plain", " \n"), footer.clone()]);
+        assert_eq!(
+            b.html.as_deref(),
+            Some("<p>hi</p><div style=\"white-space: pre-wrap\">-- \nlist &lt;a@b.c&gt;</div>")
+        );
+        assert_eq!(b.text.as_deref(), Some("hi\n\n-- \nlist <a@b.c>"));
+        // The plain text would be the footer alone: leave it to the HTML.
+        let b = bodies("multipart/mixed", &[part("text/html", "<p>hi</p>"), footer.clone()]);
+        assert_eq!(b.text, None);
+        // An empty HTML form does not hide the plain one.
+        let both = json!({"mimeType": "multipart/alternative", "parts": [
+            part("text/plain", "hi"), part("text/html", " ")
+        ]});
+        let b = bodies("multipart/mixed", &[both, footer]);
+        assert_eq!((b.html, b.text.as_deref()), (None, Some("hi\n\n-- \nlist <a@b.c>")));
+    }
+
+    #[test]
+    fn a_mail_inside_the_mail_is_not_its_text() {
+        let inner = json!({"mimeType": "message/rfc822", "parts": [part("text/html", "<p>old</p>")]});
+        let b = bodies("multipart/mixed", &[part("text/plain", "see below"), inner.clone()]);
+        assert_eq!((b.html, b.text.as_deref()), (None, Some("see below")));
+        let b = bodies("multipart/mixed", &[inner]);
+        assert_eq!(b.html.as_deref(), Some("<p>old</p>"));
     }
 
     #[test]

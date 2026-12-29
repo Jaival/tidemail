@@ -307,6 +307,41 @@ async fn old_sanitizer_bodies_are_refetched_and_resanitized() {
     assert_eq!(fts_hits(&h.ro, "pineapple1"), 1);
 }
 
+/// An update of the app stores old mail again: a file that an older version
+/// hid as inline shows up, and mail that Gmail does not have yet stays.
+#[tokio::test(start_paused = true)]
+async fn old_bodies_are_stored_again_but_not_unsent_mail() {
+    let h = backfilled().await;
+    let rw = tidemail_db::open(&h.path).unwrap();
+    rw.execute_batch(
+        "INSERT INTO messages (account_id, gmail_id, thread_id, from_name, from_email, to_text, \
+         subject, snippet, internal_date, is_unread, is_starred, has_attachment, body_state) \
+         SELECT account_id, 'local-1', thread_id, from_name, from_email, to_text, subject, \
+         snippet, internal_date, 0, 0, 0, 1 FROM messages WHERE gmail_id = 'm3'; \
+         INSERT INTO bodies (message_id, html_sanitized, text, sanitizer_version) \
+         SELECT id, '<p>mine</p>', 'mine', 2 FROM messages WHERE gmail_id = 'local-1'; \
+         UPDATE attachments SET is_inline = 1 WHERE filename = 'report.pdf'; \
+         UPDATE messages SET has_attachment = 0; UPDATE threads SET has_attachment = 0; \
+         UPDATE bodies SET sanitizer_version = 2;",
+    )
+    .unwrap();
+    let old = format!(
+        "SELECT count(*) FROM bodies b JOIN messages m ON m.id = b.message_id \
+         WHERE b.sanitizer_version < {} AND m.gmail_id NOT LIKE 'local-%'",
+        tidemail_render::SANITIZER_VERSION
+    );
+    until_long(|| count(&h.ro, &old) == 0).await;
+    let t = thread_id(&h.ro, "t1");
+    assert_eq!(
+        count(&h.ro, &format!("SELECT has_attachment FROM threads WHERE id = {t}")),
+        1
+    );
+    assert_eq!(
+        count(&h.ro, "SELECT count(*) FROM messages WHERE gmail_id = 'local-1'"),
+        1
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn backfill_stores_messages_bodies_and_fts() {
     let h = backfilled().await;
@@ -1388,6 +1423,27 @@ async fn download_attachment_saves_file_once() {
         .unwrap();
     assert_eq!(PathBuf::from(stored), p);
     let _ = &h.path;
+}
+
+/// Gmail sends the bytes of a small file with the message, without an id.
+#[tokio::test(start_paused = true)]
+async fn file_that_comes_with_the_message_opens() {
+    let g = FakeGmail::new();
+    let mut m = msg(1, 1, &["INBOX"], 0, tidemail_db::now_ms());
+    m.attachments.push(RemoteAttachment {
+        part_id: "1".into(),
+        filename: "note.txt".into(),
+        mime_type: "text/plain".into(),
+        size: 4,
+        data: Some(b"note".to_vec()),
+        ..Default::default()
+    });
+    g.add(m);
+    let h = setup(cfg(), true, g);
+    until(|| backfill_done(&h.ro)).await;
+    let id = count(&h.ro, "SELECT id FROM attachments WHERE filename = 'note.txt'");
+    let p = h.engine.download_attachment(id, Arc::default()).await.unwrap();
+    assert_eq!(std::fs::read(p).unwrap(), b"note");
 }
 
 #[tokio::test(start_paused = true)]

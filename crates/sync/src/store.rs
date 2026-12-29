@@ -15,7 +15,7 @@ use tidemail_search::fts::{self, FtsRow};
 use crate::api::{RemoteLabel, RemoteMessage};
 use crate::{Error, Result};
 
-/// Inline `cid:` parts below this size are stored in `inline_blobs`.
+/// Parts with a `Content-ID` below this size are stored in `inline_blobs`.
 pub const INLINE_MAX: u32 = 200 * 1024;
 
 const SYSTEM_IDS: &[&str] = &[
