@@ -32,6 +32,7 @@ Phase 4 (inbox groups, projects; ADR 0005) is built. History up to 2026-12-16 (P
 - 0.2.1, for other people, branch `other-users`, 2026-12-29. Decided by the user: anyone may use the app, MIT licence, no Google client in the app or in GitHub secrets; each user makes their own.
   - `docs/google-sign-in.md` is the guide. Without a valid `config.toml`, "Add account" shows a toast with "Open the guide".
   - The Visual C++ runtime is built into the exe (`.cargo/config.toml`), and the installer offers the WebView2 download page if WebView2 is missing.
+  - The installer has the licence texts: `cargo-about` lists the libraries (`about.toml`), `installer/licenses/` has the icons and the WebView2 loader, the fonts have their own files.
   - Not tested: a Google client with the audience "Personal" (the guide recommends it for one account, from Google's help pages).
 
 ## Next

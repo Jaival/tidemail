@@ -33,6 +33,12 @@ UninstallAppRunningError=Tidemail is running.%n%nRight-click its tray icon and c
 
 [Files]
 Source: "..\target\release\tidemail.exe"; DestDir: "{app}"; Flags: ignoreversion
+; Licence texts of what is in the exe. README.md says how to make libraries.txt.
+Source: "..\LICENSE"; DestDir: "{app}\licenses"; DestName: "tidemail.txt"; Flags: ignoreversion
+Source: "..\target\licenses\libraries.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "licenses\*.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "..\crates\app\assets\fonts\OFL.txt"; DestDir: "{app}\licenses\fonts"; Flags: ignoreversion recursesubdirs
+Source: "..\crates\app\assets\fonts\TRADEMARKS.md"; DestDir: "{app}\licenses\fonts"; Flags: ignoreversion recursesubdirs
 
 [Icons]
 ; Same file name and AppUserModelID as notify.rs, so toasts work and a shortcut

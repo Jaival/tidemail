@@ -1,0 +1,18 @@
+Tidemail is made with the libraries below. The source code of each one is at
+the address next to its name.
+
+The app also contains the Rust standard library (Copyright (c) The Rust Project
+Contributors, MIT or Apache-2.0, https://github.com/rust-lang/rust) and SQLite
+(public domain, https://sqlite.org).
+
+{{#each licenses}}
+================================================================================
+{{{name}}} ({{id}})
+
+{{#each used_by}}
+- {{{crate.name}}} {{{crate.version}}}  {{#if crate.repository}}{{{crate.repository}}}{{else}}https://crates.io/crates/{{{crate.name}}}{{/if}}
+{{/each}}
+
+{{{text}}}
+
+{{/each}}

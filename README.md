@@ -13,9 +13,10 @@ Tidemail is a local-first Gmail client for Windows 11. Mailbox reads use one loc
 
 ## Installer
 
-1. Install Inno Setup 6: `winget install JRSoftware.InnoSetup`.
+1. Install Inno Setup 6 (`winget install JRSoftware.InnoSetup`) and cargo-about (`cargo install cargo-about --locked --features cli`).
 2. Build the app: `cargo build --release -p tidemail`.
-3. Build the installer: `& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer\tidemail.iss`. If Inno Setup is installed for all users, it is under `${env:ProgramFiles(x86)}` instead.
+3. Collect the licences of the libraries: `mkdir -Force target\licenses`, then `cargo about generate --locked --fail -m crates/app/Cargo.toml -c about.toml -o target/licenses/libraries.txt installer/licenses.hbs`. It stops at a licence that `about.toml` does not list yet.
+4. Build the installer: `& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer\tidemail.iss`. If Inno Setup is installed for all users, it is under `${env:ProgramFiles(x86)}` instead.
 
 The result is `target\installer\tidemail-setup-<version>.exe`. It installs for the current user in `%LOCALAPPDATA%\Programs\Tidemail`, without admin rights. To update, run a newer installer. An update or uninstall keeps the mailbox and settings in `%LOCALAPPDATA%\Tidemail`. The installer is not signed, so SmartScreen can show a warning. The app needs the WebView2 Runtime, which is part of Windows 11; the installer says so if it is missing. The Visual C++ runtime is built into the app (`.cargo/config.toml`).
 
@@ -45,4 +46,4 @@ Tidemail signs in with a Google client that you make yourself; it takes about 10
 
 ## License
 
-[MIT](LICENSE). The fonts in `crates/app/assets/fonts` have their own licences, next to the files.
+[MIT](LICENSE). The fonts in `crates/app/assets/fonts` have their own licences, next to the files. The installer puts the licence texts of all fonts, icons and libraries in `%LOCALAPPDATA%\Programs\Tidemail\licenses`.
