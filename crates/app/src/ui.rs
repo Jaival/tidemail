@@ -150,8 +150,21 @@ pub fn chip(text: impl Into<SharedString>, color: Hsla) -> Div {
         .child(text.into())
 }
 
-/// Count after a nav item. `strong` on the active item: the accent does not
-/// read on the selection.
+/// Neutral label on a raised fill: a project, "Ended".
+pub fn tag(text: impl Into<SharedString>, c: &Colors) -> Div {
+    div()
+        .flex_none()
+        .px(px(6.))
+        .rounded(px(RADIUS_SM))
+        .bg(c.raised)
+        .text_size(rem(TEXT_XS))
+        .font_weight(FontWeight::NORMAL)
+        .text_color(c.muted_fg)
+        .truncate()
+        .child(text.into())
+}
+
+/// Count after a nav item. `strong` on the selected one.
 pub fn count(n: i64, strong: bool, cx: &App) -> Div {
     let c = colors(cx);
     div()
@@ -170,12 +183,15 @@ fn hue(name: &str) -> f32 {
     (h % 360) as f32 / 360.0
 }
 
+/// The first letter of `name`, for an avatar.
+pub fn initial(name: &str) -> String {
+    name.chars()
+        .find(|c| c.is_alphanumeric())
+        .map_or_else(|| "?".to_string(), |c| c.to_uppercase().collect())
+}
+
 /// Circle with the first letter of `name` on a colour from its hash.
 pub fn avatar(name: &str, size: f32) -> Div {
-    let initial = name
-        .chars()
-        .find(|c| c.is_alphanumeric())
-        .map_or_else(|| "?".to_string(), |c| c.to_uppercase().collect());
     div()
         .size(rem(size))
         .flex_none()
@@ -187,17 +203,17 @@ pub fn avatar(name: &str, size: f32) -> Div {
         .text_color(white())
         .text_size(rem(size * 0.42))
         .font_weight(FontWeight::SEMIBOLD)
-        .child(initial)
+        .child(initial(name))
 }
 
-/// Upper-case group heading in navigation and menus.
+/// Section heading in the sidebar.
 pub fn heading(text: &'static str, cx: &App) -> Div {
     div()
-        .px_3()
+        .px_2()
         .pt_3()
         .pb_1()
         .text_size(rem(TEXT_XS))
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(FontWeight::MEDIUM)
         .text_color(colors(cx).muted_fg)
         .child(text)
 }
@@ -296,7 +312,7 @@ pub fn empty(title: &'static str, body: impl Into<SharedString>, cx: &App) -> Di
         .justify_center()
         .gap_2()
         .text_color(c.muted_fg)
-        .child(div().text_lg().text_color(c.fg).child(title))
+        .child(div().text_size(rem(TEXT_LG)).text_color(c.fg).child(title))
         .child(body.into())
 }
 

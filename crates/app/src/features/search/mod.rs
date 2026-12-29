@@ -267,11 +267,12 @@ impl Results {
                     .account(hit.thread.account_id)
                     .map(|a| format::parse_color(&a.color));
                 let r = row::Row {
-                    thread: &hit.thread,
                     selected: state.selected == Some(hit.thread.id),
                     account,
-                    snippet: Some(&hit.snippet),
+                    snippet: &hit.snippet.text,
+                    marks: &hit.snippet.marks,
                     project: hit.thread.project.as_deref(),
+                    ..row::Row::of(&hit.thread)
                 };
                 let id = hit.thread.id;
                 let open = cx.listener(move |this, _, _, cx| {
@@ -279,7 +280,8 @@ impl Results {
                         this.move_to(ix, true, cx);
                     }
                 });
-                row::thread(("hit", id as u64), &r, &self.state, open, cx).into_any_element()
+                row::thread(("hit", id as u64), &r, &hit.thread, &self.state, open, cx)
+                    .into_any_element()
             })
             .collect()
     }

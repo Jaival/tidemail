@@ -53,6 +53,15 @@ fn check(name: &str, p: &Palette, dark: bool, r: &Rules) -> Vec<String> {
         need(&format!("accent/{pane}"), p.accent, bg, pick(r.accent, NORMAL.accent));
     }
     need("accent_fg/accent", p.accent_fg, p.accent, r.on_accent);
+    // The selected folder: its name and its icon.
+    let nav = blend(p.fg, window, Colors::new(p, dark).nav_selected.a);
+    need("fg/nav_selected", p.fg, nav, NORMAL.fg);
+    need("accent/nav_selected", p.accent, nav, NORMAL.accent);
+    need("nav_selected/window", nav, window, 1.1);
+    // The selected row. High contrast draws a line around it.
+    if sheet != window {
+        need("sheet/window", sheet, window, 1.05);
+    }
     // The search placeholder. High contrast's border is too bright to be a
     // field: `Colors::new` uses its `bg`.
     let field = if r.muted > NORMAL.muted { p.bg } else { p.border };

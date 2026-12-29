@@ -137,7 +137,23 @@ fn command_reads_on_a_sheet_above_the_hint_bar(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("sheet").is_none(), "the list has no sheet");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
+    let (left, right, bottom) = sheet_gaps(cx);
+    assert_eq!((left, bottom), (right, 30.));
+    let sheet = cx.debug_bounds("sheet").expect("sheet drawn");
+    assert_eq!(f32::from(sheet.size.width), super::SHEET_MAX);
+    // A window narrower than that keeps the gaps.
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(700.), gpui_kit::px(640.)));
+    cx.run_until_parked();
     assert_eq!(sheet_gaps(cx), (8., 8., 30.));
+}
+
+#[gpui_kit::test]
+fn a_tide_row_meets_the_sheet(cx: &mut TestAppContext) {
+    let (_, cx) = shell(Preset::Tide, cx);
+    let row = cx.debug_bounds("row-4").expect("row drawn");
+    let sheet = cx.debug_bounds("sheet").expect("sheet drawn");
+    assert_eq!(row.right(), sheet.left());
+    assert_eq!(f32::from(row.size.height), 62.);
 }
 
 /// One overlay of each kind of view, and pickers with and without a thread.

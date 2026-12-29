@@ -6,10 +6,7 @@
 use std::ops::Range;
 
 use gpui_kit::*;
-use tidemail_db::{
-    read,
-    types::{DraftRow, ThreadRow},
-};
+use tidemail_db::{read, types::DraftRow};
 
 use crate::{
     features::list::{row, step},
@@ -119,32 +116,24 @@ impl DraftList {
     fn render_row(&self, d: &DraftRow, dots: bool, cx: &Context<Self>) -> AnyElement {
         let state = self.state.read(cx);
         let spec = state.spec();
-        let thread = ThreadRow {
-            id: d.id,
-            account_id: d.account_id,
-            last_date: d.updated_at,
-            subject: d.subject.clone(),
-            snippet: d.snippet.clone(),
-            participants: match d.to.as_str() {
-                "" => "(no recipients)".into(),
-                to => format!("To: {to}"),
-            },
-            message_count: 0,
-            unread_count: 0,
-            has_attachment: false,
-            is_starred: false,
-            has_draft: true,
-            project: None,
+        let to = match d.to.as_str() {
+            "" => "(no recipients)".to_string(),
+            to => format!("To: {to}"),
         };
         let account = dots
             .then(|| state.account(d.account_id).map(|a| format::parse_color(&a.color)))
             .flatten();
         let r = row::Row {
-            thread: &thread,
-            selected: self.selected == Some(d.id),
+            id: d.id,
+            sender: &to,
+            name: &d.to,
+            subject: &d.subject,
+            snippet: &d.snippet,
+            date: d.updated_at,
+            draft: true,
             account,
-            snippet: None,
-            project: None,
+            selected: self.selected == Some(d.id),
+            ..Default::default()
         };
         let id = d.id;
         row::render(spec.row, spec.row_height, &r, cx)
