@@ -21,6 +21,12 @@ pub enum Error {
     Db(#[from] tidemail_db::Error),
 }
 
+/// The free words and phrases of a query, lowercase: what to look for in the
+/// text of a hit.
+pub fn words(query: &str) -> Vec<String> {
+    Parsed::parse(query).map(|p| p.words).unwrap_or_default()
+}
+
 /// Marker chars `snippet()` puts around matches. They are replaced by
 /// `<mark>` after the text is HTML-escaped.
 const OPEN: char = '\u{1}';

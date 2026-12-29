@@ -3,6 +3,7 @@
 
 mod host;
 mod page;
+mod quote;
 mod text;
 mod view;
 
@@ -177,6 +178,11 @@ impl Reader {
     /// open-to-paint includes the body).
     pub fn shown(&self) -> Option<i64> {
         self.shown
+    }
+
+    #[cfg(test)]
+    pub fn text(&self) -> &TextBody {
+        &self.text
     }
 
     fn create_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -581,6 +587,9 @@ fn load_body(
 
 impl Render for Reader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Before `set`: a new mail starts at its top, with or without a hit.
+        let words = self.state.read(cx).search_words.clone();
+        self.text.search(words, window, cx);
         if std::mem::take(&mut self.text_stale) {
             let body = self.body.as_ref().and_then(|b| b.body.as_ref());
             if let (Some(message), Some(body)) = (self.expanded, body) {
@@ -612,7 +621,10 @@ impl Render for Reader {
                 || window.viewport_size().height
                     >= ui::rem(STRIP_WITH_REPLY).to_pixels(window.rem_size()));
         // Plain text on its own scrolls down to the edge of the sheet.
-        let to_edge = !self.html_mode && compose.is_none() && detail.drafts.is_empty();
+        let to_edge = !self.html_mode
+            && compose.is_none()
+            && detail.drafts.is_empty()
+            && self.text.quote().is_none();
         // Header and body share one centred column (Command's reader is full width).
         div()
             .size_full()
@@ -646,7 +658,7 @@ impl Render for Reader {
                                     .flex_col()
                                     .when(strip, |d| d.child(self.strip(&detail, cx)))
                                     .children(open.map(|m| self.meta(&m, cx)))
-                                    .child(self.body_area(cx)),
+                                    .child(self.body_area(window, cx)),
                             )
                             // Draft replies to this thread (hidden while one is open here).
                             .when(compose.is_none(), |d| {

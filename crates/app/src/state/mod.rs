@@ -256,6 +256,8 @@ pub struct AppState {
     pub reading: bool,
     /// A search query is active: its results replace the thread list.
     pub searching: bool,
+    /// The free words of that search, lowercase.
+    pub search_words: Vec<String>,
     /// Compose is open: in the reader's place, or inline under a thread.
     pub composing: bool,
     /// Thread whose reply / forward is open inline at the bottom of the reader.
@@ -303,6 +305,7 @@ impl AppState {
             suggested: None,
             reading: false,
             searching: false,
+            search_words: Vec::new(),
             composing: false,
             compose_thread: None,
             status_peaks,
