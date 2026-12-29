@@ -1,6 +1,8 @@
 //! Display formatting shared by views.
 
-use chrono::{DateTime, Datelike, Local, TimeZone};
+use std::time::Duration;
+
+use chrono::{DateTime, Datelike, Days, Local, NaiveTime, TimeZone};
 use gpui_kit::{rgb, Hsla, SharedString};
 
 /// List date: time today, "Mar 4" this year, "Mar 4, 2024" before.
@@ -17,6 +19,42 @@ pub fn list_date(ms: i64) -> SharedString {
         d.format("%b %-d").to_string()
     };
     s.into()
+}
+
+/// Heading of the days a mail belongs to in the list: "Today", "Yesterday",
+/// "Earlier this week", "Last week" (weeks start on Monday), then its month:
+/// "November" this year, "November 2025" before.
+pub fn day_group(ms: i64, now: DateTime<Local>) -> SharedString {
+    let Some(d) = Local.timestamp_millis_opt(ms).single() else {
+        return SharedString::default();
+    };
+    // Days, not hours: a day can have 23 or 25 of them.
+    let (day, today) = (d.date_naive(), now.date_naive());
+    let monday = today - Days::new(today.weekday().num_days_from_monday().into());
+    if day >= today {
+        "Today".into()
+    } else if day == today - Days::new(1) {
+        "Yesterday".into()
+    } else if day >= monday {
+        "Earlier this week".into()
+    } else if day >= monday - Days::new(7) {
+        "Last week".into()
+    } else if day.year() == today.year() {
+        day.format("%B").to_string().into()
+    } else {
+        day.format("%B %Y").to_string().into()
+    }
+}
+
+/// From `now` to the next local midnight.
+pub fn until_midnight(now: DateTime<Local>) -> Duration {
+    (now.date_naive() + Days::new(1))
+        .and_time(NaiveTime::MIN)
+        .and_local_timezone(Local)
+        .earliest()
+        .and_then(|midnight| (midnight - now).to_std().ok())
+        // The clocks go forward at midnight: there is none.
+        .unwrap_or(Duration::from_secs(3600))
 }
 
 /// Date of the open message, with its time: "Today, 14:05", "Oct 31, 14:05"
@@ -121,6 +159,76 @@ mod tests {
         assert_eq!(message_date_at(at(2026, 12, 12), now), "Today, 14:05");
         assert_eq!(message_date_at(at(2026, 10, 31), now), "Oct 31, 14:05");
         assert_eq!(message_date_at(at(2025, 10, 31), now), "Oct 31, 2025, 14:05");
+    }
+
+    fn at(y: i32, m: u32, d: u32, h: u32, min: u32) -> DateTime<Local> {
+        Local.with_ymd_and_hms(y, m, d, h, min, 0).unwrap()
+    }
+
+    fn group(mail: DateTime<Local>, now: DateTime<Local>) -> String {
+        day_group(mail.timestamp_millis(), now).to_string()
+    }
+
+    #[test]
+    fn day_groups_of_a_week() {
+        // A Thursday.
+        let now = at(2026, 12, 24, 14, 5);
+        for (mail, name) in [
+            (at(2026, 12, 25, 9, 0), "Today"), // A sender's clock is ahead.
+            (at(2026, 12, 24, 0, 0), "Today"),
+            (at(2026, 12, 23, 23, 59), "Yesterday"),
+            (at(2026, 12, 23, 0, 0), "Yesterday"),
+            (at(2026, 12, 22, 23, 59), "Earlier this week"),
+            (at(2026, 12, 21, 0, 0), "Earlier this week"),
+            (at(2026, 12, 20, 23, 59), "Last week"),
+            (at(2026, 12, 14, 0, 0), "Last week"),
+            (at(2026, 12, 13, 23, 59), "December"),
+            (at(2026, 11, 30, 23, 59), "November"),
+            (at(2026, 1, 1, 0, 0), "January"),
+            (at(2025, 12, 31, 23, 59), "December 2025"),
+        ] {
+            assert_eq!(group(mail, now), name, "{mail}");
+        }
+    }
+
+    #[test]
+    fn day_groups_at_the_edges_of_a_week_and_a_year() {
+        // On Monday, yesterday is in the last week; on Tuesday no day is left
+        // between yesterday and Monday.
+        assert_eq!(group(at(2026, 12, 20, 12, 0), at(2026, 12, 21, 0, 0)), "Yesterday");
+        assert_eq!(group(at(2026, 12, 19, 12, 0), at(2026, 12, 21, 0, 0)), "Last week");
+        assert_eq!(group(at(2026, 12, 21, 12, 0), at(2026, 12, 22, 0, 0)), "Yesterday");
+        assert_eq!(group(at(2026, 12, 20, 12, 0), at(2026, 12, 22, 0, 0)), "Last week");
+        // The year changes inside a week.
+        let now = at(2027, 1, 1, 0, 30);
+        assert_eq!(group(at(2026, 12, 31, 23, 30), now), "Yesterday");
+        assert_eq!(group(at(2026, 12, 28, 0, 0), now), "Earlier this week");
+        assert_eq!(group(at(2026, 12, 21, 0, 0), now), "Last week");
+        assert_eq!(group(at(2026, 12, 20, 0, 0), now), "December 2026");
+    }
+
+    /// All days of a year, so also the two on which the clocks change here.
+    #[test]
+    fn each_day_ends_at_its_midnight() {
+        let mut day = at(2026, 1, 1, 12, 0).date_naive();
+        while day.year() == 2026 {
+            let time = |d: chrono::NaiveDate, h, m| {
+                d.and_hms_opt(h, m, 0).unwrap().and_local_timezone(Local).earliest()
+            };
+            let next = day + Days::new(1);
+            if let (Some(first), Some(last), Some(midnight), Some(end)) =
+                (time(day, 0, 0), time(day, 23, 59), time(next, 0, 0), time(next, 23, 59))
+            {
+                assert_eq!(group(first, last), "Today", "{day}");
+                for now in [midnight, end] {
+                    assert_eq!(group(first, now), "Yesterday", "{day}");
+                    assert_eq!(group(last, now), "Yesterday", "{day}");
+                }
+                assert_eq!(first + until_midnight(first), midnight, "{day}");
+                assert_eq!(until_midnight(last), Duration::from_secs(60), "{day}");
+            }
+            day = next;
+        }
     }
 
     #[test]

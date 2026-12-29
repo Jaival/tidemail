@@ -51,7 +51,7 @@ Both the app and `bench` take `--db <path>`. The fake mailbox lives in `bench.db
 
 1. **Accounts:** multiple Gmail accounts, all in one SQLite file. Unified inbox plus per-account views. In the unified inbox each row shows a small color dot for its account.
 2. **Layout presets** (see `docs/adr/0002-layout-presets.md`), chosen in the Ctrl+K palette, switched live:
-   - **Tide** (default): three panes. Sidebar (accounts, inbox, starred, sent, drafts, archive, labels with unread counts), virtualized thread list with two-line rows, reader.
+   - **Tide** (default): three panes. Sidebar (accounts, inbox, starred, sent, drafts, archive, labels with unread counts), virtualized thread list with two-line rows under day headings (Today, Yesterday, Earlier this week, Last week, then months), reader.
    - **Command:** no sidebar. Tabs in the title bar, one-line rows over the full width, `Enter` opens the thread over the full width, `Esc` returns. `j/k` move the selection without opening. Key-hint bar at the bottom.
    - Drafts are shown read-only from the `DRAFT` label until Phase 3.
 3. **Reader:** safe HTML rendering (see below), plain-text fallback with a quote at its end closed until you open it, attachments as cards with download/open.

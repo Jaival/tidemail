@@ -70,5 +70,6 @@ Part of the "Open mail" look (`DESIGN.md`). Applies to both layouts.
 - **The project has its own row under the subject** ("Add to project", the suggestion of ADR 0005, or the project's name). It took the place of the toolbar's Project button; `p` is the same.
 - **The selected row has the colour of the sheet.** In Tide it is square on the right and meets the sheet, so the open mail and its row are one surface. In High contrast it has a line around it.
 - **Tide's row is 62 px** (was 56), with the sender's initial in a ring of the account's colour. The ring took the place of the unread dot and of the account bar: unread is bold text and the date in the accent.
+- **Tide's list has day headings** (32 px): Today, Yesterday, Earlier this week, Last week, then months. Its items have two heights, so it is a `v_virtual_list`; Command, the search results and Drafts keep a `uniform_list` and have no headings.
 - **Command's row is 36 px** (was 32): unread dot at the start, account dot before the date. It has a header above the list now, like Tide.
 - **Command reads and writes on a centred sheet**, at most 780 px wide at 100 % text size. A line of mail over the whole window is too long to read.
