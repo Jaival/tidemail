@@ -25,10 +25,8 @@ pub const FONT_SIZE: f32 = 13.0;
 /// One palette, as `0xRRGGBB`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
-    /// Overlays. With `chrome` it also gives the window, the sheet and its
-    /// cards ([`steps`]).
+    /// With `chrome` it gives the window, the sheet and its cards ([`steps`]).
     pub bg: u32,
-    /// The toast and the headers of overlays.
     pub chrome: u32,
     pub fg: u32,
     pub muted_fg: u32,
@@ -60,19 +58,19 @@ pub struct Colors {
     /// Selected item of an overlay.
     pub selection: Hsla,
     pub hover: Hsla,
-    /// Text field fill: the border colour, or `bg` where a placeholder would not
-    /// read on the border (High contrast).
-    pub field: Hsla,
     pub warning: Hsla,
     pub danger: Hsla,
     pub paper: Hsla,
     pub paper_fg: Hsla,
     /// Behind the title bar, the navigation, the list and the hint bar.
     pub window: Hsla,
-    /// The open mail and its row.
+    /// The open mail, its row, and the panels over the window.
     pub sheet: Hsla,
-    /// Buttons and cards on the sheet, tags and avatars in the list.
+    /// Buttons and cards on the sheet, tags and avatars in the list, the search
+    /// field.
     pub raised: Hsla,
+    /// What must stand out from both: the toast, the chosen part of a switch.
+    pub lightest: Hsla,
     /// Selected folder.
     pub nav_selected: Hsla,
     /// Hairline.
@@ -104,8 +102,7 @@ fn selection_alpha(dark: bool) -> f32 {
     }
 }
 
-/// High contrast: its border is too bright to fill a field, and it tells the
-/// panes apart.
+/// High contrast: its border is bright, and tells the panes apart.
 fn bright_border(p: &Palette) -> bool {
     contrast(p.muted_fg, p.border) < 4.5
 }
@@ -149,7 +146,6 @@ impl Colors {
                 .selected
                 .map_or_else(|| alpha(accent, selection_alpha(dark)), hsla),
             hover: alpha(fg, if dark { 0.05 } else { 0.04 }),
-            field: hsla(if bright_border { p.bg } else { p.border }),
             warning: hsla(p.warning),
             danger: hsla(p.danger),
             paper: hsla(PAPER),
@@ -157,6 +153,7 @@ impl Colors {
             window,
             sheet,
             raised,
+            lightest: if dark { raised } else { sheet },
             nav_selected: alpha(fg, if bright_border { 0.18 } else { 0.08 }),
             line: if bright_border {
                 hsla(p.border)

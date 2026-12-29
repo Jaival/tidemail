@@ -597,14 +597,7 @@ impl Render for Reader {
             }
         }
         let Some(detail) = self.thread.clone() else {
-            return div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(colors(cx).muted_fg)
-                .child("Select a thread")
-                .into_any_element();
+            return div().into_any_element();
         };
         let open = detail
             .messages

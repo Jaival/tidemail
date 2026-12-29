@@ -15,10 +15,7 @@ use gpui_kit::{
 use super::quote::{self, Quote};
 use crate::{actions::READER_TEXT, ui};
 
-/// The editor's own padding left and right, in px. Without it the text lines
-/// up with the subject.
-const EDITOR_INSET: f32 = 12.0;
-/// Its padding above and below the text, in px, and its line height.
+/// The editor's padding above and below the text, in px, and its line height.
 const EDITOR_PAD: f32 = 8.0;
 const EDITOR_LINE: f32 = 1.5;
 /// Height of the button under a text with a quote, in px at 100 %.
@@ -158,7 +155,7 @@ impl TextBody {
         let text = div()
             .debug_selector(|| "text-body".into())
             .key_context(READER_TEXT)
-            .mx(px(-EDITOR_INSET))
+            .mx(px(-ui::EDITOR_INSET))
             .min_h_0()
             .overflow_hidden()
             .h_full();

@@ -2,7 +2,10 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{
+    input::{Input, InputEvent, InputState},
+    ActiveTheme,
+};
 use gpui_kit::{prelude::FluentBuilder, *};
 
 use super::filter;
@@ -19,7 +22,9 @@ pub(super) type Typed = Rc<dyn Fn(&str) -> Option<Item>>;
 
 /// Space above a picker.
 const TOP: f32 = 72.;
-const ROW_HEIGHT: f32 = 32.;
+/// Between the edge of a picker and its rows.
+const PAD: f32 = 6.;
+const ROW_HEIGHT: f32 = 36.;
 /// Rows shown before the list scrolls; the half row shows there is more.
 const VISIBLE_ROWS: f32 = 10.5;
 
@@ -177,11 +182,10 @@ impl Picker {
             .id(("pick", ix as u64))
             .h(ui::rem(ROW_HEIGHT))
             .flex_none()
-            .mx_1()
-            .px_2()
+            .px(px(12.))
             .flex()
             .items_center()
-            .gap_2()
+            .gap(px(11.))
             .rounded(px(ui::RADIUS))
             .cursor_pointer()
             .when(ix == self.selected, |d| d.bg(c.selection))
@@ -218,7 +222,7 @@ impl Render for Picker {
         let c = colors(cx);
         let rem = window.rem_size();
         // Large text in a low window: keep room for the input and the note.
-        let list_max = ui::rem(ROW_HEIGHT * VISIBLE_ROWS + 8.)
+        let list_max = ui::rem(ROW_HEIGHT * VISIBLE_ROWS)
             .to_pixels(rem)
             .min(window.viewport_size().height - px(TOP) - ui::rem(100.).to_pixels(rem));
         let rows: Vec<_> = self
@@ -229,18 +233,21 @@ impl Render for Picker {
             .collect();
         let panel = ui::panel("picker", c)
             .w(ui::rem(560.))
+            .p(px(PAD))
             .overflow_hidden()
             .child(
                 div()
-                    .px_3()
-                    .py_1()
-                    .border_b_1()
-                    .border_color(c.border)
-                    .child(Input::new(&self.input).appearance(false).prefix(ui::icon(
-                        "icons/tide-search.svg",
-                        14.,
-                        c.muted_fg,
-                    ))),
+                    .h(ui::rem(44.))
+                    .flex_none()
+                    .pl(px(12.))
+                    .flex()
+                    .items_center()
+                    .child(ui::icon("icons/tide-search.svg", 14., c.muted_fg))
+                    .child(
+                        Input::new(&self.input)
+                            .appearance(false)
+                            .text_size(ui::rem(ui::TEXT_LG)),
+                    ),
             )
             .child(
                 div()
@@ -248,15 +255,15 @@ impl Render for Picker {
                     // The list itself is capped: a `max_h` on the panel did not
                     // limit it, and the last row drew past the panel's edge.
                     .max_h(list_max)
-                    .py_1()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .children(rows)
                     .when(self.filtered.is_empty() && self.typed.is_none(), |d| {
                         d.child(
                             div()
-                                .px_4()
-                                .py_3()
+                                .px(px(12.))
+                                .pt(px(4.))
+                                .pb(px(12.))
                                 .text_color(c.muted_fg)
                                 .child("No matches"),
                         )
@@ -265,10 +272,8 @@ impl Render for Picker {
             .when_some(self.note, |d, note| {
                 d.child(
                     div()
-                        .px_4()
-                        .py_2()
-                        .border_t_1()
-                        .border_color(c.border)
+                        .px(px(12.))
+                        .py(px(8.))
                         .text_size(ui::rem(ui::TEXT_SM))
                         .text_color(c.muted_fg)
                         .child(note),
@@ -285,7 +290,7 @@ impl Render for Picker {
                 // Not stretched: the panel is as tall as its items.
                 .items_start()
                 .pt(px(TOP))
-                .bg(black().opacity(0.25))
+                .bg(black().opacity(if cx.theme().mode.is_dark() { 0.5 } else { 0.2 }))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| this.close(cx)),

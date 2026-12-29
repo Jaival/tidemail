@@ -1,6 +1,7 @@
 //! Window content: title bar with the search slot, sidebar, thread list, reader.
 //! Owns keyboard focus and routes actions.
 
+mod calm;
 mod groups;
 pub mod nav;
 mod sidebar;
@@ -460,6 +461,27 @@ impl Shell {
         }
     }
 
+    /// The inbox group that is empty, while nothing else is open: the shell says
+    /// "All clear".
+    fn clear_group(&self, cx: &App) -> Option<InboxGroup> {
+        let busy = self.search.read(cx).active || self.state.read(cx).selected.is_some();
+        self.list.read(cx).clear_group(cx).filter(|_| !busy)
+    }
+
+    /// What the sheet says while no mail is open.
+    fn sheet_text(&self, cx: &App) -> &'static str {
+        let empty = match self.in_drafts(cx) {
+            true => self.drafts.read(cx).is_empty(),
+            false => self.list.read(cx).is_empty(),
+        };
+        match self.results(cx) {
+            Some(r) if r.read(cx).is_empty() => "No mail matches",
+            Some(_) => "Pick a result",
+            None if empty => "Nothing here",
+            None => "Select a thread",
+        }
+    }
+
     /// The results list, while a query is active.
     fn results(&self, cx: &App) -> Option<Entity<Results>> {
         let s = self.search.read(cx);
@@ -846,13 +868,14 @@ impl Shell {
         let spec = s.spec();
         let c = colors(cx);
         let searching = self.search.read(cx).active;
-        let sheet = |view: AnyView| ui::sheet(c).debug_selector(|| "sheet".into()).child(view);
+        let clear = self.clear_group(cx).map(|group| calm::render(group, &self.state, cx));
+        let sheet = |view: AnyElement| ui::sheet(c).debug_selector(|| "sheet".into()).child(view);
         let row = div().flex_1().min_h_0().flex();
         if spec.reader == ReaderPlacement::Replace {
             // Command: one pane; the reader replaces the list while reading.
             let open = match self.compose_in_pane(cx) {
-                Some(compose) => Some(compose.into()),
-                None => s.reading.then(|| self.reader.clone().into()),
+                Some(compose) => Some(compose.into_any_element()),
+                None => s.reading.then(|| self.reader.clone().into_any_element()),
             };
             let pane = div().size_full().flex();
             return row.child(match (open, searching) {
@@ -864,7 +887,10 @@ impl Shell {
                 (None, false) => pane
                     .flex_col()
                     .child(self.list_header(window.viewport_size().width.into(), cx))
-                    .child(div().flex_1().min_h_0().child(self.list_view(cx))),
+                    .child(div().flex_1().min_h_0().map(|d| match clear {
+                        Some(clear) => d.px(px(SHEET_GAP)).child(clear),
+                        None => d.child(self.list_view(cx)),
+                    })),
             });
         }
         let list_width = spec.list_width_in(
@@ -889,19 +915,20 @@ impl Shell {
                         .min_h_0()
                         // The toast sits over the list.
                         .relative()
-                        .child(match searching {
-                            true => self.search.read(cx).results.clone().into_any_element(),
-                            false => self.list_view(cx).into_any_element(),
+                        .map(|d| match (searching, &clear) {
+                            (true, _) => d.child(self.search.read(cx).results.clone()),
+                            (false, None) => d.child(self.list_view(cx)),
+                            // The sheet says it.
+                            (false, Some(_)) => d,
                         })
                         .when_some(self.toast_content(true, cx), |d, t| {
-                            let tone = self.toast.as_ref().map_or(Tone::Info, |t| t.tone);
                             d.child(
                                 div()
                                     .absolute()
                                     .bottom_3()
                                     .left_3()
                                     .right_3()
-                                    .child(palette::toast::card(t, tone, cx)),
+                                    .child(palette::toast::card(t, cx)),
                             )
                         }),
                 ),
@@ -913,9 +940,13 @@ impl Shell {
                 .h_full()
                 .pr(px(SHEET_GAP))
                 .pb(px(SHEET_GAP))
-                .child(sheet(match self.compose_in_pane(cx) {
-                    Some(compose) => compose.into(),
-                    None => self.reader.clone().into(),
+                .child(sheet(match (self.compose_in_pane(cx), clear) {
+                    (Some(compose), _) => compose.into_any_element(),
+                    (None, Some(clear)) => clear.into_any_element(),
+                    (None, None) if s.selected.is_none() => {
+                        ui::empty(self.sheet_text(cx), cx).into_any_element()
+                    }
+                    (None, None) => self.reader.clone().into_any_element(),
                 })),
         )
     }
