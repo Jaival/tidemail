@@ -19,6 +19,16 @@ Tidemail is a local-first Gmail client for Windows 11. Mailbox reads use one loc
 
 The result is `target\installer\tidemail-setup-<version>.exe`. It installs for the current user in `%LOCALAPPDATA%\Programs\Tidemail`, without admin rights. To update, run a newer installer. An update or uninstall keeps the mailbox and settings in `%LOCALAPPDATA%\Tidemail`. The installer is not signed, so SmartScreen can show a warning. The PC needs the Visual C++ runtime and the WebView2 Runtime.
 
+### Release
+
+`.github/workflows/release.yml` builds the installer on GitHub.
+
+1. Set the new `version` in `Cargo.toml`, run `cargo update --workspace` to put it in `Cargo.lock`, and merge both files into `main`.
+2. Tag that commit and push the tag: `git tag v0.2.0`, then `git push origin v0.2.0`. The tag must match the version.
+3. The workflow makes a draft release with the installer. Check it, then publish it on GitHub.
+
+To get an installer without a release, start the workflow by hand (Actions > Release > Run workflow). The installer is in the artifacts of the run.
+
 ## Local data and Windows Defender
 
 Tidemail stores its database and cached attachments under `%LOCALAPPDATA%\Tidemail`. No telemetry, auto-update, or code signing is used. Errors are written to `tidemail.log` in the same folder (when Tidemail is not started from a terminal).

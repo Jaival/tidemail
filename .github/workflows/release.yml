@@ -1,0 +1,74 @@
+name: Release
+
+# A tag (v0.2.0) builds the installer and puts it on a draft release. A manual
+# run, or a pull request that changes the installer, only builds and tests it.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - installer/**
+      - .github/workflows/release.yml
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The whole history, to find the tag's commit on main.
+          fetch-depth: 0
+      - name: Check the tag
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+          # Only main has passed the CI checks.
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::Tag $GITHUB_REF_NAME is not on main"
+            exit 1
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the app
+        run: cargo build --release --locked -p tidemail
+      - name: Build the installer
+        run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\tidemail.iss'
+      - name: Install it
+        run: |
+          $setup = Get-Item target\installer\tidemail-setup-*.exe
+          $run = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait -PassThru
+          if ($run.ExitCode -ne 0) { throw "Setup ended with code $($run.ExitCode)" }
+          $built = (Get-FileHash target\release\tidemail.exe).Hash
+          $installed = (Get-FileHash "$env:LOCALAPPDATA\Programs\Tidemail\tidemail.exe").Hash
+          if ($installed -ne $built) { throw 'The installed app is not the app that was built' }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer-windows
+          path: target/installer/tidemail-setup-*.exe
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push'
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: installer-*
+          path: installers
+          merge-multiple: true
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" installers/* --draft --verify-tag --generate-notes --title "Tidemail ${GITHUB_REF_NAME#v}"
