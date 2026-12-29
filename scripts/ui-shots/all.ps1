@@ -33,7 +33,7 @@ foreach ($preset in "tide", "command") {
       "send:{ESC}", "wait:400",
       "send:^k", "wait:400", "text:accounts and", "wait:300", "send:{ENTER}", "wait:700", "shot:20-accounts",
       "send:{ESC}", "wait:400",
-      "send:^k", "wait:400", "text:sync det", "wait:300", "send:{ENTER}", "wait:700", "shot:21-sync-details",
+      "send:^j", "wait:700", "shot:21-activity",
       "send:{ESC}", "wait:400", "shot:22-after-overlays",
       "send:p", "wait:500", "text:shots", "wait:300", "send:{ENTER}", "wait:700", "shot:23-toast-offer",
       "send:c", "wait:800", "shot:24-compose", "send:^k", "wait:500", "shot:25-palette-over-compose",

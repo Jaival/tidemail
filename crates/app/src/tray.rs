@@ -12,7 +12,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON}
 use crate::events::{AppEvent, EventTx};
 
 /// Quit menu text for `waiting` messages in the send queue.
-pub fn quit_text(waiting: u32) -> String {
+pub fn quit_text(waiting: usize) -> String {
     match waiting {
         0 => "Quit".into(),
         1 => "Quit (1 message waiting to send)".into(),

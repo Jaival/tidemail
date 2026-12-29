@@ -33,6 +33,7 @@ actions!(
         Undo,
         Dismiss,
         SyncNow,
+        ToggleActivity,
         TextLarger,
         TextSmaller,
         TextReset,
@@ -116,6 +117,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("g p", "Go to project…"),
     ("g l", "Go to label…"),
     ("F5", "Sync now"),
+    ("Ctrl+J", "Activity: what runs and what waits"),
     ("Ctrl+Z", "Undo"),
     ("Ctrl+=", "Larger text"),
     ("Ctrl+-", "Smaller text"),
@@ -222,6 +224,7 @@ pub fn bind_keys(cx: &mut App) {
     for context in [CONTEXT, SEARCH_CONTEXT] {
         let c = Some(context);
         cx.bind_keys([
+            KeyBinding::new("ctrl-j", ToggleActivity, c),
             KeyBinding::new("ctrl-=", TextLarger, c),
             KeyBinding::new("ctrl-+", TextLarger, c),
             KeyBinding::new("ctrl-shift-=", TextLarger, c),

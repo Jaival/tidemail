@@ -45,31 +45,25 @@ impl AppState {
             Some(a) if a.signature != signature => a.signature = signature.clone(),
             _ => return,
         }
-        self.draft_write("Saving the signature", cx, move |e| {
+        self.engine_write("Saving the signature", cx, move |e| {
             e.set_signature(account_id, &signature)
         });
     }
 
-    /// Browser sign-in for a new Gmail account; its backfill starts after.
+    /// Browser sign-in: for a new Gmail account, whose backfill starts after,
+    /// or for one that signs in again.
     pub fn add_account(&mut self, cx: &mut Context<Self>) {
         cx.emit(StateEvent::Notice {
             text: "Sign in to Google in your browser…".into(),
         });
         let engine = self.engine.clone();
+        let before: Vec<i64> = self.accounts.iter().map(|a| a.id).collect();
         cx.spawn(async move |this, cx| {
             let result = engine.add_account().await;
             let _ = this.update(cx, |this, cx| match result {
                 Ok(account) => {
-                    cx.emit(StateEvent::Notice {
-                        text: format!(
-                            "Added {}. Tidemail downloads the last 6 months of mail. \
-                             This can take a while for a big mailbox. It runs while \
-                             Tidemail is open or in the tray, and needs internet. For \
-                             older mail, open Accounts and sync (Ctrl+K).",
-                            account.email
-                        )
-                        .into(),
-                    });
+                    let text = signed_in(&account.email, before.contains(&account.id));
+                    cx.emit(StateEvent::Notice { text: text.into() });
                     this.reload_accounts(cx);
                 }
                 Err(e) => cx.emit(StateEvent::ActionFailed {
@@ -84,6 +78,7 @@ impl AppState {
     /// account stays, read-only, with its mail and drafts; else the account,
     /// its local mail and its downloaded attachments go too.
     pub fn sign_out(&mut self, account_id: i64, keep_mail: bool, cx: &mut Context<Self>) {
+        self.activity.drop_account(account_id);
         let engine = self.engine.clone();
         cx.spawn(async move |this, cx| {
             let result = engine.sign_out(account_id, keep_mail).await;
@@ -113,6 +108,18 @@ impl AppState {
     pub(super) fn reload_accounts(&mut self, cx: &mut Context<Self>) {
         self.on_data_changed(Vec::new(), Vec::new(), cx);
     }
+}
+
+/// `again`: Tidemail has the mail of this account.
+fn signed_in(email: &str, again: bool) -> String {
+    if again {
+        return format!("Signed in to {email} again.");
+    }
+    format!(
+        "Added {email}. Tidemail downloads the last 6 months of mail. This can take a \
+         while for a big mailbox. It runs while Tidemail is open or in the tray, and needs \
+         internet. For older mail, open Accounts and sync (Ctrl+K)."
+    )
 }
 
 #[cfg(test)]
@@ -145,5 +152,13 @@ mod tests {
         assert!(state.needs_sign_in(&out));
         assert!(state.needs_sign_in(&refused));
         assert!(!state.needs_sign_in(&fine));
+    }
+
+    #[test]
+    fn only_a_new_account_is_told_about_the_download() {
+        let new = super::signed_in("a@example.com", false);
+        assert!(new.contains("downloads the last 6 months"));
+        let again = super::signed_in("a@example.com", true);
+        assert_eq!(again, "Signed in to a@example.com again.");
     }
 }

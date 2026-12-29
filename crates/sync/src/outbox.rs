@@ -14,7 +14,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tidemail_db::rusqlite::{params, Connection, OptionalExtension};
-use tidemail_db::types::{BodyState, FailedSend, MessageHeaders, OutgoingMail, SendTicket};
+use tidemail_db::types::{
+    BodyState, FailedSend, MessageHeaders, OutgoingMail, RunningSend, SendTicket,
+};
 use tidemail_db::write::{self, NewMessage};
 use tidemail_gmail::compose::{field_text, parse_addresses, Mailbox, PlainMessage};
 use tidemail_search::fts::{self, FtsRow};
@@ -217,32 +219,60 @@ pub(crate) fn build(conn: &Connection, mail: &OutgoingMail, now: i64) -> Result<
     })
 }
 
-/// `pending, queued_offline, next send, failed` for `SyncStatus`.
-pub fn status(conn: &Connection) -> Result<(u32, u32, Option<i64>, Vec<FailedSend>)> {
-    let (pending, offline, next): (u32, u32, Option<i64>) = conn
-        .prepare_cached(
-            "SELECT count(*), COALESCE(sum(offline), 0), min(next_attempt_at) \
-             FROM outbox WHERE failed = 0",
-        )?
-        .query_row([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-    let failed = conn
-        .prepare_cached(
-            "SELECT id, mail_json, COALESCE(last_error, '') FROM outbox WHERE failed = 1 ORDER BY id",
-        )?
-        .query_map([], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get(2)?))
-        })?
-        .collect::<std::result::Result<Vec<_>, _>>()?
-        .into_iter()
-        .map(|(id, json, error)| FailedSend {
+/// The messages in the queue, for `SyncStatus`. `uploading`: outbox id and
+/// percent of the one that goes out now.
+pub fn running(conn: &Connection, uploading: Option<(i64, u8)>) -> Result<Vec<RunningSend>> {
+    let mut st = conn.prepare_cached(
+        "SELECT id, account_id, mail_json, next_attempt_at, last_error IS NOT NULL, \
+         attempts = 0 AND maybe_sent_draft IS NULL \
+         FROM outbox WHERE failed = 0 ORDER BY next_attempt_at, id",
+    )?;
+    let mut rows = st.query([])?;
+    let mut out = Vec::new();
+    while let Some(r) = rows.next()? {
+        let id = r.get(0)?;
+        let mail: OutgoingMail = serde_json::from_str(&r.get::<_, String>(2)?)?;
+        out.push(RunningSend {
             id,
-            subject: serde_json::from_str::<OutgoingMail>(&json)
-                .map(|m| m.subject)
-                .unwrap_or_default(),
-            error,
-        })
-        .collect();
-    Ok((pending, offline, next, failed))
+            account_id: r.get(1)?,
+            to: recipients(&mail),
+            subject: mail.subject,
+            due: r.get(3)?,
+            retrying: r.get(4)?,
+            can_undo: r.get(5)?,
+            percent: uploading.filter(|(of, _)| *of == id).map(|(_, percent)| percent),
+        });
+    }
+    Ok(out)
+}
+
+/// Names, else addresses, of everyone who gets `mail`.
+fn recipients(mail: &OutgoingMail) -> String {
+    [&mail.to, &mail.cc, &mail.bcc]
+        .into_iter()
+        .flat_map(|field| parse_addresses(field).unwrap_or_default())
+        .map(|m| if m.name.is_empty() { m.email } else { m.name })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+pub fn failed(conn: &Connection) -> Result<Vec<FailedSend>> {
+    let mut st = conn.prepare_cached(
+        "SELECT id, mail_json, COALESCE(last_error, ''), maybe_sent_draft IS NOT NULL \
+         FROM outbox WHERE failed = 1 ORDER BY id",
+    )?;
+    let mut rows = st.query([])?;
+    let mut out = Vec::new();
+    while let Some(r) = rows.next()? {
+        let mail: OutgoingMail = serde_json::from_str(&r.get::<_, String>(1)?)?;
+        out.push(FailedSend {
+            id: r.get(0)?,
+            subject: mail.subject,
+            error: r.get(2)?,
+            maybe_sent: r.get(3)?,
+        });
+    }
+    Ok(out)
 }
 
 /// Send `raw` as the Gmail draft of outbox row `id` (made here if it has none).
@@ -500,8 +530,13 @@ impl Inner {
         Ok(row)
     }
 
-    /// Run `send`; `percent` goes into the status while it runs.
-    async fn with_progress<T>(&self, percent: &AtomicU8, send: impl Future<Output = T>) -> T {
+    /// Run `send` of message `id`; `percent` goes into the status while it runs.
+    async fn with_progress<T>(
+        &self,
+        id: i64,
+        percent: &AtomicU8,
+        send: impl Future<Output = T>,
+    ) -> T {
         let mut send = std::pin::pin!(send);
         let mut tick = tokio::time::interval(PROGRESS);
         loop {
@@ -509,7 +544,7 @@ impl Inner {
                 // The first tick is at once: the status says 0 % right away.
                 biased;
                 _ = tick.tick() => {
-                    let now = Some(percent.load(Ordering::Relaxed).min(99));
+                    let now = Some((id, percent.load(Ordering::Relaxed).min(99)));
                     let before = std::mem::replace(&mut *self.send_percent.lock().expect("lock"), now);
                     if before != now {
                         self.notifier.status_changed(self.status());
@@ -551,7 +586,7 @@ impl Inner {
                 let percent = Arc::default();
                 let send =
                     send_through_draft(db, id, &*api, &raw, gmail_thread.as_deref(), &percent);
-                self.with_progress(&percent, send).await?
+                self.with_progress(id, &percent, send).await?
             }
             Err(e) => Err(e),
         };

@@ -230,8 +230,9 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
         )
         .child(
             div()
-                .px_4()
-                .py_3()
+                .flex_none()
+                .m_2()
+                .h(ui::rem(28.))
                 .child(crate::features::status::line(state, cx)),
         )
 }

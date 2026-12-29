@@ -12,6 +12,7 @@ use crate::{
     actions::{
         Archive, Forward, PickLabel, PickMove, PickProject, Reply, ReplyAll, ToggleStar, Trash,
     },
+    features::status::Download,
     fonts::Fonts,
     format,
     theme::{colors, CHIP_ALPHA},
@@ -305,6 +306,8 @@ impl Reader {
             .is_some_and(|b| b.remote_images && !b.body.as_ref().is_some_and(|b| b.load_images));
         let email = m.from_email.clone();
         let attachments: Vec<_> = m.attachments.iter().filter(|a| !a.is_inline).collect();
+        let downloads = self.state.read(cx).downloads.iter();
+        let downloads = downloads.filter(|d| m.attachments.iter().any(|a| a.id == d.id));
         div()
             .flex_none()
             .pt_3()
@@ -410,22 +413,28 @@ impl Reader {
                         .children(attachments.into_iter().map(|a| self.attachment(a, cx))),
                 )
             })
-            .when_some(self.notice.clone(), |d, n| {
-                d.child(
-                    div()
-                        .debug_selector(|| "notice".into())
-                        .text_size(ui::rem(ui::TEXT_SM))
-                        .text_color(c.muted_fg)
-                        .child(n),
-                )
-            })
+            .children(downloads.map(|d| {
+                div()
+                    .debug_selector(|| "download".into())
+                    .text_size(ui::rem(ui::TEXT_SM))
+                    .text_color(c.muted_fg)
+                    .child(page::download_text(d))
+            }))
     }
 
     /// Card of an attachment of the open message; click downloads and opens it.
     fn attachment(&self, a: &Attachment, cx: &Context<Self>) -> impl IntoElement {
         let c = colors(cx);
-        let (id, name, size) = (a.id, a.filename.clone(), a.size);
-        let full_name = SharedString::from(name.clone());
+        let id = a.id;
+        let full_name = SharedString::from(a.filename.clone());
+        let thread = self.thread.as_ref();
+        let download = Download {
+            id,
+            name: a.filename.clone(),
+            subject: thread.map(|t| t.thread.subject.clone()).unwrap_or_default(),
+            size: a.size,
+            received: 0,
+        };
         div()
             .id(("att", id as usize))
             .debug_selector(|| format!("attachment-{id}"))
@@ -443,7 +452,7 @@ impl Reader {
             // The card can cut a long name.
             .tooltip(move |window, cx| Tooltip::new(full_name.clone()).build(window, cx))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.open_attachment(id, name.clone(), size, cx)
+                this.state.update(cx, |s, cx| s.download(download.clone(), cx))
             }))
             .child(
                 div()
@@ -477,7 +486,7 @@ impl Reader {
                         div()
                             .text_size(ui::rem(ui::TEXT_XS))
                             .text_color(c.muted_fg)
-                            .child(page::size(a.size)),
+                            .child(format::file_size(a.size)),
                     ),
             )
     }

@@ -438,6 +438,8 @@ pub struct FailedSend {
     pub id: i64,
     pub subject: String,
     pub error: String,
+    /// Gmail may have it: it can be tried again, but not edited.
+    pub maybe_sent: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -550,6 +552,8 @@ pub struct AccountSync {
     pub bodies_left: u32,
     /// Next poll, or the next try after an error (epoch ms).
     pub next_check_at: Option<i64>,
+    /// First sync error since the last good poll (epoch ms).
+    pub failing_since: Option<i64>,
     /// Last sync error since the start of the app.
     pub last_error: Option<SyncError>,
 }
@@ -572,11 +576,56 @@ pub struct Backfill {
     pub older: bool,
 }
 
+/// One request of the user (or of a rule) that Gmail does not have yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunningAction {
+    /// Epoch ms. No two requests share it.
+    pub created_at: i64,
+    pub kind: ActionKind,
+    /// `None`: threads of more than one account.
+    pub account_id: Option<i64>,
+    /// Threads that are left to do.
+    pub threads: u32,
+    /// Of the first of them.
+    pub subject: String,
+    /// End of the undo window, or the next try (epoch ms).
+    pub due: i64,
+    /// A try failed (offline, or an error that can pass).
+    pub retrying: bool,
+    /// For `undo_action`, while Gmail has none of the threads.
+    pub undo_ids: Vec<i64>,
+}
+
+/// A message on its way to Gmail.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunningSend {
+    /// `outbox` row id.
+    pub id: i64,
+    pub account_id: i64,
+    pub subject: String,
+    /// Names, else addresses.
+    pub to: String,
+    /// End of the undo window, or the next try (epoch ms).
+    pub due: i64,
+    /// A try failed (offline, or an error that can pass).
+    pub retrying: bool,
+    /// `cancel_send` can take it back.
+    pub can_undo: bool,
+    /// 0..=99 while it uploads.
+    pub percent: Option<u8>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FailedAction {
     pub id: i64,
+    /// Of its request: the failed threads of one request share it.
+    pub created_at: i64,
+    pub account_id: i64,
     pub thread_id: i64,
+    pub subject: String,
     pub kind: ActionKind,
     pub error: String,
 }
@@ -585,20 +634,12 @@ pub struct FailedAction {
 #[serde(rename_all = "camelCase")]
 pub struct SyncStatus {
     pub accounts: Vec<AccountSync>,
-    pub pending_actions: u32,
+    /// No signed-in account has a connection (epoch ms).
+    pub offline_since: Option<i64>,
+    /// Oldest first.
+    pub actions: Vec<RunningAction>,
     pub failed_actions: Vec<FailedAction>,
-    /// Messages in the send queue (not failed), including the undo window.
-    #[serde(default)]
-    pub pending_sends: u32,
-    /// Of `pending_sends`: waiting for a connection or sign-in.
-    #[serde(default)]
-    pub queued_offline: u32,
-    /// Next send (epoch ms): the end of the undo window, or a retry.
-    #[serde(default)]
-    pub next_send_at: Option<i64>,
-    /// 0..=99 while a message uploads.
-    #[serde(default)]
-    pub send_percent: Option<u8>,
-    #[serde(default)]
+    /// Next one first.
+    pub sends: Vec<RunningSend>,
     pub failed_sends: Vec<FailedSend>,
 }

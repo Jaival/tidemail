@@ -5,7 +5,7 @@ use tidemail_db::types::{OutgoingMail, ReplyKind};
 use tidemail_sync::Engine;
 
 use super::{AppState, StateEvent};
-use crate::format;
+use crate::{features::status::Key, format};
 
 impl AppState {
     /// Compose opened (`Some`; with a thread when it is inline under it) or
@@ -77,25 +77,33 @@ impl AppState {
     /// Take a queued message back (Undo send, or Edit after a failure) and
     /// open it in compose.
     pub fn take_back_send(&mut self, outbox_id: i64, cx: &mut Context<Self>) {
+        self.activity.drop_job(Key::Send(outbox_id));
         let engine = self.engine.clone();
         let task = cx.background_spawn(async move { engine.cancel_send(outbox_id) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
-            let _ = this.update(cx, |_, cx| match result {
-                Ok(Some(mail)) => cx.emit(StateEvent::ReopenCompose(Box::new(mail))),
-                Ok(None) => cx.emit(StateEvent::Notice {
-                    text: "Too late to undo: the message is on its way".into(),
-                }),
-                Err(e) => cx.emit(StateEvent::ActionFailed {
-                    text: format!("Cannot take the message back. {}", format::user_error(&e)).into(),
-                }),
+            let _ = this.update(cx, |this, cx| {
+                if !matches!(result, Ok(Some(_))) {
+                    this.activity.keep_job(Key::Send(outbox_id));
+                }
+                match result {
+                    Ok(Some(mail)) => cx.emit(StateEvent::ReopenCompose(Box::new(mail))),
+                    Ok(None) => cx.emit(StateEvent::Notice {
+                        text: "Too late to undo: the message is on its way".into(),
+                    }),
+                    Err(e) => cx.emit(StateEvent::ActionFailed {
+                        text: format!("Cannot take the message back. {}", format::user_error(&e))
+                            .into(),
+                    }),
+                }
             });
         })
         .detach();
     }
 
-    /// Run a draft write on the background executor; errors become a toast.
-    pub(super) fn draft_write(
+    /// Run a write of the engine on the background executor; errors become a
+    /// toast.
+    pub(super) fn engine_write(
         &self,
         what: &'static str,
         cx: &mut Context<Self>,
@@ -117,12 +125,12 @@ impl AppState {
 
     /// Save compose's fields as its draft (`mail.draft_key`, `draft_rev`).
     pub fn save_draft(&mut self, mail: OutgoingMail, cx: &mut Context<Self>) {
-        self.draft_write("Saving the draft", cx, move |e| e.save_draft(&mail));
+        self.engine_write("Saving the draft", cx, move |e| e.save_draft(&mail));
     }
 
     /// Delete a draft at once (compose emptied and closed).
     pub fn delete_draft(&mut self, key: String, cx: &mut Context<Self>) {
-        self.draft_write("Deleting the draft", cx, move |e| e.delete_draft(&key));
+        self.engine_write("Deleting the draft", cx, move |e| e.delete_draft(&key));
     }
 
     /// Discard a draft with an undo toast; `reopen` puts it back in compose

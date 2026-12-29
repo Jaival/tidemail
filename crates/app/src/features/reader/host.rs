@@ -59,6 +59,8 @@ pub struct Built {
     pub loaded_tx: LoadedTx,
     pub loaded: Loaded,
     pub menus: MenuRequests,
+    /// Clicks in the page. GPUI does not see them.
+    pub clicks: UnboundedReceiver<()>,
 }
 
 pub fn build(
@@ -162,10 +164,12 @@ pub fn build(
     // WebView2 takes focus again after it returns (checked by screenshot), so
     // a zero-delay thread timer does it once the click is handled.
     FOCUS_PARENT.set(parent);
+    let (click_tx, clicks) = unbounded();
     let mut token = 0i64;
     unsafe {
         let handler = FocusChangedEventHandler::create(Box::new(move |_, _| {
             SetTimer(std::ptr::null_mut(), 0, 0, Some(refocus));
+            let _ = click_tx.unbounded_send(());
             Ok(())
         }));
         webview.controller().add_GotFocus(&handler, &mut token)?;
@@ -180,6 +184,7 @@ pub fn build(
         loaded_tx: swapped,
         loaded,
         menus,
+        clicks,
     })
 }
 
