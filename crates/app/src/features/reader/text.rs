@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 
 use super::quote::{self, Quote};
-use crate::{actions::READER_TEXT, ui};
+use crate::{actions::READER_TEXT, motion, ui};
 
 /// The editor's padding above and below the text, in px, and its line height.
 const EDITOR_PAD: f32 = 8.0;
@@ -29,6 +29,14 @@ pub struct TextBody {
     text: String,
     quote: Option<Quote>,
     quote_open: bool,
+    /// Height of the text on screen before the quote opened or closed: the
+    /// new height is reached from there.
+    folded_from: Pixels,
+    /// Counts the times the quote opened or closed without motion: the motion
+    /// starts new from there.
+    still: usize,
+    /// How far the quote is open in this frame, 0 to 1.
+    pub unfolded: f32,
     /// Words of the running search, lowercase.
     words: Vec<String>,
     /// Height of a line and of the room for text and button, as last drawn.
@@ -54,6 +62,9 @@ impl TextBody {
             text: String::new(),
             quote: None,
             quote_open: false,
+            folded_from: px(0.),
+            still: 0,
+            unfolded: 0.,
             words: Vec::new(),
             line: Cell::default(),
             room: Rc::default(),
@@ -70,6 +81,7 @@ impl TextBody {
         self.text = text.to_string();
         self.quote = quote::trailing(text);
         self.quote_open = self.hit_in_quote();
+        self.still += 1;
         self.show(window, cx);
         self.scroll_to(px(0.), cx);
     }
@@ -83,6 +95,8 @@ impl TextBody {
         self.words = words;
         if !self.quote_open && self.hit_in_quote() {
             self.toggle_quote(window, cx);
+            // Nothing moves while the user types.
+            self.still += 1;
         }
     }
 
@@ -102,15 +116,21 @@ impl TextBody {
     /// the quote would open out of sight or leave a blank page when it closes.
     pub fn toggle_quote(&mut self, window: &mut Window, cx: &mut App) {
         let above = self.height(cx);
+        let room = self.room.get() - ui::rem(QUOTE_BUTTON).to_pixels(window.rem_size());
+        self.folded_from = above.min(room);
         // A new value starts at the top.
         let mut top = self.top(cx);
         self.quote_open = !self.quote_open;
         self.show(window, cx);
-        let room = self.room.get() - ui::rem(QUOTE_BUTTON).to_pixels(window.rem_size());
         if self.quote_open {
             top = top.min(room / 2. - above);
         }
         self.scroll_to(top.max(room - self.height(cx)).min(px(0.)), cx);
+    }
+
+    /// Move the quote on. Call it in each frame, before [`Self::element`].
+    pub fn unfold(&mut self, window: &mut Window, cx: &mut App) {
+        self.unfolded = motion::quote(self.still, self.quote_open, window, cx);
     }
 
     /// Height of all lines of the text on screen.
@@ -175,7 +195,15 @@ impl TextBody {
                     }
                 },
             );
-            (text.h(self.height(cx)), page.child(measure.absolute().size_full()))
+            // The quote goes at once when it closes; the button follows.
+            let left = (f32::from(u8::from(self.quote_open)) - self.unfolded).abs();
+            let mut height = self.height(cx);
+            if left > 0. {
+                let room = self.room.get() - ui::rem(QUOTE_BUTTON).to_pixels(window.rem_size());
+                height = height.min(room);
+                height += (self.folded_from - height) * left;
+            }
+            (text.h(height), page.child(measure.absolute().size_full()))
         };
         page.child(text.child(
             Editor::new(&self.editor)
@@ -199,7 +227,7 @@ impl TextBody {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, rc::Rc};
+    use std::{cell::RefCell, rc::Rc, time::Duration};
 
     use gpui_kit::{
         black, size, ClipboardItem, Context, FocusHandle, KeyContext, Render, Subscription,
@@ -223,6 +251,7 @@ mod tests {
 
     impl Render for Harness {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.body.unfold(window, cx);
             let button = self
                 .body
                 .quote()
@@ -265,6 +294,7 @@ mod tests {
     fn harness(cx: &mut TestAppContext) -> (Entity<Harness>, &mut VisualTestContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
             actions::bind_keys(cx);
         });
         let (view, cx) = cx.add_window_view(|window, cx| Harness {
@@ -416,6 +446,40 @@ mod tests {
         toggle(&view, cx);
         let last = line(own.len() - 2, cx).expect("last line drawn");
         assert!((last.bottom() + px(EDITOR_PAD) - body.bottom()).abs() < px(0.1), "{last:?}");
+    }
+
+    #[gpui_kit::test]
+    fn the_button_glides_when_the_quote_opens_and_closes(cx: &mut TestAppContext) {
+        let (view, cx) = harness(cx);
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        set(&view, 1, REPLY, cx);
+        let height = |cx: &mut VisualTestContext| {
+            cx.debug_bounds("text-body").expect("body drawn").size.height
+        };
+        let frame = |ms: u64, cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_millis(ms));
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        };
+        let closed = height(cx);
+        toggle(&view, cx);
+        assert!((height(cx) - closed).abs() < px(1.));
+        frame(40, cx);
+        let half = height(cx);
+        frame(160, cx);
+        let open = height(cx);
+        assert!(closed < half && half < open, "{closed} {half} {open}");
+        toggle(&view, cx);
+        assert!((height(cx) - open).abs() < px(1.));
+        frame(200, cx);
+        assert_eq!(height(cx), closed);
+        // A search opens it at once: nothing moves while the user types.
+        view.update_in(cx, |h, window, cx| {
+            h.body.search(vec!["harbour".into()], window, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!((height(cx), view.read_with(cx, |h, _| h.body.unfolded)), (open, 1.));
     }
 
     #[gpui_kit::test]

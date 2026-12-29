@@ -34,12 +34,13 @@ use crate::{
         search::{Results, Search, SearchEvent},
         status::{self, ActivityPanel, Fix},
     },
-    format,
+    format, motion,
     preset::{NavStyle, ReaderPlacement},
     state::{AppState, Nav, Overlay, StateEvent},
     theme::colors,
     ui,
 };
+use sidebar::Sections;
 
 /// List width from which "Mark all read" and "Archive all" fit beside the
 /// inbox tabs.
@@ -88,7 +89,11 @@ pub struct Shell {
     /// While it is open (`AppState::activity_open`). Overlays draw over it.
     activity: Option<Entity<ActivityPanel>>,
     toast: Option<Toast>,
+    /// Its number: each toast comes with its own motion.
+    toast_number: usize,
     toast_timer: Option<Task<()>>,
+    /// The last toast while it fades; the task takes it away.
+    leaving: Option<(Toast, Task<()>)>,
     /// Compose form: a new message in the reader's place, a reply / forward
     /// inline at the bottom of the reader.
     compose: Option<(Entity<Compose>, Subscription)>,
@@ -215,7 +220,9 @@ impl Shell {
             open: None,
             activity: None,
             toast: None,
+            toast_number: 0,
             toast_timer: None,
+            leaving: None,
             compose: None,
             compose_focus: None,
             _subscriptions: vec![sub, leave, lost, observe],
@@ -264,6 +271,8 @@ impl Shell {
     fn show_toast(&mut self, toast: Toast, window: &mut Window, cx: &mut Context<Self>) {
         let (lifetime, has_undo) = (toast.lifetime(), toast.undo.is_some());
         self.toast = Some(toast);
+        self.toast_number += 1;
+        self.leaving = None;
         self.toast_timer = Some(cx.spawn_in(window, async move |this, cx| {
             let executor = cx.background_executor().clone();
             let active = || {
@@ -271,21 +280,34 @@ impl Shell {
                     .unwrap_or(true)
             };
             palette::toast::expire(lifetime, has_undo, executor, active).await;
-            let _ = this.update(cx, |this, cx| this.close_toast(cx));
+            let _ = this.update(cx, |this, cx| {
+                this.close_toast(cx);
+            });
         }));
         cx.notify();
     }
 
-    fn close_toast(&mut self, cx: &mut Context<Self>) {
-        self.toast = None;
+    /// Take the toast away. One that was on screen fades out.
+    fn close_toast(&mut self, cx: &mut Context<Self>) -> Option<Toast> {
+        let toast = self.toast.take()?;
         self.toast_timer = None;
+        if !cx.reduce_motion() && !self.in_activity(&toast, cx) {
+            let gone = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(motion::TOAST_OUT).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.leaving = None;
+                    cx.notify();
+                });
+            });
+            self.leaving = Some((toast.clone(), gone));
+        }
         cx.notify();
+        Some(toast)
     }
 
     /// The second button of the current toast.
     fn accept_offer(&mut self, cx: &mut Context<Self>) {
-        if let Some(offer) = self.toast.take().and_then(|t| t.offer) {
-            self.toast_timer = None;
+        if let Some(offer) = self.close_toast(cx).and_then(|t| t.offer) {
             match offer {
                 Offer::Rule(rule) => self
                     .state
@@ -294,7 +316,6 @@ impl Shell {
                     let _ = tidemail_gmail::open_in_browser(GUIDE_URL);
                 }
             }
-            cx.notify();
         }
     }
 
@@ -302,16 +323,14 @@ impl Shell {
     fn undo(&mut self, cx: &mut Context<Self>) {
         if let Some(Toast {
             undo: Some(undo), ..
-        }) = self.toast.take()
+        }) = self.close_toast(cx)
         {
-            self.toast_timer = None;
             self.state.update(cx, |s, cx| match undo {
                 Undo::Actions(ids) => s.undo(ids, cx),
                 Undo::Send(id) => s.take_back_send(id, cx),
                 Undo::Draft { key, reopen } => s.restore_draft(key, reopen, cx),
                 Undo::Group { pattern, before } => s.set_group(pattern, before, false, cx),
             });
-            cx.notify();
         }
     }
 
@@ -561,6 +580,7 @@ impl Render for Shell {
             .compose
             .as_ref()
             .is_some_and(|(c, _)| c.read(cx).focused(window, cx));
+        let sections = Sections::sample(&self.state, window, cx);
         let c = colors(cx);
         let theme = cx.theme();
         let spec = self.state.read(cx).spec();
@@ -746,13 +766,12 @@ impl Render for Shell {
                 this.act(|_| (ActionKind::Trash, "Moved to Trash"), cx)
             }))
             .on_action(cx.listener(|this, _: &ToggleStar, _, cx| {
-                this.act(
-                    |r| match r.is_starred {
-                        true => (ActionKind::Unstar, "Unstarred"),
-                        false => (ActionKind::Star, "Starred"),
-                    },
-                    cx,
-                )
+                match this.current_row(cx) {
+                    Some(row) if !row.is_starred => {
+                        this.state.update(cx, |s, cx| s.star(row.id, cx))
+                    }
+                    _ => this.act(|_| (ActionKind::Unstar, "Unstarred"), cx),
+                }
             }))
             .on_action(cx.listener(|this, _: &ToggleRead, _, cx| {
                 this.act(
@@ -771,7 +790,7 @@ impl Render for Shell {
             }))
             .relative()
             .child(self.title_bar(window, cx))
-            .child(self.body(window, cx))
+            .child(self.body(&sections, window, cx))
             .when(spec.hint_bar, |d| d.child(self.hint_bar(cx)))
             .children(self.activity.clone())
             .when_some(self.open.as_ref(), |d, open| d.child(open.view()))
@@ -795,16 +814,29 @@ impl Shell {
         s.activity_open && toast.offer.is_none() && fixes.any(|fix| same_undo(fix, toast))
     }
 
-    fn toast_content(&self, stacked: bool, cx: &Context<Self>) -> Option<Div> {
-        let toast = self.toast.as_ref().filter(|t| !self.in_activity(t, cx))?;
-        Some(palette::toast::content(
+    /// The toast, or the last one while it fades. `place` puts it on its card.
+    fn toast_view(
+        &self,
+        stacked: bool,
+        place: impl FnOnce(Div) -> Div,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let shown = self.toast.as_ref().filter(|t| !self.in_activity(t, cx));
+        let toast = shown.or(self.leaving.as_ref().map(|(t, _)| t))?;
+        let view = place(palette::toast::content(
             toast,
             stacked,
             cx.listener(|this, _, _, cx| this.accept_offer(cx)),
             cx.listener(|this, _, _, cx| this.undo(cx)),
-            cx.listener(|this, _, _, cx| this.close_toast(cx)),
+            cx.listener(|this, _, _, cx| {
+                this.close_toast(cx);
+            }),
             cx,
-        ))
+        ));
+        Some(match shown {
+            Some(_) => motion::toast_in(self.toast_number, view).into_any_element(),
+            None => motion::toast_out(self.toast_number, view).into_any_element(),
+        })
     }
 
     fn title_bar(&self, window: &Window, cx: &App) -> impl IntoElement {
@@ -919,13 +951,17 @@ impl Shell {
             })
     }
 
-    fn body(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+    fn body(&self, sections: &Sections, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let s = self.state.read(cx);
         let spec = s.spec();
         let c = colors(cx);
         let searching = self.search.read(cx).active;
         let clear = self.clear_group(cx).map(|group| calm::render(group, &self.state, cx));
         let sheet = |view: AnyElement| ui::sheet(c).debug_selector(|| "sheet".into()).child(view);
+        let card = |toast: Div| {
+            let card = palette::toast::card(toast, cx);
+            div().absolute().bottom_3().left_3().right_3().child(card)
+        };
         let row = div().flex_1().min_h_0().flex();
         if spec.reader == ReaderPlacement::Replace {
             // Command: one pane; the reader replaces the list while reading.
@@ -954,7 +990,7 @@ impl Shell {
             s.settings.text_scale(),
         );
         row.when(spec.nav == NavStyle::Sidebar, |d| {
-            d.child(sidebar::render(&self.state, cx))
+            d.child(sidebar::render(&self.state, sections, cx))
         })
         .child(
             div()
@@ -977,18 +1013,9 @@ impl Shell {
                             // The sheet says it.
                             (false, Some(_)) => d,
                         })
-                        .when_some(self.toast_content(true, cx), |d, t| {
-                            // Over Activity too, but not over an overlay: that
-                            // comes later.
-                            d.child(deferred(
-                                div()
-                                    .absolute()
-                                    .bottom_3()
-                                    .left_3()
-                                    .right_3()
-                                    .child(palette::toast::card(t, cx)),
-                            ))
-                        }),
+                        // Over Activity too, but not over an overlay: that
+                        // comes later.
+                        .children(self.toast_view(true, card, cx).map(deferred)),
                 ),
         )
         .child(
@@ -1050,7 +1077,7 @@ impl Shell {
         };
         // The open form handles its keys, also while focus is elsewhere.
         let target = self.compose().map_or(self.focus.clone(), |f| f.focus_handle(cx));
-        let toast = self.toast_content(false, cx);
+        let toast = self.toast_view(false, |toast| toast, cx);
         let toasting = toast.is_some();
         div()
             .h(ui::rem(30.))

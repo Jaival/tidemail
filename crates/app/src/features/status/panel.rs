@@ -14,6 +14,7 @@ use super::{
 };
 use crate::{
     format::{self, plural, until},
+    motion,
     preset::ReaderPlacement,
     state::{AppState, StateEvent},
     theme::{colors, Colors},
@@ -505,7 +506,7 @@ impl Render for ActivityPanel {
                     this.state.update(cx, |s, cx| s.close_activity(cx));
                 }),
             )
-            .child(panel)
+            .child(motion::panel_in(panel))
     }
 }
 

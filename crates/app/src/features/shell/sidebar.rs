@@ -7,10 +7,14 @@ use super::nav::{self, Item};
 use crate::{
     actions::ComposeNew,
     features::palette,
+    motion,
     state::{AppState, Nav, Section},
     theme::{colors, Colors},
     ui,
 };
+
+/// Height of a row, in px at 100 %.
+const ROW: f32 = 28.;
 
 fn row(item: Item, sub: bool, state: &Entity<AppState>, cx: &App) -> Stateful<Div> {
     let c = colors(cx);
@@ -29,11 +33,13 @@ fn row(item: Item, sub: bool, state: &Entity<AppState>, cx: &App) -> Stateful<Di
     };
     let nav = item.nav;
     div()
-        .id(id)
+        .debug_selector(|| id.to_string())
+        .id(id.clone())
         .flex()
         .items_center()
         .gap_2()
-        .h(ui::rem(28.))
+        .flex_none()
+        .h(ui::rem(ROW))
         .px_2()
         .when(sub, |d| d.pl(ui::rem(26.)))
         .rounded(px(ui::RADIUS))
@@ -124,21 +130,17 @@ fn compose_button(c: &Colors) -> impl IntoElement {
         .on_click(|_, window, cx| window.dispatch_action(Box::new(ComposeNew), cx))
 }
 
-/// Section heading with a chevron; a click collapses or expands the section.
+/// Section heading with a chevron; a click collapses or expands the section,
+/// which is `open` from 0 to 1.
 fn heading(
     text: &'static str,
     section: Section,
-    collapsed: bool,
+    open: f32,
     state: &Entity<AppState>,
     cx: &App,
 ) -> impl IntoElement {
     let c = colors(cx);
     let state = state.clone();
-    let chevron = if collapsed {
-        "icons/tide-chevron-right.svg"
-    } else {
-        "icons/tide-chevron-down.svg"
-    };
     div()
         .id(text)
         .flex()
@@ -148,18 +150,61 @@ fn heading(
         .cursor_pointer()
         .hover(|d| d.bg(c.hover))
         .child(ui::heading(text, cx))
-        .child(div().pr_2().pt_2().child(ui::icon(chevron, 14., c.muted_fg)))
+        .child(div().pr_2().pt_2().child(ui::chevron(open, 14., c.muted_fg)))
         .on_click(move |_, _, cx| state.update(cx, |s, cx| s.toggle_section(section, cx)))
 }
 
-pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
+/// The rows of a section that is `open` from 0 to 1. Those marked `true` stay
+/// when it is closed; the runs of rows between them fold.
+fn section(rows: Vec<(Stateful<Div>, bool)>, open: f32, scale: f32) -> Vec<AnyElement> {
+    if open == 1. {
+        return rows.into_iter().map(|(row, _)| row.into_any_element()).collect();
+    }
+    let mut out = Vec::new();
+    let mut rows = rows.into_iter().peekable();
+    while let Some((row, stays)) = rows.next() {
+        if stays {
+            out.push(row.into_any_element());
+            continue;
+        }
+        let mut run = vec![row];
+        while let Some((row, _)) = rows.next_if(|(_, stays)| !stays) {
+            run.push(row);
+        }
+        let gaps = run.len() as f32 - 1.;
+        let height = run.len() as f32 * ROW * scale + gaps;
+        if open > 0. {
+            let fold = div().flex().flex_col().gap_px().overflow_hidden().h(px(height * open));
+            out.push(fold.children(run).into_any_element());
+        }
+    }
+    out
+}
+
+/// How far Accounts, Projects and Labels are open, 0 to 1.
+pub struct Sections {
+    accounts: f32,
+    projects: f32,
+    labels: f32,
+}
+
+impl Sections {
+    pub fn sample(state: &Entity<AppState>, window: &mut Window, cx: &mut App) -> Self {
+        let s = &state.read(cx).settings;
+        let (accounts, projects, labels) =
+            (!s.accounts_collapsed, !s.projects_collapsed, !s.labels_collapsed);
+        Self {
+            accounts: motion::section("accounts", accounts, window, cx),
+            projects: motion::section("projects", projects, window, cx),
+            labels: motion::section("labels", labels, window, cx),
+        }
+    }
+}
+
+pub fn render(state: &Entity<AppState>, open: &Sections, cx: &App) -> impl IntoElement {
     let c = colors(cx);
     let s = state.read(cx);
-    let (accounts_collapsed, projects_collapsed, labels_collapsed) = (
-        s.settings.accounts_collapsed,
-        s.settings.projects_collapsed,
-        s.settings.labels_collapsed,
-    );
+    let scale = s.settings.text_scale();
     let items = nav::items(s);
 
     let mut list = div().flex().flex_col().gap_px().px_2().pt_2();
@@ -167,50 +212,41 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> impl IntoElement {
         list = list.child(row(item, false, state, cx));
     }
     if !items.accounts.is_empty() {
-        list = list.child(heading("Accounts", Section::Accounts, accounts_collapsed, state, cx));
+        list = list.child(heading("Accounts", Section::Accounts, open.accounts, state, cx));
     }
+    let mut accounts = Vec::new();
     for a in items.accounts {
-        // Collapsed: only the account that holds the current view, and the
+        // Closed: only the account that holds the current view, and the
         // active row under it.
         let holds_active = a.item.active || a.sub.iter().any(|i| i.active);
-        if accounts_collapsed && !holds_active {
-            continue;
-        }
         let account = row(a.item, false, state, cx)
             .when(a.signed_out, |d| d.text_color(c.muted_fg))
             .when(a.needs_sign_in, |d| d.child(sign_in(state, cx)));
-        list = list.child(account);
+        accounts.push((account, holds_active));
         for item in a.sub {
-            if !accounts_collapsed || item.active {
-                list = list.child(row(item, true, state, cx));
-            }
+            let active = item.active;
+            accounts.push((row(item, true, state, cx), active));
         }
     }
-    let projects: Vec<_> = items.projects.into_iter().filter(|i| !i.hidden).collect();
-    if !projects.is_empty() {
-        list = list.child(heading("Projects", Section::Projects, projects_collapsed, state, cx));
-    }
-    for item in projects {
-        if !projects_collapsed || item.active {
-            let (nav, state) = (item.nav.clone(), state.clone());
-            list = list.child(row(item, false, &state, cx).on_mouse_down(
+    list = list.children(section(accounts, open.accounts, scale));
+    for (name, kind, items, open) in [
+        ("Projects", Section::Projects, items.projects, open.projects),
+        ("Labels", Section::Labels, items.labels, open.labels),
+    ] {
+        let mut items = items.into_iter().filter(|i| !i.hidden).peekable();
+        if items.peek().is_some() {
+            list = list.child(heading(name, kind, open, state, cx));
+        }
+        // Closed, only the active one is drawn: there can be hundreds.
+        let rows = items.filter(|i| open > 0. || i.active).map(|item| {
+            let (active, nav, state) = (item.active, item.nav.clone(), state.clone());
+            let row = row(item, false, &state, cx).on_mouse_down(
                 MouseButton::Right,
                 move |_, window, cx| nav_menu(&state, nav.clone(), window, cx),
-            ));
-        }
-    }
-    let labels: Vec<_> = items.labels.into_iter().filter(|i| !i.hidden).collect();
-    if !labels.is_empty() {
-        list = list.child(heading("Labels", Section::Labels, labels_collapsed, state, cx));
-    }
-    for item in labels {
-        if !labels_collapsed || item.active {
-            let (nav, state) = (item.nav.clone(), state.clone());
-            list = list.child(row(item, false, &state, cx).on_mouse_down(
-                MouseButton::Right,
-                move |_, window, cx| nav_menu(&state, nav.clone(), window, cx),
-            ));
-        }
+            );
+            (row, active)
+        });
+        list = list.children(section(rows.collect(), open, scale));
     }
 
     div()

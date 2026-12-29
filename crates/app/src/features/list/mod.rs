@@ -361,6 +361,7 @@ impl ThreadList {
             selected: state.selected == Some(row.id),
             account,
             project,
+            new_star: state.is_new_star(row.id),
             ..row::Row::of(row)
         };
         let id = row.id;

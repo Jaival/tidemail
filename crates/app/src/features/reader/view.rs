@@ -5,7 +5,7 @@ use std::path::Path;
 
 use gpui_kit::component::{tooltip::Tooltip, ActiveTheme};
 use gpui_kit::{prelude::FluentBuilder, *};
-use tidemail_db::types::{Attachment, DraftRow, MessageMeta, ProjectSuggestion, SendState, ThreadDetail};
+use tidemail_db::types::{Attachment, DraftRow, MessageMeta, ProjectSuggestion, SendState, ThreadDetail, ThreadRow};
 
 use super::{page, text::QUOTE_BUTTON, Reader, STRIP_INSET};
 use crate::{
@@ -14,7 +14,7 @@ use crate::{
     },
     features::status::Download,
     fonts::Fonts,
-    format,
+    format, motion,
     theme::{colors, CHIP_ALPHA},
     ui,
 };
@@ -40,12 +40,15 @@ fn file_type(name: &str) -> Option<String> {
 }
 
 impl Reader {
-    fn toolbar(&self, starred: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn toolbar(&self, thread: &ThreadRow, cx: &mut Context<Self>) -> impl IntoElement {
         let c = *colors(cx);
-        let (star, star_color) = if starred {
-            ("icons/tide-star-fill.svg", c.warning)
-        } else {
-            ("icons/tide-star.svg", c.muted_fg)
+        let star = |path, color| ui::icon(path, ui::ICON_BUTTON, color);
+        let star = match (thread.is_starred, self.state.read(cx).is_new_star(thread.id)) {
+            (false, _) => star("icons/tide-star.svg", c.muted_fg).into_any_element(),
+            (true, false) => star("icons/tide-star-fill.svg", c.warning).into_any_element(),
+            (true, true) => {
+                motion::star_on(star("icons/tide-star-fill.svg", c.warning)).into_any_element()
+            }
         };
         let (archive_icon, archive) = if self.state.read(cx).in_archive() {
             ("icons/tide-inbox.svg", "Move to Inbox  e")
@@ -54,10 +57,10 @@ impl Reader {
         };
         macro_rules! button {
             ($id:literal, $icon:expr, $tip:expr, $action:expr) => {
-                button!($id, $icon, c.muted_fg, $tip, $action)
+                button!(ui::icon_button($id, $icon, $tip, cx), $action)
             };
-            ($id:literal, $icon:expr, $color:expr, $tip:expr, $action:expr) => {
-                ui::icon_button_in($id, $icon, $color, $tip, cx).on_click(cx.listener(
+            ($button:expr, $action:expr) => {
+                $button.on_click(cx.listener(
                     |_, _: &ClickEvent, window, cx| window.dispatch_action(Box::new($action), cx),
                 ))
             };
@@ -96,7 +99,7 @@ impl Reader {
             .child(div().flex_1())
             .child(button!("archive", archive_icon, archive, Archive))
             .child(button!("trash", "icons/tide-trash.svg", "Trash  #", Trash))
-            .child(button!("star", star, star_color, "Star  s", ToggleStar))
+            .child(button!(ui::icon_button_of("star", star, "Star  s", cx), ToggleStar))
             .child(button!("label", "icons/tide-label.svg", "Label  l", PickLabel))
             .child(button!(
                 "move",
@@ -119,7 +122,7 @@ impl Reader {
             .flex()
             .flex_col()
             .gap(px(6.))
-            .child(self.toolbar(detail.thread.is_starred, cx))
+            .child(self.toolbar(&detail.thread, cx))
             .child(
                 div()
                     .line_clamp(2)
@@ -495,11 +498,7 @@ impl Reader {
     fn quote_button(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let c = colors(cx);
         let (quote, open) = self.text.quote()?;
-        let (icon, verb) = if open {
-            ("icons/tide-chevron-down.svg", "Hide")
-        } else {
-            ("icons/tide-chevron-right.svg", "Show")
-        };
+        let verb = if open { "Hide" } else { "Show" };
         let label = match &quote.name {
             Some(name) => format!("{verb} quote from {name}"),
             None => format!("{verb} quote"),
@@ -528,7 +527,7 @@ impl Reader {
                     this.text.toggle_quote(window, cx);
                     cx.notify();
                 }))
-                .child(ui::icon(icon, 13., c.muted_fg))
+                .child(ui::chevron(self.text.unfolded, 13., c.muted_fg))
                 .child(div().min_w_0().truncate().child(label))
                 .into_any_element(),
         )

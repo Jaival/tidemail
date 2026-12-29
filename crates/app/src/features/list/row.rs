@@ -13,7 +13,7 @@ use crate::{
         Archive, Forward, PickGroup, PickLabel, PickMove, PickProject, Reply, ReplyAll,
         ToggleRead, ToggleStar, Trash,
     },
-    format,
+    format, motion,
     preset::RowStyle,
     state::AppState,
     theme::{colors, Colors},
@@ -53,6 +53,8 @@ pub struct Row<'a> {
     pub messages: u32,
     pub unread: bool,
     pub starred: bool,
+    /// The user starred it a moment ago.
+    pub new_star: bool,
     /// A local draft answers the thread (or the row is one).
     pub draft: bool,
     /// Project name tag (hidden when viewing that project itself).
@@ -200,9 +202,14 @@ fn date(row: &Row, c: &Colors) -> Div {
         .child(format::list_date(row.date))
 }
 
-fn star(row: &Row, c: &Colors) -> Option<Svg> {
-    row.starred
-        .then(|| ui::icon("icons/tide-star-fill.svg", 13., c.warning))
+fn star(row: &Row, c: &Colors) -> Option<AnyElement> {
+    row.starred.then(|| {
+        let star = ui::icon("icons/tide-star-fill.svg", 13., c.warning);
+        match row.new_star {
+            true => motion::star_on(star).into_any_element(),
+            false => star.into_any_element(),
+        }
+    })
 }
 
 fn count(row: &Row, c: &Colors) -> Option<Div> {

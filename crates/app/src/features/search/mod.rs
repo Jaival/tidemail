@@ -275,6 +275,7 @@ impl Results {
                     snippet: &hit.snippet.text,
                     marks: &hit.snippet.marks,
                     project: hit.thread.project.as_deref(),
+                    new_star: state.is_new_star(hit.thread.id),
                     ..row::Row::of(&hit.thread)
                 };
                 let id = hit.thread.id;
