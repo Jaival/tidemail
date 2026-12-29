@@ -385,11 +385,29 @@ fn moving(cx: &mut VisualTestContext) {
     cx.update(|_, cx| cx.set_reduce_motion(false));
 }
 
-/// Draw the frame that comes after `ms`.
-fn frame(ms: u64, cx: &mut VisualTestContext) {
+/// Draw the frame that comes after `ms`. False: nothing asked for one.
+fn frame(ms: u64, cx: &mut VisualTestContext) -> bool {
     cx.executor().advance_clock(Duration::from_millis(ms));
-    cx.update(|window, cx| window.simulate_next_frame(cx));
+    let asked = cx.update(|window, cx| window.simulate_next_frame(cx));
     cx.run_until_parked();
+    asked > 0
+}
+
+/// Every motion of the shell, then an idle window.
+#[gpui_kit::test]
+fn an_idle_window_draws_nothing(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Tide, cx);
+    moving(cx);
+    let state = shell.read_with(cx, |s, _| s.state.clone());
+    state.update(cx, |s, cx| s.toggle_section(Section::Accounts, cx));
+    cx.simulate_keystrokes("j s 2 1 ctrl-k escape ctrl-j");
+    assert!(frame(16, cx));
+    // The toast goes, too.
+    frame(20_000, cx);
+    frame(200, cx);
+    frame(16, cx);
+    assert!(shell.read_with(cx, |s, _| s.toast.is_none() && s.leaving.is_none()));
+    assert!(activity(cx) && !frame(16, cx));
 }
 
 #[gpui_kit::test]
