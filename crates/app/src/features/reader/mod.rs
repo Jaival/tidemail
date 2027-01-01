@@ -21,6 +21,7 @@ use tidemail_db::{
 use crate::{
     features::compose::Compose,
     fonts::Fonts,
+    motion,
     preset::ReaderPlacement,
     state::{AppState, StateEvent},
     theme::colors,
@@ -69,6 +70,10 @@ pub struct Reader {
     loading: Option<Task<()>>,
     /// Reply / forward form and its thread; shown under that thread only.
     compose: Option<(Entity<Compose>, i64)>,
+    /// The message in `compose` was sent: the form leaves.
+    sent: bool,
+    /// A message that was sent leaves over the mail. The webview would cover it.
+    covered: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -132,6 +137,8 @@ impl Reader {
             suggestion: None,
             loading: None,
             compose: None,
+            sent: false,
+            covered: false,
             _subscriptions: vec![sub],
         }
     }
@@ -150,7 +157,21 @@ impl Reader {
     /// removes it.
     pub fn set_compose(&mut self, compose: Option<(Entity<Compose>, i64)>, cx: &mut Context<Self>) {
         self.compose = compose;
+        self.sent = false;
         cx.notify();
+    }
+
+    /// The form of this reply was sent: show how it leaves, until `set_compose`.
+    pub fn show_sent(&mut self, form: Entity<Compose>, thread: i64, cx: &mut Context<Self>) {
+        self.compose = Some((form, thread));
+        self.sent = true;
+        cx.notify();
+    }
+
+    /// Something of the shell is drawn over the mail.
+    pub fn set_covered(&mut self, covered: bool, cx: &mut Context<Self>) {
+        self.covered = covered;
+        self.sync_visibility(cx);
     }
 
     /// The reply / forward form belongs to the thread on screen.
@@ -489,6 +510,7 @@ impl Reader {
         let on = self.html_mode
             && state.selected.is_some()
             && !state.reader_covered()
+            && !self.covered
             // A new message covers the reader; an inline reply does not.
             && !(state.composing && state.compose_thread.is_none())
             && (state.spec().reader == ReaderPlacement::Split || state.reading);
@@ -620,7 +642,13 @@ impl Render for Reader {
                                         // Plus the padding above the form.
                                         .min_h(ui::rem(form + 12.))
                                         .pt_3()
-                                        .child(compose),
+                                        .map(|d| match self.sent {
+                                            // Not over the message: the webview would cover it.
+                                            true => d.overflow_hidden().child(motion::sent_form(
+                                                div().size_full().child(compose),
+                                            )),
+                                            false => d.child(compose),
+                                        }),
                                 )
                             }),
                     ),

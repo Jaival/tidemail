@@ -6,6 +6,7 @@ use gpui_kit::{prelude::FluentBuilder, *};
 use super::nav::{self, Item};
 use crate::{
     actions::ComposeNew,
+    assets,
     features::palette,
     motion,
     state::{AppState, Nav, Section},
@@ -16,7 +17,9 @@ use crate::{
 /// Height of a row, in px at 100 %.
 const ROW: f32 = 28.;
 
-fn row(item: Item, sub: bool, state: &Entity<AppState>, cx: &App) -> Stateful<Div> {
+/// `water` is how far the water in the icon of the current mailbox is below its
+/// place.
+fn row(item: Item, sub: bool, water: f32, state: &Entity<AppState>, cx: &App) -> Stateful<Div> {
     let c = colors(cx);
     let state = state.clone();
     let view = &item.nav.view;
@@ -26,9 +29,10 @@ fn row(item: Item, sub: bool, state: &Entity<AppState>, cx: &App) -> Stateful<Di
         view.account_id.unwrap_or(0)
     ));
     let lead = match (item.icon, item.color) {
-        (Some(path), _) => {
-            ui::icon(path, 16., if item.active { c.accent } else { c.muted_fg }).into_any_element()
+        (Some(path), _) if item.active => {
+            ui::icon(assets::with_water(path, water), 16., c.accent).into_any_element()
         }
+        (Some(path), _) => ui::icon(path, 16., c.muted_fg).into_any_element(),
         (None, color) => ui::dot(color, 8.).into_any_element(),
     };
     let nav = item.nav;
@@ -181,22 +185,29 @@ fn section(rows: Vec<(Stateful<Div>, bool)>, open: f32, scale: f32) -> Vec<AnyEl
     out
 }
 
-/// How far Accounts, Projects and Labels are open, 0 to 1.
+/// How far Accounts, Projects and Labels are open, 0 to 1, and the water for
+/// `row`.
 pub struct Sections {
     accounts: f32,
     projects: f32,
     labels: f32,
+    water: f32,
 }
 
 impl Sections {
     pub fn sample(state: &Entity<AppState>, window: &mut Window, cx: &mut App) -> Self {
-        let s = &state.read(cx).settings;
+        let s = state.read(cx);
+        let view = &s.nav.view;
+        let mailbox = nav::MAILBOXES.iter().position(|(k, ..)| nav::same_mailbox(k, &view.label_key));
+        let folder = (mailbox, view.account_id);
+        let s = &s.settings;
         let (accounts, projects, labels) =
             (!s.accounts_collapsed, !s.projects_collapsed, !s.labels_collapsed);
         Self {
             accounts: motion::section("accounts", accounts, window, cx),
             projects: motion::section("projects", projects, window, cx),
             labels: motion::section("labels", labels, window, cx),
+            water: motion::water(folder, window, cx),
         }
     }
 }
@@ -209,7 +220,7 @@ pub fn render(state: &Entity<AppState>, open: &Sections, cx: &App) -> impl IntoE
 
     let mut list = div().flex().flex_col().gap_px().px_2().pt_2();
     for item in items.mailboxes {
-        list = list.child(row(item, false, state, cx));
+        list = list.child(row(item, false, open.water, state, cx));
     }
     if !items.accounts.is_empty() {
         list = list.child(heading("Accounts", Section::Accounts, open.accounts, state, cx));
@@ -219,13 +230,13 @@ pub fn render(state: &Entity<AppState>, open: &Sections, cx: &App) -> impl IntoE
         // Closed: only the account that holds the current view, and the
         // active row under it.
         let holds_active = a.item.active || a.sub.iter().any(|i| i.active);
-        let account = row(a.item, false, state, cx)
+        let account = row(a.item, false, open.water, state, cx)
             .when(a.signed_out, |d| d.text_color(c.muted_fg))
             .when(a.needs_sign_in, |d| d.child(sign_in(state, cx)));
         accounts.push((account, holds_active));
         for item in a.sub {
             let active = item.active;
-            accounts.push((row(item, true, state, cx), active));
+            accounts.push((row(item, true, open.water, state, cx), active));
         }
     }
     list = list.children(section(accounts, open.accounts, scale));
@@ -240,7 +251,7 @@ pub fn render(state: &Entity<AppState>, open: &Sections, cx: &App) -> impl IntoE
         // Closed, only the active one is drawn: there can be hundreds.
         let rows = items.filter(|i| open > 0. || i.active).map(|item| {
             let (active, nav, state) = (item.active, item.nav.clone(), state.clone());
-            let row = row(item, false, &state, cx).on_mouse_down(
+            let row = row(item, false, 0., &state, cx).on_mouse_down(
                 MouseButton::Right,
                 move |_, window, cx| nav_menu(&state, nav.clone(), window, cx),
             );

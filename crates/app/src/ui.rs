@@ -51,7 +51,7 @@ pub fn rem(px: f32) -> Rems {
 pub const REM: f32 = crate::theme::FONT_SIZE;
 
 /// Icon from the asset source, e.g. `"icons/tide-inbox.svg"`.
-pub fn icon(path: &'static str, size: f32, color: Hsla) -> Svg {
+pub fn icon(path: impl Into<SharedString>, size: f32, color: Hsla) -> Svg {
     svg()
         .path(path)
         .flex_none()

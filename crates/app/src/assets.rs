@@ -23,6 +23,7 @@ const EXTRA: &[(&str, &[u8])] = &[
     ("icons/tide-drafts.svg", include_bytes!("../assets/icons/tide-drafts.svg")),
     ("icons/tide-drafts-on.svg", include_bytes!("../assets/icons/tide-drafts-on.svg")),
     ("icons/tide-envelope.svg", include_bytes!("../assets/icons/tide-envelope.svg")),
+    ("icons/tide-envelope-paper.svg", include_bytes!("../assets/icons/tide-envelope-paper.svg")),
     ("icons/tide-forward.svg", include_bytes!("../assets/icons/tide-forward.svg")),
     ("icons/tide-inbox.svg", include_bytes!("../assets/icons/tide-inbox.svg")),
     ("icons/tide-inbox-on.svg", include_bytes!("../assets/icons/tide-inbox-on.svg")),
@@ -49,8 +50,31 @@ const EXTRA: &[(&str, &[u8])] = &[
 
 pub struct Assets;
 
+/// The path of `icon` with the water `low` px below its place, for
+/// [`Assets`]. In quarters of a px: each one is an image that GPUI keeps.
+pub fn with_water(icon: &'static str, low: f32) -> SharedString {
+    match (low * 4.).round() / 4. {
+        0. => icon.into(),
+        low => format!("{icon}@{low}").into(),
+    }
+}
+
+/// Moves the water of a `tide-…-on.svg`, and not the shape that it is in.
+fn lower_water(svg: &[u8], low: &str) -> Vec<u8> {
+    let svg = String::from_utf8_lossy(svg);
+    let (before, water) = svg.split_once(WATER).unwrap_or((&svg, ""));
+    let (water, lines) = water.split_once("/>").unwrap_or((water, ""));
+    format!(r##"{before}<g clip-path="url(#a)"><path transform="translate(0 {low})"{water}/></g>{lines}"##)
+        .into_bytes()
+}
+
+const WATER: &str = r##"<path clip-path="url(#a)""##;
+
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
+        if let Some((icon, low)) = path.split_once('@') {
+            return Ok(self.load(icon)?.map(|svg| lower_water(&svg, low).into()));
+        }
         match EXTRA.iter().find(|(p, _)| *p == path) {
             Some((_, bytes)) => Ok(Some(Cow::Borrowed(bytes))),
             None => gpui_kit::assets::Assets.load(path),
@@ -74,6 +98,21 @@ impl AssetSource for Assets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_water_of_every_mailbox_moves_in_its_icon() {
+        for (_, _, [_, icon]) in crate::features::shell::nav::MAILBOXES {
+            assert_eq!(with_water(icon, 0.1), icon);
+            let path = with_water(icon, -1.2);
+            assert_eq!(path, format!("{icon}@-1.25"));
+            let svg = Assets.load(&path).unwrap().unwrap();
+            let svg = std::str::from_utf8(&svg).unwrap();
+            let moved = r##"<g clip-path="url(#a)"><path transform="translate(0 -1.25)" fill="#000""##;
+            assert!(svg.contains(moved) && svg.trim_end().ends_with("</svg>"), "{svg}");
+            // The lines over the water are still there.
+            assert_eq!(svg.matches("<path").count(), 3, "{svg}");
+        }
+    }
 
     /// A missing icon draws nothing and logs nothing: check every
     /// `"icons/….svg"` literal in `src/` resolves.

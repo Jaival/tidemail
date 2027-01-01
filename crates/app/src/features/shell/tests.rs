@@ -12,7 +12,7 @@ use gpui_kit::{
 use tidemail_db::{
     read,
     types::{
-        AccountSync, AccountSyncState, InboxGroup, OutgoingMail, RunningSend, SyncStatus,
+        AccountSync, AccountSyncState, Backfill, InboxGroup, OutgoingMail, ReplyRef, RunningSend, SyncStatus,
         ThreadSender, UnreadCount, View,
     },
 };
@@ -21,6 +21,7 @@ use super::{Open, Shell};
 use crate::{
     actions, data,
     features::{drafts::DRAFT, status::{Download, Fix}},
+    motion,
     preset::Preset,
     settings::{ColorChoice, Settings, ThemePref, TEXT_SIZES},
     state::{self, Nav, Overlay, Section, StateEvent},
@@ -401,6 +402,8 @@ fn an_idle_window_draws_nothing(cx: &mut TestAppContext) {
     let state = shell.read_with(cx, |s, _| s.state.clone());
     state.update(cx, |s, cx| s.toggle_section(Section::Accounts, cx));
     cx.simulate_keystrokes("j s 2 1 ctrl-k escape ctrl-j");
+    go_drafts(&shell, cx);
+    send(&shell, None, cx);
     assert!(frame(16, cx));
     // The toast goes, too.
     frame(20_000, cx);
@@ -454,6 +457,95 @@ fn a_closed_toast_fades_and_its_undo_works_once(cx: &mut TestAppContext) {
     shell.update(cx, |s, cx| s.close_toast(cx));
     frame(130, cx);
     assert_eq!(shown(cx), (false, false));
+}
+
+/// Open a message (a reply with `thread`) and send it.
+fn send(shell: &Entity<Shell>, thread: Option<i64>, cx: &mut VisualTestContext) {
+    let mail = OutgoingMail {
+        to: "ann@example.test".into(),
+        body: "Yes.".into(),
+        reply: thread.map(|thread_id| ReplyRef { thread_id, ..Default::default() }),
+        ..Default::default()
+    };
+    shell.update_in(cx, |s, window, cx| s.open_compose(mail, window, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-enter");
+}
+
+#[gpui_kit::test]
+fn a_sent_message_leaves_while_the_keys_work(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Tide, cx);
+    cx.simulate_keystrokes("j");
+    let leaves = |cx: &mut VisualTestContext| {
+        let form = shell.read_with(cx, |s, _| s.sent.is_some());
+        // Nothing waits for the form: the message is closed and sent.
+        assert!(shell.read_with(cx, |s, cx| s.compose.is_none() && !s.state.read(cx).composing));
+        assert!(shell_focused(&shell, cx));
+        form
+    };
+    // Without motion it goes at once.
+    send(&shell, None, cx);
+    assert!(!leaves(cx));
+
+    moving(cx);
+    for thread in [None, Some(current(&shell, cx).0.unwrap())] {
+        send(&shell, thread, cx);
+        assert!(leaves(cx));
+        let time = if thread.is_some() { motion::SENT_FORM } else { motion::SENT };
+        frame(time.as_millis() as u64 - 10, cx);
+        assert!(leaves(cx));
+        frame(20, cx);
+        assert!(!leaves(cx));
+    }
+
+    // The next mail, or the next message, ends it.
+    send(&shell, None, cx);
+    assert!(leaves(cx));
+    cx.simulate_keystrokes("j");
+    assert!(!leaves(cx));
+    send(&shell, None, cx);
+    cx.simulate_keystrokes("c");
+    assert!(shell.read_with(cx, |s, _| s.compose.is_some() && s.sent.is_none()));
+    frame(300, cx);
+    assert!(shell.read_with(cx, |s, _| s.compose.is_some()));
+}
+
+#[gpui_kit::test]
+fn a_sent_message_does_not_cover_the_mail_opened_next(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Command, cx);
+    moving(cx);
+    cx.simulate_keystrokes("j");
+    send(&shell, None, cx);
+    assert!(shell.read_with(cx, |s, _| s.sent.is_some()));
+    cx.simulate_keystrokes("enter");
+    assert!(current(&shell, cx).1 && shell.read_with(cx, |s, _| s.sent.is_none()));
+}
+
+/// The wave of a job runs while Activity shows it, and only then.
+#[gpui_kit::test]
+fn the_sync_wave_flows_until_the_mail_is_here(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Tide, cx);
+    moving(cx);
+    let state = shell.read_with(cx, |s, _| s.state.clone());
+    state.update(cx, |s, cx| {
+        let account = AccountSync {
+            account_id: 1,
+            state: AccountSyncState::Syncing,
+            backfill: Some(Backfill { percent: 40, older: false }),
+            ..Default::default()
+        };
+        s.status.accounts = vec![account];
+        s.refresh_activity(cx);
+        assert!(s.activity.jobs.iter().any(|j| j.water));
+    });
+    cx.simulate_keystrokes("ctrl-j");
+    frame(200, cx);
+    for _ in 0..5 {
+        assert!(frame(400, cx));
+    }
+    cx.simulate_keystrokes("ctrl-j");
+    frame(16, cx);
+    assert!(!frame(16, cx));
 }
 
 #[gpui_kit::test]
@@ -1043,6 +1135,15 @@ fn an_empty_inbox_is_calm_and_leads_to_the_next_unread_group(cx: &mut TestAppCon
     click_on("calm-next", cx);
     cx.run_until_parked();
     assert_eq!(label(cx), InboxGroup::Bulk.key());
+
+    // It settles once.
+    moving(cx);
+    cx.simulate_keystrokes("1");
+    for _ in 0..3 {
+        assert!(frame(400, cx));
+    }
+    frame(400, cx);
+    assert!(!frame(16, cx));
 
     // An empty list that is no inbox group keeps its plain text.
     go_drafts(&shell, cx);

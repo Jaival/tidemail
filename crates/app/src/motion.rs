@@ -7,14 +7,18 @@
 
 use std::time::Duration;
 
-use gpui_kit::base::motion::{transition, Easing, Transition};
+use gpui_kit::base::motion::{transition, Easing, Interpolate, Transition};
 use gpui_kit::{
     px, size, Animation, AnimationElement, AnimationExt, App, ElementId, IntoElement, Styled, Svg,
     Transformation, Window,
 };
+use tidemail_db::types::InboxGroup;
 
 /// Fast at first, then it settles.
 const EASE: Easing = Easing::CubicBezier { x1: 0.22, y1: 0.8, x2: 0.3, y2: 1. };
+/// Of Material 3 Expressive, for the sync wave.
+const STANDARD: Easing = Easing::CubicBezier { x1: 0.2, y1: 0., x2: 0., y2: 1. };
+const ACCELERATE: Easing = Easing::CubicBezier { x1: 0.3, y1: 0., x2: 0.8, y2: 0.15 };
 
 const PANEL: Duration = Duration::from_millis(120);
 const SIDE_PANEL: Duration = Duration::from_millis(160);
@@ -28,6 +32,22 @@ pub const NEW_STAR: Duration = Duration::from_secs(1);
 const TAB: Duration = Duration::from_millis(160);
 const SECTION: Duration = Duration::from_millis(150);
 const QUOTE: Duration = Duration::from_millis(160);
+const WATER: Duration = Duration::from_millis(250);
+const CALM: Duration = Duration::from_millis(1500);
+/// The form of a sent message leaves in this time.
+pub const SENT_FORM: Duration = Duration::from_millis(120);
+/// The mail behind it starts to come after this time, and needs as long.
+const SENT_WAIT: Duration = Duration::from_millis(90);
+/// Until the mail is back.
+pub const SENT: Duration = SENT_WAIT.saturating_add(SENT_FORM);
+/// The height of the sync wave changes, or its percentage.
+const WAVE: Duration = Duration::from_millis(500);
+/// One round of the two pieces of a wave without a percentage.
+const WAVE_ROUND: f32 = 1750.;
+/// Delay and time in ms of the tail and the head of each piece.
+const WAVE_PIECES: [[(f32, f32); 2]; 2] = [[(250., 1000.), (0., 1000.)], [(900., 850.), (650., 850.)]];
+/// Whole seconds and whole rounds: the wave has no seam.
+const WAVE_LOOP: Duration = Duration::from_secs(7);
 
 fn play(duration: Duration, easing: Easing) -> Animation {
     Animation::new(duration).with_easing(move |t| easing.sample(t))
@@ -103,6 +123,139 @@ pub fn quote(number: usize, open: bool, window: &mut Window, cx: &mut App) -> f3
     follow(("quote", number), f32::from(u8::from(open)), QUOTE, window, cx)
 }
 
+/// What is on screen, and how far its motion is.
+#[derive(Clone, PartialEq)]
+struct Shown<K> {
+    what: K,
+    t: f32,
+}
+
+impl<K: Clone + PartialEq> Interpolate for Shown<K> {
+    fn interpolate(&self, to: &Self, t: f32) -> Self {
+        let t = if self.what == to.what { to.t } else { t };
+        Self { what: to.what.clone(), t }
+    }
+}
+
+/// How far the motion is that started when `what` came, 0 to 1. What is there
+/// at first has none. Call it in every frame, also while nothing shows it.
+fn since<K: Clone + PartialEq + 'static>(
+    id: &'static str,
+    what: K,
+    duration: Duration,
+    easing: Easing,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
+    let policy = Transition::new(duration).easing(easing);
+    transition(id, Shown { what, t: 1. }, policy, window, cx).t
+}
+
+/// The value at `t` on the straight lines through `stops` of (t, value).
+fn along(stops: &[(f32, f32)], t: f32) -> f32 {
+    let at = stops.partition_point(|(x, _)| *x <= t).clamp(1, stops.len() - 1);
+    let ((x0, y0), (x1, y1)) = (stops[at - 1], stops[at]);
+    y0 + (y1 - y0) * (t - x0) / (x1 - x0)
+}
+
+/// How far below its place the water in the icon of `folder` is, in px of the
+/// icon's drawing. It rises a little too far, then it settles.
+pub fn water<K: Clone + PartialEq + 'static>(folder: K, window: &mut Window, cx: &mut App) -> f32 {
+    let t = since("water", folder, WATER, Easing::EaseOut, window, cx);
+    along(&[(0., 8.), (0.7, -1.2), (1., 0.)], t)
+}
+
+/// The empty inbox on its way to rest.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Calm {
+    /// Of both layers of the sea: px to the right, and part of its depth that
+    /// is added.
+    pub waves: [(f32, f32); 2],
+    /// Of the envelope: px down, and degrees to the right.
+    pub down: f32,
+    pub turn: f32,
+    /// Opacity of the words.
+    pub words: f32,
+}
+
+impl Calm {
+    fn at(t: f32) -> Self {
+        let left = 1. - EASE.sample(t);
+        let rock = Easing::EaseInOut.sample(t);
+        let words = (t * CALM.as_secs_f32() - 0.15) / 0.3;
+        Self {
+            waves: [(-90. * left, 0.09 * left), (80. * left, 0.12 * left)],
+            down: along(&[(0., -16.), (0.35, 5.), (0.65, -3.), (1., 0.)], rock),
+            turn: along(&[(0., -9.), (0.35, 5.), (0.65, -3.), (1., 0.)], rock),
+            words: EASE.sample(words),
+        }
+    }
+}
+
+/// `empty` is the inbox group that has no mail left.
+pub fn calm(empty: Option<InboxGroup>, window: &mut Window, cx: &mut App) -> Calm {
+    Calm::at(since("calm", empty, CALM, Easing::Linear, window, cx))
+}
+
+/// The form of a sent message leaves, in [`SENT_FORM`].
+pub fn sent_form<E: Styled + IntoElement + 'static>(form: E) -> AnimationElement<E> {
+    form.with_animation("sent-form", play(SENT_FORM, EASE), |e, t| {
+        e.opacity(1. - t).mt(px(-48. * t)).mb(px(48. * t))
+    })
+}
+
+/// Opacity of the mail behind the form of message `number`, in [`SENT`].
+pub fn sent_mail(number: usize, window: &mut Window, cx: &mut App) -> f32 {
+    let t = since("sent-mail", number, SENT, Easing::Linear, window, cx);
+    EASE.sample((t * SENT.as_secs_f32() - SENT_WAIT.as_secs_f32()) / SENT_FORM.as_secs_f32())
+}
+
+/// Runs for as long as `element` is on screen; `draw` gets the seconds for
+/// [`wave`].
+pub fn flow<E: IntoElement + 'static>(
+    element: E,
+    draw: impl Fn(E, f32) -> E + 'static,
+) -> AnimationElement<E> {
+    let animation = Animation::new(WAVE_LOOP).repeat();
+    element.with_animation("flow", animation, move |e, t| draw(e, t * WAVE_LOOP.as_secs_f32()))
+}
+
+/// The sync wave of Material 3 Expressive, in one frame.
+#[derive(Debug, PartialEq)]
+pub struct Wave {
+    /// Parts of the line that are a wave: from and to, 0 to 1.
+    pub pieces: Vec<(f32, f32)>,
+    /// Of its full height, 0 to 1.
+    pub height: f32,
+    /// How far it flowed, in wavelengths.
+    pub phase: f32,
+}
+
+/// The wave of a job that is done to `part`; without one it only runs. Without
+/// motion it stands still.
+pub fn wave(part: Option<f32>, seconds: f32, window: &mut Window, cx: &mut App) -> Wave {
+    let pieces = match part {
+        Some(part) => vec![(0., follow("wave-part", part, WAVE, window, cx))],
+        None if cx.reduce_motion() => vec![(0., 1.)],
+        None => wave_pieces(seconds),
+    };
+    let flat = part.is_some() && !(0.1..0.95).contains(&pieces[0].1);
+    let (height, easing) = if flat { (0., ACCELERATE) } else { (1., STANDARD) };
+    let height = transition("wave-height", height, Transition::new(WAVE).easing(easing), window, cx);
+    Wave { pieces, height, phase: seconds.fract() }
+}
+
+/// Where the pieces of a wave without a percentage are, from left to right.
+fn wave_pieces(seconds: f32) -> Vec<(f32, f32)> {
+    let ms = seconds * 1000. % WAVE_ROUND;
+    let pieces = WAVE_PIECES.map(|ends| {
+        let [tail, head] = ends.map(|(delay, time)| ACCELERATE.sample((ms - delay) / time));
+        (tail, head)
+    });
+    // The second one starts behind the first.
+    pieces.into_iter().rev().filter(|(tail, head)| head > tail).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::{cell::RefCell, rc::Rc};
@@ -110,7 +263,9 @@ mod tests {
     // No glob: it would shadow the `#[test]` that `#[gpui_kit::test]` expands to.
     use gpui_kit::{div, Context, ParentElement, Render, TestAppContext, VisualTestContext};
 
-    use super::{enter, follow, AnimationExt, Duration, Easing, IntoElement, Window};
+    use super::{
+        along, enter, follow, wave_pieces, AnimationExt, Calm, Duration, Easing, IntoElement, Window,
+    };
 
     const TIME: Duration = Duration::from_millis(100);
 
@@ -177,5 +332,34 @@ mod tests {
         cx.update(|cx| cx.set_reduce_motion(true));
         let (at, asked) = run(cx);
         assert_eq!((at, asked), (vec![(1., 1.); 3], 0));
+    }
+
+    #[test]
+    fn stops_are_joined_by_straight_lines() {
+        let stops = [(0., 8.), (0.5, -2.), (1., 0.)];
+        let at = [0., 0.25, 0.5, 0.75, 1.].map(|t| along(&stops, t));
+        assert_eq!(at, [8., 3., -2., -1., 0.]);
+    }
+
+    #[test]
+    fn the_empty_inbox_ends_at_rest() {
+        let rest = Calm { waves: [(0., 0.); 2], down: 0., turn: 0., words: 1. };
+        assert_eq!(Calm::at(1.), rest);
+        let start = Calm { waves: [(-90., 0.09), (80., 0.12)], down: -16., turn: -9., words: 0. };
+        assert_eq!(Calm::at(0.), start);
+    }
+
+    #[test]
+    fn two_pieces_run_through_the_wave() {
+        // Each round starts with none, and the next round is the same.
+        assert_eq!((wave_pieces(0.), wave_pieces(1.75)), (vec![], vec![]));
+        let mut most = 0;
+        for ms in 0..1750 {
+            let pieces = wave_pieces(ms as f32 / 1000.);
+            most = most.max(pieces.len());
+            let ends: Vec<f32> = pieces.iter().flat_map(|(a, b)| [*a, *b]).collect();
+            assert!(ends.is_sorted() && ends.iter().all(|x| (0. ..=1.).contains(x)), "{ms}: {ends:?}");
+        }
+        assert_eq!(most, 2);
     }
 }

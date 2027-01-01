@@ -7,6 +7,7 @@ use gpui_kit::{prelude::FluentBuilder, *};
 use tidemail_db::types::{InboxGroup, View};
 
 use crate::{
+    motion::Calm,
     state::AppState,
     theme::{colors, Colors},
     ui,
@@ -22,16 +23,22 @@ const WAVES: [(f32, f32, f32, f32); 2] = [(150., 6.5, 190., 0.16), (172., 5.5, 1
 const ENVELOPE: (f32, f32) = (72., 54.);
 
 /// Fills the sheet (Tide) or the place of the list (Command) while `group` is
-/// empty.
-pub fn render(group: InboxGroup, state: &Entity<AppState>, cx: &App) -> Div {
+/// empty, `calm` on its way to rest.
+pub fn render(group: InboxGroup, calm: Calm, state: &Entity<AppState>, cx: &App) -> Div {
     let c = *colors(cx);
     let (width, height) = ENVELOPE;
+    let down = calm.down * state.read(cx).settings.text_scale();
+    let rock = Transformation::rotate(radians(calm.turn.to_radians()))
+        .with_translation(point(px(0.), px(down)));
+    let envelope = |path: &'static str, color| {
+        svg().path(path).absolute().size_full().text_color(color).with_transformation(rock)
+    };
     div()
         .size_full()
         .relative()
         .overflow_hidden()
         .debug_selector(|| "calm".into())
-        .child(sea(&c))
+        .child(sea(calm.waves, &c))
         .child(
             div()
                 .absolute()
@@ -46,15 +53,8 @@ pub fn render(group: InboxGroup, state: &Entity<AppState>, cx: &App) -> Div {
                         .mt(ui::rem(-40.))
                         .w(ui::rem(width))
                         .h(ui::rem(height))
-                        // The paper; the icon draws only the lines.
-                        .child(div().absolute().inset(ui::rem(4.5)).rounded(px(7.)).bg(c.sheet))
-                        .child(
-                            svg()
-                                .path("icons/tide-envelope.svg")
-                                .absolute()
-                                .size_full()
-                                .text_color(c.fg),
-                        ),
+                        .child(envelope("icons/tide-envelope-paper.svg", c.sheet))
+                        .child(envelope("icons/tide-envelope.svg", c.fg)),
                 ),
         )
         .child(
@@ -63,6 +63,7 @@ pub fn render(group: InboxGroup, state: &Entity<AppState>, cx: &App) -> Div {
                 .left_0()
                 .right_0()
                 .top(relative(0.22))
+                .opacity(calm.words)
                 .flex()
                 .flex_col()
                 .items_center()
@@ -104,13 +105,13 @@ fn next_unread(group: InboxGroup, s: &AppState) -> Option<(InboxGroup, i64)> {
     })
 }
 
-fn sea(c: &Colors) -> impl IntoElement {
+fn sea(moved: [(f32, f32); 2], c: &Colors) -> impl IntoElement {
     let accent = c.accent;
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
-            for (depth, height, length, alpha) in WAVES {
-                if let Ok(path) = wave(bounds, depth, height, length) {
+            for ((depth, height, length, alpha), moved) in WAVES.into_iter().zip(moved) {
+                if let Ok(path) = wave(bounds, depth, height, length, moved) {
                     window.paint_path(path, accent.opacity(alpha));
                 }
             }
@@ -125,11 +126,18 @@ fn sea(c: &Colors) -> impl IntoElement {
 
 /// One layer: waves on top, and at the bottom the corners of the sheet, which
 /// does not clip what is on it to its own.
-fn wave(b: Bounds<Pixels>, depth: f32, height: f32, length: f32) -> Result<Path<Pixels>> {
+fn wave(
+    b: Bounds<Pixels>,
+    depth: f32,
+    height: f32,
+    length: f32,
+    (right, deeper): (f32, f32),
+) -> Result<Path<Pixels>> {
     let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
     let (sx, sy) = (w / SEA_SIZE.0, h / SEA_SIZE.1);
     let at = |x: f32, y: f32| b.origin + point(px(x), px(y));
-    let top = |x: f32| (depth - height * (x / sx / length * TAU).sin()) * sy;
+    let sy = sy * (1. + deeper);
+    let top = |x: f32| (depth - height * ((x / sx - right) / length * TAU).sin()) * sy;
     let r = ui::RADIUS_LG;
     let corner = point(px(r), px(r));
     let mut path = PathBuilder::fill();
