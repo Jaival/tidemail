@@ -4,10 +4,15 @@
 //! with [`rem`], so they follow the text size setting; hairlines, radii and
 //! gaps may stay px.
 
+use std::f32::consts::FRAC_PI_2;
+
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{prelude::FluentBuilder, *};
 
-use crate::theme::{colors, Colors};
+use crate::{
+    motion,
+    theme::{colors, Colors},
+};
 
 /// Corner radii in px: keys and small chips; rows, buttons and inputs; panels
 /// and the toast. Dots, pills, hairlines and the theme pictures have their own.
@@ -54,6 +59,9 @@ pub fn icon(path: &'static str, size: f32, color: Hsla) -> Svg {
         .text_color(color)
 }
 
+/// Size of the icon in an [`icon_button`], in px at 100 %.
+pub const ICON_BUTTON: f32 = 16.0;
+
 /// Square button with an icon and a tooltip ("Archive  e").
 pub fn icon_button(
     id: impl Into<ElementId>,
@@ -61,14 +69,13 @@ pub fn icon_button(
     tooltip: &'static str,
     cx: &App,
 ) -> Stateful<Div> {
-    icon_button_in(id, path, colors(cx).muted_fg, tooltip, cx)
+    icon_button_of(id, icon(path, ICON_BUTTON, colors(cx).muted_fg), tooltip, cx)
 }
 
-/// `icon_button` with the icon in `color`.
-pub fn icon_button_in(
+/// `icon_button` around an icon of [`ICON_BUTTON`] px.
+pub fn icon_button_of(
     id: impl Into<ElementId>,
-    path: &'static str,
-    color: Hsla,
+    icon: impl IntoElement,
     tooltip: &'static str,
     cx: &App,
 ) -> Stateful<Div> {
@@ -83,8 +90,18 @@ pub fn icon_button_in(
         .rounded(px(RADIUS))
         .cursor_pointer()
         .hover(|d| d.bg(c.hover))
-        .child(icon(path, 16., color))
+        .child(icon)
         .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
+}
+
+/// Points down when what it stands for is open (1), right when closed (0).
+pub fn chevron(open: f32, size: f32, color: Hsla) -> Svg {
+    // At rest its own drawing: a turned one is less sharp.
+    if open == 1. {
+        return icon("icons/tide-chevron-down.svg", size, color);
+    }
+    icon("icons/tide-chevron-right.svg", size, color)
+        .with_transformation(Transformation::rotate(radians(open * FRAC_PI_2)))
 }
 
 /// A small icon button inside a line (close, remove): the box and the icon in
@@ -319,7 +336,7 @@ pub fn side_layer(id: &'static str, panel: Stateful<Div>) -> impl IntoElement {
             .pt(px(52.))
             .pr(px(8.))
             .pb(px(8.))
-            .child(panel),
+            .child(motion::side_panel_in(panel)),
     )
 }
 

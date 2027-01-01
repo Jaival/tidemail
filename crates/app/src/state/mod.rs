@@ -27,7 +27,7 @@ use crate::{
         palette::toast::RuleOffer,
         status::{Activity, Download, Facts, Fix, Key},
     },
-    format,
+    format, motion,
     preset::{Preset, PresetSpec, ReaderPlacement},
     settings::{Settings, ThemePref},
 };
@@ -258,6 +258,9 @@ pub struct AppState {
     pub open_account: Option<i64>,
     /// Current thread: selected in the list, shown by the reader.
     pub selected: Option<i64>,
+    /// The thread the user starred a moment ago: its star plays. The task
+    /// ends that.
+    pub new_star: Option<(i64, Task<()>)>,
     /// The project the reader suggests for its thread: (thread, project key).
     /// The `p` picker lists it first at once, so `p` `Enter` accepts it.
     pub suggested: Option<(i64, String)>,
@@ -322,6 +325,7 @@ impl AppState {
             nav: Nav::inbox(),
             open_account: None,
             selected: None,
+            new_star: None,
             suggested: None,
             reading: false,
             searching: false,
@@ -513,6 +517,20 @@ impl AppState {
             });
         })
         .detach();
+    }
+
+    /// The user stars this thread.
+    pub fn star(&mut self, thread_id: i64, cx: &mut Context<Self>) {
+        let end = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(motion::NEW_STAR).await;
+            let _ = this.update(cx, |this, _| this.new_star = None);
+        });
+        self.new_star = Some((thread_id, end));
+        self.apply(ActionKind::Star, vec![thread_id], Some("Starred".into()), cx);
+    }
+
+    pub fn is_new_star(&self, thread_id: i64) -> bool {
+        self.new_star.as_ref().is_some_and(|(id, _)| *id == thread_id)
     }
 
     /// Mark every unread thread in the current view read, with an undo toast.

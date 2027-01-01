@@ -17,6 +17,7 @@ mod fonts;
 mod format;
 mod gmail_adapter;
 mod log_file;
+mod motion;
 mod notify;
 mod preset;
 mod settings;

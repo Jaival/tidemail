@@ -20,6 +20,7 @@ pub const NOTICE_LIFETIME: Duration = Duration::from_secs(12);
 /// Steps of a notice's timer: it counts only while the window is active.
 const ACTIVE_TICK: Duration = Duration::from_millis(250);
 
+#[derive(Clone)]
 pub struct Toast {
     pub text: SharedString,
     /// What "Undo" reverts; `None` for errors and notices.
@@ -30,6 +31,7 @@ pub struct Toast {
 }
 
 /// What the second button of a toast does.
+#[derive(Clone)]
 pub enum Offer {
     /// "Always for this sender" after `p` (ADR 0005).
     Rule(RuleOffer),
@@ -58,6 +60,7 @@ pub enum Tone {
     Error,
 }
 
+#[derive(Clone)]
 pub enum Undo {
     /// Action queue rows (`AppState::undo`).
     Actions(Vec<i64>),

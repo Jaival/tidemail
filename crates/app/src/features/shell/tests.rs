@@ -23,7 +23,7 @@ use crate::{
     features::{drafts::DRAFT, status::{Download, Fix}},
     preset::Preset,
     settings::{ColorChoice, Settings, ThemePref, TEXT_SIZES},
-    state::{self, Nav, Overlay, StateEvent},
+    state::{self, Nav, Overlay, Section, StateEvent},
     theme::{self, ThemeId},
     ui,
 };
@@ -56,6 +56,8 @@ fn shell_with<'a>(
     crate::spell::disable_for_tests();
     cx.update(|cx| {
         gpui_kit::init(cx);
+        // The tests look at where things end. Those of a motion turn it on.
+        cx.set_reduce_motion(true);
         actions::bind_keys(cx);
     });
     let (mut state, _dir) = state::for_test();
@@ -368,7 +370,7 @@ fn activity_takes_the_undo_of_a_toast(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     let toast = |cx: &mut VisualTestContext| {
-        shell.update(cx, |s, cx| s.toast_content(true, cx).is_some())
+        shell.update(cx, |s, cx| s.toast_view(true, |t| t, cx).is_some())
     };
     assert!(toast(cx));
     cx.simulate_keystrokes("ctrl-j");
@@ -376,6 +378,126 @@ fn activity_takes_the_undo_of_a_toast(cx: &mut TestAppContext) {
     // The message comes back to compose: Activity makes room.
     click_on("Undo", cx);
     assert!(!activity(cx));
+}
+
+/// Turn motion on.
+fn moving(cx: &mut VisualTestContext) {
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+}
+
+/// Draw the frame that comes after `ms`. False: nothing asked for one.
+fn frame(ms: u64, cx: &mut VisualTestContext) -> bool {
+    cx.executor().advance_clock(Duration::from_millis(ms));
+    let asked = cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    asked > 0
+}
+
+/// Every motion of the shell, then an idle window.
+#[gpui_kit::test]
+fn an_idle_window_draws_nothing(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Tide, cx);
+    moving(cx);
+    let state = shell.read_with(cx, |s, _| s.state.clone());
+    state.update(cx, |s, cx| s.toggle_section(Section::Accounts, cx));
+    cx.simulate_keystrokes("j s 2 1 ctrl-k escape ctrl-j");
+    assert!(frame(16, cx));
+    // The toast goes, too.
+    frame(20_000, cx);
+    frame(200, cx);
+    frame(16, cx);
+    assert!(shell.read_with(cx, |s, _| s.toast.is_none() && s.leaving.is_none()));
+    assert!(activity(cx) && !frame(16, cx));
+}
+
+#[gpui_kit::test]
+fn a_panel_rises_to_its_place_and_goes_at_once(cx: &mut TestAppContext) {
+    let (_shell, cx) = shell(Preset::Tide, cx);
+    cx.simulate_keystrokes("ctrl-j");
+    let place = cx.debug_bounds("activity").unwrap();
+    cx.simulate_keystrokes("ctrl-j");
+    moving(cx);
+    cx.simulate_keystrokes("ctrl-j");
+    let start = cx.debug_bounds("activity").unwrap();
+    assert_eq!((start.top() - place.top(), start.size), (px(6.), place.size));
+    frame(130, cx);
+    assert_eq!(cx.debug_bounds("activity"), Some(place));
+    cx.simulate_keystrokes("ctrl-j");
+    assert_eq!(cx.debug_bounds("activity"), None);
+}
+
+#[gpui_kit::test]
+fn a_closed_toast_fades_and_its_undo_works_once(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Tide, cx);
+    moving(cx);
+    let archived = |id: i64, cx: &mut VisualTestContext| {
+        shell.update(cx, |s, cx| {
+            s.state.update(cx, |_, cx| {
+                let text = "Archived".into();
+                cx.emit(StateEvent::ActionDone { text, action_ids: vec![id], offer: None });
+            })
+        });
+        cx.run_until_parked();
+    };
+    let shown = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, _| (s.toast.is_some(), s.leaving.is_some()))
+    };
+    archived(7, cx);
+    assert_eq!(shown(cx), (true, false));
+    shell.update(cx, |s, cx| assert!(s.close_toast(cx).is_some()));
+    assert_eq!(shown(cx), (false, true));
+    // The button of a toast that fades does nothing.
+    shell.update(cx, |s, cx| assert!(s.close_toast(cx).is_none()));
+    // A new one takes its place at once.
+    archived(8, cx);
+    assert_eq!(shown(cx), (true, false));
+    shell.update(cx, |s, cx| s.close_toast(cx));
+    frame(130, cx);
+    assert_eq!(shown(cx), (false, false));
+}
+
+#[gpui_kit::test]
+fn a_star_is_new_for_a_moment(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Tide, cx);
+    let new = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| s.state.read(cx).is_new_star(4))
+    };
+    cx.simulate_keystrokes("j");
+    assert!(!new(cx));
+    cx.simulate_keystrokes("s");
+    assert!(new(cx));
+    frame(1100, cx);
+    assert!(!new(cx));
+}
+
+#[gpui_kit::test]
+fn a_section_folds_to_its_active_row(cx: &mut TestAppContext) {
+    let labels = "
+        INSERT INTO labels (id, account_id, gmail_id, label_key, name, is_system)
+        VALUES (1, 1, 'A', 'u:1:A', 'Alpha', 0), (2, 1, 'B', 'u:1:B', 'Beta', 0),
+               (3, 1, 'C', 'u:1:C', 'Gamma', 0);";
+    let (shell, cx) = shell_with(Preset::Tide, &format!("{MAIL}{labels}"), 0, cx);
+    let state = shell.read_with(cx, |s, _| s.state.clone());
+    state.update(cx, |s, cx| {
+        s.labels = s.db.with(|c| read::list_labels(c, None)).unwrap();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let rows = |cx: &mut VisualTestContext| {
+        ["nav-u:1:A-1", "nav-u:1:B-1", "nav-u:1:C-1"].map(|row| cx.debug_bounds(row).map(|b| b.top()))
+    };
+    let [Some(alpha), Some(beta), Some(gamma)] = rows(cx) else { panic!("{:?}", rows(cx)) };
+    click_on("nav-u:1:B-1", cx);
+    moving(cx);
+    cx.run_until_parked();
+    state.update(cx, |s, cx| s.toggle_section(Section::Labels, cx));
+    cx.run_until_parked();
+    assert_eq!(rows(cx), [Some(alpha), Some(beta), Some(gamma)]);
+    frame(30, cx);
+    let half = rows(cx)[1].unwrap();
+    assert!(alpha < half && half < beta, "{alpha} {half} {beta}");
+    frame(160, cx);
+    assert_eq!(rows(cx), [None, Some(alpha), None]);
 }
 
 #[gpui_kit::test]

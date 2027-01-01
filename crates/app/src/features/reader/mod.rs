@@ -547,6 +547,7 @@ impl Render for Reader {
                 self.text.set(message, &body.text, window, cx);
             }
         }
+        self.text.unfold(window, cx);
         let Some(detail) = self.thread.clone() else {
             return div().into_any_element();
         };

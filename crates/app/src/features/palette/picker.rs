@@ -11,6 +11,7 @@ use gpui_kit::{prelude::FluentBuilder, *};
 use super::filter;
 use crate::{
     actions::*,
+    motion,
     state::{AppState, Overlay},
     theme::colors,
     ui,
@@ -300,7 +301,7 @@ impl Render for Picker {
                 .on_action(cx.listener(|this, _: &OpenThread, window, cx| {
                     this.run(this.selected, window, cx)
                 }))
-                .child(panel),
+                .child(motion::panel_in(panel)),
         )
     }
 }
