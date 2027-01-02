@@ -29,13 +29,25 @@ Picked from four directions (`docs/design/prototypes/icons.html`): Lucide as it 
   are sharp at 125 % scale (16 px = 20 device pixels). One colour: GPUI uses only the alpha of the SVG.
   Exceptions: Bold has stroke 2, the digits of the numbered list 1.25.
 - **Tones:** info and success are circles, an error is a triangle, so the shape tells them apart without the colour.
-- **States:** selected folder = water (`-on`). Starred mail = full star (`tide-star-fill`). Do not use water for any
-  other state.
+- **States:** selected folder = water (`-on`). Starred mail = full star (`tide-star-fill`). For water elsewhere, see
+  2026-12-24.
 - Rejected: Fluent (makes the app look like Outlook), Phosphor (not its own, no good "Move to").
 
 ### 2026-12-12: minimum window height 640
 
 Was 560. Below 640 an inline reply cannot show Send and three lines of text (plan 015).
+
+### 2026-12-24: the "Open mail" look
+
+Picked from two directions (`docs/design/prototypes/tide-refresh.html`). The old look felt dated: borders around every
+pane, and mail on a light card in a dark window.
+
+- One window colour and no pane borders. The open mail is a sheet, and the selected row joins it.
+- Also: day headings in the list, attachment cards, folded quotes, an empty inbox with water. Command, search and
+  Appearance follow the same look.
+- **Water rule:** water shows where you are, and when the app is calm or working. So: the selected folder, the empty
+  inbox, and sync. Nothing else.
+- The look comes first, without motion. Sync and animations come after it.
 
 ## Ideas, not planned
 
