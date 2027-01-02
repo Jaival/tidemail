@@ -53,7 +53,7 @@ Both the app and `bench` take `--db <path>`. The fake mailbox lives in `bench.db
 2. **Layout presets** (see `docs/adr/0002-layout-presets.md`), chosen in the Ctrl+K palette, switched live:
    - The open mail is on a raised sheet, the only large surface of its own; navigation and list lie on the window. In the inbox, the group tabs, "Mark all read" and "Archive all" stand above the list.
    - **Tide** (default): three panes. Sidebar (inbox, starred, sent, drafts, archive, accounts, projects, labels with unread counts), virtualized thread list with two-line rows (avatar, sender and date, then subject and snippet) under day headings (Today, Yesterday, Earlier this week, Last week, then months), reader. The selected row runs into the sheet of the mail.
-   - **Command:** no sidebar. Tabs in the title bar, one-line rows over the full width, `Enter` opens the thread on a sheet in the middle of the window, `Esc` returns. `j/k` move the selection without opening. Key-hint bar at the bottom.
+   - **Command:** no sidebar. Tabs in the title bar, one-line rows over the full width, `Enter` opens the thread on a sheet in the middle of the window, `Esc` returns. `j/k` move the selection without opening; after an archive or trash the next mail is selected, and it opens only if a mail was open. Key-hint bar at the bottom.
    - An empty inbox group says "All clear" once the first sync is done, and links to the next group with unread mail. Other empty lists say so in a line of text.
    - Drafts are shown read-only from the `DRAFT` label until Phase 3.
 3. **Reader:** safe HTML rendering (see below), plain-text fallback with a quote at its end closed until you open it, attachments as cards with download/open.

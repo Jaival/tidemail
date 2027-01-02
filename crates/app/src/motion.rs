@@ -40,6 +40,15 @@ pub const SENT_FORM: Duration = Duration::from_millis(120);
 const SENT_WAIT: Duration = Duration::from_millis(90);
 /// Until the mail is back.
 pub const SENT: Duration = SENT_WAIT.saturating_add(SENT_FORM);
+/// The list can show what an action did for this long after it. What changes
+/// later comes from sync and has no motion.
+pub const ACTED: Duration = Duration::from_secs(1);
+const ROW_OUT: Duration = Duration::from_millis(100);
+/// The gap of a row that left shows for this long, then the rows close it.
+pub const GAP: Duration = Duration::from_millis(60);
+const ROW_MOVE: Duration = Duration::from_millis(140);
+/// A row is back in the list, and all rows are at rest.
+pub const ROW_BACK: Duration = Duration::from_millis(160);
 /// The height of the sync wave changes, or its percentage.
 const WAVE: Duration = Duration::from_millis(500);
 /// One round of the two pieces of a wave without a percentage.
@@ -208,6 +217,43 @@ pub fn sent_form<E: Styled + IntoElement + 'static>(form: E) -> AnimationElement
 pub fn sent_mail(number: usize, window: &mut Window, cx: &mut App) -> f32 {
     let t = since("sent-mail", number, SENT, Easing::Linear, window, cx);
     EASE.sample((t * SENT.as_secs_f32() - SENT_WAIT.as_secs_f32()) / SENT_FORM.as_secs_f32())
+}
+
+/// Where a row of the mail list is drawn, beside its place: px to the right and
+/// down.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub x: f32,
+    pub y: f32,
+    pub opacity: f32,
+}
+
+impl Place {
+    pub const REST: Self = Self { x: 0., y: 0., opacity: 1. };
+    /// A row that comes back into the list starts here.
+    pub const NEW: Self = Self { x: -20., y: 0., opacity: 0. };
+}
+
+/// How far a motion of this `length` is, 0 to 1.
+fn eased(since: Duration, length: Duration) -> f32 {
+    EASE.sample((since.as_secs_f32() / length.as_secs_f32()).min(1.))
+}
+
+/// A row that left the list this long ago, from where it was. `None`: it is out.
+pub fn row_leaves(from: Place, since: Duration) -> Option<Place> {
+    let t = eased(since, ROW_OUT);
+    let place = Place { x: from.x - 36. * t, opacity: from.opacity * (1. - t), ..from };
+    (since < ROW_OUT).then_some(place)
+}
+
+/// A row on its way to its place, from where it was this long ago.
+pub fn row_settles(from: Place, since: Duration) -> Place {
+    let (back, moved) = (eased(since, ROW_BACK), eased(since, ROW_MOVE));
+    Place {
+        x: from.x * (1. - back),
+        y: from.y * (1. - moved),
+        opacity: from.opacity + (1. - from.opacity) * back,
+    }
 }
 
 /// Runs for as long as `element` is on screen; `draw` gets the seconds for

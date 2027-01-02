@@ -591,6 +591,246 @@ fn a_star_is_new_for_a_moment(cx: &mut TestAppContext) {
     assert!(!new(cx));
 }
 
+/// Press `keys`, and the list shows what that did to `threads`.
+fn act(shell: &Entity<Shell>, keys: &str, threads: &[i64], cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes(keys);
+    cx.run_until_parked();
+    changed(shell, threads, cx);
+}
+
+/// The engine tells that `threads` came into Main or left it.
+fn changed(shell: &Entity<Shell>, threads: &[i64], cx: &mut VisualTestContext) {
+    let state = shell.read_with(cx, |s, _| s.state.clone());
+    state.update(cx, |s, cx| s.on_data_changed(threads.to_vec(), vec!["INBOX/main".into()], cx));
+    frame(16, cx);
+}
+
+/// Top of each of these rows; `None` if it is not drawn.
+fn tops<const N: usize>(rows: [&'static str; N], cx: &mut VisualTestContext) -> [Option<f32>; N] {
+    rows.map(|row| cx.debug_bounds(row).map(|b| b.top().into()))
+}
+
+/// The label behind "Main", which undo gives back to the mails.
+const IN_INBOX: &str = "
+    INSERT INTO labels (id, account_id, gmail_id, label_key, name, is_system)
+    VALUES (1, 1, 'INBOX', 'INBOX', 'Inbox', 1);
+    INSERT INTO message_labels SELECT id, 1 FROM messages;";
+
+/// [`shell`] with mail that undo can put back. Thread 3 is unread: it is marked
+/// read when it opens in place of 4.
+fn shell_with_undo(preset: Preset, cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+    let unread = "UPDATE threads SET unread_count = 1 WHERE id = 3;";
+    shell_with(preset, &format!("{MAIL}{IN_INBOX}{unread}"), 0, cx)
+}
+
+/// `count` mails of now in Main; the newest is thread `count`.
+fn many(count: i64) -> String {
+    let now = tidemail_db::now_ms();
+    let rows: Vec<String> = (1..=count)
+        .map(|id| format!("({id}, 1, 't{id}', {now} + {id}, 'Zebra', '', 'Bob', 1, 0, 0, 0)"))
+        .collect();
+    format!(
+        "INSERT INTO accounts (id, email, color, sort_order) VALUES (1, 'a@x.io', '#1', 0);
+         INSERT INTO threads (id, account_id, gmail_id, last_date, subject, snippet, participants,
+                              message_count, unread_count, has_attachment, is_starred)
+         VALUES {};
+         INSERT INTO thread_labels (label_key, last_date, thread_id, account_id)
+         SELECT 'INBOX/main', last_date, id, account_id FROM threads;
+         INSERT INTO messages (id, account_id, gmail_id, thread_id, from_name, from_email, to_text,
+                               subject, snippet, internal_date, is_unread, is_starred,
+                               has_attachment, body_state)
+         SELECT id, 1, 'm' || id, id, 'Bob', 'b@x.io', '', subject, '', last_date, 0, 0, 0, 0
+         FROM threads;
+         {IN_INBOX}",
+        rows.join(",")
+    )
+}
+
+#[gpui_kit::test]
+fn an_archived_row_leaves_and_the_rows_close_the_gap(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Tide, cx);
+    cx.simulate_keystrokes("j");
+    moving(cx);
+    let rest = tops(["row-4", "row-3", "row-2"], cx);
+    let left = cx.debug_bounds("row-4").unwrap().left();
+    act(&shell, "e", &[4], cx);
+    // The next mail is open already, and the list looks as before.
+    assert_eq!(current(&shell, cx).0, Some(3));
+    assert_eq!(tops(["row-4", "row-3", "row-2"], cx), rest);
+    frame(50, cx);
+    assert!(cx.debug_bounds("row-4").unwrap().left() < left - px(18.));
+    assert_eq!(tops(["row-3"], cx), [rest[1]]);
+    frame(60, cx);
+    let [gone, next] = tops(["row-4", "row-3"], cx);
+    assert_eq!(gone, None);
+    assert!(next < rest[1] && next > rest[0], "{next:?}");
+    frame(120, cx);
+    assert_eq!(tops(["row-3", "row-2"], cx), [rest[0], rest[1]]);
+    assert!(!frame(16, cx));
+}
+
+#[gpui_kit::test]
+fn quick_presses_start_from_where_the_rows_are(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Tide, cx);
+    cx.simulate_keystrokes("j");
+    moving(cx);
+    let [end, mut last] = tops(["row-4", "row-1"], cx);
+    for id in [4, 3, 2] {
+        act(&shell, "e", &[id], cx);
+        // No jump of a row: only what it glides in the 16 ms of `act`.
+        let [now] = tops(["row-1"], cx);
+        assert!(now <= last && last.unwrap() - now.unwrap() < 20., "{id}: {now:?} {last:?}");
+        frame(75, cx);
+        let [now] = tops(["row-1"], cx);
+        assert!(now < last, "{id}: {now:?} {last:?}");
+        last = now;
+    }
+    assert_eq!(current(&shell, cx).0, Some(1));
+    frame(200, cx);
+    assert_eq!(tops(["row-1", "row-2"], cx), [end, None]);
+}
+
+#[gpui_kit::test]
+fn undo_opens_the_gap_and_the_row_comes_back(cx: &mut TestAppContext) {
+    for preset in [Preset::Tide, Preset::Command] {
+        let mut cx = cx.clone();
+        let (shell, cx) = shell_with_undo(preset, &mut cx);
+        cx.simulate_keystrokes("j");
+        let rest = tops(["row-4", "row-3"], cx);
+        let left = cx.debug_bounds("row-4").unwrap().left();
+        act(&shell, "e", &[4], cx);
+        assert_eq!(tops(["row-4", "row-3"], cx), [None, rest[0]], "{preset:?}");
+        moving(cx);
+        act(&shell, "ctrl-z", &[4], cx);
+        assert_eq!(tops(["row-3"], cx), [rest[0]], "{preset:?}");
+        frame(40, cx);
+        let [back, next] = tops(["row-4", "row-3"], cx);
+        assert_eq!(back, rest[0], "{preset:?}");
+        assert!(next > rest[0] && next < rest[1], "{preset:?}: {next:?}");
+        let x = cx.debug_bounds("row-4").unwrap().left();
+        assert!(x < left && x > left - px(20.), "{preset:?}: {x:?}");
+        frame(130, cx);
+        assert_eq!(tops(["row-4", "row-3"], cx), rest, "{preset:?}");
+        assert_eq!(cx.debug_bounds("row-4").unwrap().left(), left, "{preset:?}");
+        assert!(!frame(16, cx), "{preset:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn undo_takes_back_a_row_that_still_leaves(cx: &mut TestAppContext) {
+    let (shell, cx) = shell_with_undo(Preset::Tide, cx);
+    cx.simulate_keystrokes("j");
+    moving(cx);
+    act(&shell, "e", &[4], cx);
+    frame(20, cx);
+    let at = cx.debug_bounds("row-4").unwrap().origin;
+    act(&shell, "ctrl-z", &[4], cx);
+    let back = cx.debug_bounds("row-4").unwrap().origin;
+    assert_eq!(back.y, at.y);
+    // `act` lets 16 ms pass: it went on a little, and then it turned.
+    assert!(back.x < at.x && back.x > at.x - px(12.), "{back:?} {at:?}");
+    frame(60, cx);
+    assert!(cx.debug_bounds("row-4").unwrap().left() > at.x);
+}
+
+/// Sync, an action on many mails and "Animation effects" off.
+#[gpui_kit::test]
+fn only_one_mail_of_the_user_moves_the_rows(cx: &mut TestAppContext) {
+    for case in ["sync", "many", "off"] {
+        let mut cx = cx.clone();
+        let (shell, cx) = shell(Preset::Tide, &mut cx);
+        cx.simulate_keystrokes("j");
+        let [first] = tops(["row-4"], cx);
+        let state = shell.read_with(cx, |s, _| s.state.clone());
+        let next = match case {
+            "off" => {
+                act(&shell, "e", &[4], cx);
+                "row-3"
+            }
+            "many" => {
+                moving(cx);
+                state.update(cx, |s, cx| s.archive_all(vec![4, 3], "Archived".into(), cx));
+                cx.run_until_parked();
+                changed(&shell, &[4, 3], cx);
+                "row-2"
+            }
+            _ => {
+                moving(cx);
+                let sql = "DELETE FROM thread_labels WHERE thread_id = 4";
+                state.read_with(cx, |s, _| s.db.with(|c| c.execute_batch(sql)).unwrap());
+                changed(&shell, &[4], cx);
+                "row-3"
+            }
+        };
+        assert_eq!(tops(["row-4", next], cx), [None, first], "{case}");
+    }
+}
+
+#[gpui_kit::test]
+fn the_last_row_of_a_day_takes_its_heading_with_it(cx: &mut TestAppContext) {
+    let now = tidemail_db::now_ms();
+    let mail = format!("{MAIL} UPDATE threads SET last_date = {now} WHERE id = 4;
+                        UPDATE thread_labels SET last_date = {now} WHERE thread_id = 4;");
+    let (shell, cx) = shell_with(Preset::Tide, &mail, 0, cx);
+    cx.simulate_keystrokes("j");
+    moving(cx);
+    let names = ["heading-Today", "row-4", "heading-January 1970", "row-3"];
+    let rest = tops(names, cx);
+    act(&shell, "e", &[4], cx);
+    assert_eq!(tops(names, cx), rest);
+    frame(300, cx);
+    assert_eq!(tops(names, cx), [None, None, rest[0], rest[1]]);
+}
+
+#[gpui_kit::test]
+fn rows_move_at_the_end_of_a_long_list(cx: &mut TestAppContext) {
+    let (shell, cx) = shell_with(Preset::Tide, &many(30), 0, cx);
+    cx.simulate_resize(size(px(1000.), px(600.)));
+    let list = shell.read_with(cx, |s, _| s.list.clone());
+    // At the top, undo pushes a row out of the window: it is drawn until then.
+    cx.simulate_keystrokes("j");
+    act(&shell, "e", &[30], cx);
+    let bottom = list.read_with(cx, |l, _| l.scroll().bounds().bottom());
+    let last: &'static str = (1..30)
+        .map(|id| &*Box::leak(format!("row-{id}").into_boxed_str()))
+        .find(|row| cx.debug_bounds(row).is_some_and(|b| b.top() < bottom))
+        .unwrap();
+    moving(cx);
+    let [before] = tops([last], cx);
+    act(&shell, "ctrl-z", &[30], cx);
+    assert_eq!(tops([last], cx), [before]);
+    frame(300, cx);
+    let [after] = tops([last], cx);
+    assert!(after.is_none_or(|top| px(top) >= bottom), "{after:?} {bottom:?}");
+    // The next mail comes into view with its heading: the rows glide there.
+    let scroll_to = |top: f32, cx: &mut VisualTestContext| {
+        list.update(cx, |l, cx| {
+            l.scroll().set_offset(gpui_kit::point(px(0.), px(-top)));
+            cx.notify();
+        });
+        frame(16, cx);
+    };
+    cx.simulate_keystrokes("k");
+    scroll_to(16., cx);
+    let rest = tops(["row-30", "row-29", "row-28"], cx);
+    act(&shell, "e", &[30], cx);
+    assert_eq!(tops(["row-30", "row-29", "row-28"], cx), rest);
+    frame(300, cx);
+    assert_eq!(tops(["row-29"], cx), [rest[0].map(|top| top + 16.)]);
+    // Far from it, the list goes back at once.
+    scroll_to(700., cx);
+    act(&shell, "e", &[29], cx);
+    assert_eq!(tops(["row-28"], cx), [rest[0].map(|top| top + 16.)]);
+    // At the end the list gets shorter: the rows above come down.
+    list.update(cx, |l, cx| l.open_index(27, cx));
+    frame(16, cx);
+    let rest = tops(["row-1", "row-2", "row-3"], cx);
+    act(&shell, "e", &[1], cx);
+    assert_eq!(tops(["row-1", "row-2", "row-3"], cx), rest);
+    frame(300, cx);
+    assert_eq!(tops(["row-1", "row-2", "row-3"], cx), [None, rest[0], rest[1]]);
+}
+
 #[gpui_kit::test]
 fn a_section_folds_to_its_active_row(cx: &mut TestAppContext) {
     let labels = "
@@ -840,6 +1080,24 @@ fn list_keys_open_only_while_reading_in_command(cx: &mut TestAppContext) {
         clear(&shell, cx);
         walk(&shell, &[(key, 4, reading)], cx);
     }
+}
+
+/// `e` goes to the next mail, and opens it only if a mail was open.
+#[gpui_kit::test]
+fn archive_stays_on_the_list_in_command(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Command, cx);
+    moving(cx);
+    cx.simulate_keystrokes("j");
+    let rest = tops(["row-4", "row-3"], cx);
+    act(&shell, "e", &[4], cx);
+    assert_eq!(current(&shell, cx), (Some(3), false));
+    // The row leaves in view.
+    assert_eq!(tops(["row-4", "row-3"], cx), rest);
+    frame(300, cx);
+    assert_eq!(tops(["row-4", "row-3"], cx), [None, rest[0]]);
+    cx.simulate_keystrokes("enter");
+    act(&shell, "e", &[3], cx);
+    assert_eq!(current(&shell, cx), (Some(2), true));
 }
 
 /// Threads in Main: `today` of today and `yesterday` of the day before. Ids go
