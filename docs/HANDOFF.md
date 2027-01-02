@@ -34,6 +34,10 @@ Phase 4 (inbox groups, projects; ADR 0005) is built. History up to 2026-12-16 (P
   - The Visual C++ runtime is built into the exe (`.cargo/config.toml`), and the installer offers the WebView2 download page if WebView2 is missing.
   - The installer has the licence texts: `cargo-about` lists the libraries (`about.toml`), `installer/licenses/` has the icons and the WebView2 loader, the fonts have their own files.
   - Not tested: a Google client with the audience "Personal" (the guide recommends it for one account, from Google's help pages).
+- 0.2.4, animations (`plans/026`), three groups: PRs #48, #49, #50, merged 2027-01-01 and 2027-01-02. Feature code names a motion from `crates/app/src/motion.rs`; the mail list moves only for one mail that the user acted on (`features/list/glide.rs`). In Command the list stays open after an archive (decided by the user).
+  - Bench before and after group 3, charger connected: the app budgets pass and are the same. `bench-all` still exits 1, on the version before too. Run it with the charger connected: on battery a cold launch takes about 600 ms instead of 250 ms.
+  - One start per `bench-all` run takes about 1.1 s, shortly after the database bench that runs first. Without that, every start took 249 to 296 ms.
+  - "Search per keystroke" p95 is 33 to 48 ms (budget 30); it was 12 ms until 2026-11-21 and 44 ms on 2026-12-12. Ruled out: the code (the November code is as slow), the SQLite version, the file (a new `fakegen` file is as slow), `mmap_size` and the page cache. Left: something on the PC. Not found what.
 
 ## Next
 
