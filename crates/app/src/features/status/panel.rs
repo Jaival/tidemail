@@ -315,28 +315,29 @@ fn account_details(
     rows
 }
 
-/// How far a job is: a wave for mail that comes in, a bar for the rest. The
-/// bar keeps its place while there is no percentage. In high contrast each is
-/// a bar: full for new mail, of which nobody knows how much there is.
-fn meter(job: &Job, c: &Colors) -> AnyElement {
+/// How far a job is, as a wave. Without a percentage only mail that comes in
+/// has one, and the rest keeps its place free. In high contrast each is a bar:
+/// full for new mail, of which nobody knows how much there is.
+fn meter(job: &Job, c: &Colors) -> Div {
     let part = job.percent.map(|p| f32::from(p) / 100.);
-    if job.water && !c.sheet_is_window() {
+    // Each has its line in the middle of the same place: no row changes its
+    // height when a percentage comes. The wave is higher than the rest of it.
+    let place = div().h(ui::rem(9.));
+    if (job.water || part.is_some()) && !c.sheet_is_window() {
         let (rest, done) = (c.fg.opacity(0.2), c.accent);
-        // Its line is in the middle, where the bar is.
-        let line = div().mt(px(3.75)).mb(px(-2.25)).h(ui::rem(7.5));
-        return motion::flow(line, move |d, seconds| d.child(wave(part, seconds, rest, done)))
-            .into_any_element();
+        let line = div().h(ui::rem(7.5));
+        let wave = motion::flow(line, move |d, seconds| d.child(wave(part, seconds, rest, done)));
+        return place.pt(ui::rem(3.75)).child(wave);
     }
-    div()
-        .mt(px(6.))
-        .h(px(3.))
+    let bar = div()
+        .h(ui::rem(3.))
         .rounded(px(2.))
         .overflow_hidden()
         .when_some(part.or(job.water.then_some(1.)), |d, part| {
             d.bg(c.nav_selected)
                 .child(div().h_full().w(relative(part)).rounded(px(2.)).bg(c.accent))
-        })
-        .into_any_element()
+        });
+    place.pt(ui::rem(6.)).child(bar)
 }
 
 /// The line of a job after `seconds`: waves in `done`, and straight in `rest`

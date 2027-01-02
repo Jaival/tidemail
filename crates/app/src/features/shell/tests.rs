@@ -548,6 +548,35 @@ fn the_sync_wave_flows_until_the_mail_is_here(cx: &mut TestAppContext) {
     assert!(!frame(16, cx));
 }
 
+/// Other work than new mail has the wave too, once it has a percentage.
+#[gpui_kit::test]
+fn a_download_has_the_wave_once_bytes_arrive(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Tide, cx);
+    moving(cx);
+    let state = shell.read_with(cx, |s, _| s.state.clone());
+    state.update_in(cx, |s, window, cx| s.set_text_size(150, window, cx));
+    let mut download = Download { id: 1, name: "a.pdf".into(), size: 100, ..Download::default() };
+    let mut heights = Vec::new();
+    for (received, flows) in [(0, false), (50, true)] {
+        download.received = received;
+        state.update(cx, |s, cx| {
+            s.status.accounts = vec![AccountSync { account_id: 1, ..Default::default() }];
+            s.downloads = vec![download.clone()];
+            s.refresh_activity(cx);
+            assert!(matches!(&s.activity.jobs[..], [job] if !job.water));
+        });
+        cx.simulate_keystrokes("ctrl-j");
+        frame(200, cx);
+        frame(16, cx);
+        assert_eq!(frame(400, cx), flows, "{received}");
+        heights.push(cx.debug_bounds("activity").unwrap().size.height);
+        cx.simulate_keystrokes("ctrl-j");
+        frame(16, cx);
+    }
+    // The row does not grow when the wave comes, at any text size.
+    assert_eq!(heights[0], heights[1]);
+}
+
 #[gpui_kit::test]
 fn a_star_is_new_for_a_moment(cx: &mut TestAppContext) {
     let (shell, cx) = shell(Preset::Tide, cx);

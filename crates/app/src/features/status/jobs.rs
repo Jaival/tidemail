@@ -88,7 +88,7 @@ pub struct Job {
     pub title: String,
     pub detail: String,
     pub percent: Option<u8>,
-    /// Mail that comes in is drawn as water, other work as a bar.
+    /// Mail that comes in: its wave runs also without a percentage.
     pub water: bool,
     /// The first one is the main one.
     pub fixes: Vec<Fix>,

@@ -166,6 +166,6 @@ At the end of each phase: `cargo build --release`, `cargo clippy --workspace --a
 - Windows Defender: add a README step to exclude the data folder (it slows SQLite writes).
 - Do not add features I did not list. Ask before adding code for unlikely edge cases.
 - Errors: show sync errors in the status line and in Activity. Never block the UI on errors.
-- Progress: a percentage in the status line, a bar in Activity, and a wave there for mail that comes in (a plain bar in high contrast). Where only "N left" is known, the percentage is the share done of the most seen.
+- Progress: a percentage in the status line, and a wave in Activity (a plain bar in high contrast). Where only "N left" is known, the percentage is the share done of the most seen.
 
 Start with Phase 1G-A. Before writing code, show me the module layout for approval.
