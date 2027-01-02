@@ -699,8 +699,6 @@ fn undo_opens_the_gap_and_the_row_comes_back(cx: &mut TestAppContext) {
         let rest = tops(["row-4", "row-3"], cx);
         let left = cx.debug_bounds("row-4").unwrap().left();
         act(&shell, "e", &[4], cx);
-        // Command shows the next mail in place of the list.
-        cx.simulate_keystrokes("escape");
         assert_eq!(tops(["row-4", "row-3"], cx), [None, rest[0]], "{preset:?}");
         moving(cx);
         act(&shell, "ctrl-z", &[4], cx);
@@ -1082,6 +1080,24 @@ fn list_keys_open_only_while_reading_in_command(cx: &mut TestAppContext) {
         clear(&shell, cx);
         walk(&shell, &[(key, 4, reading)], cx);
     }
+}
+
+/// `e` goes to the next mail, and opens it only if a mail was open.
+#[gpui_kit::test]
+fn archive_stays_on_the_list_in_command(cx: &mut TestAppContext) {
+    let (shell, cx) = shell(Preset::Command, cx);
+    moving(cx);
+    cx.simulate_keystrokes("j");
+    let rest = tops(["row-4", "row-3"], cx);
+    act(&shell, "e", &[4], cx);
+    assert_eq!(current(&shell, cx), (Some(3), false));
+    // The row leaves in view.
+    assert_eq!(tops(["row-4", "row-3"], cx), rest);
+    frame(300, cx);
+    assert_eq!(tops(["row-4", "row-3"], cx), [None, rest[0]]);
+    cx.simulate_keystrokes("enter");
+    act(&shell, "e", &[3], cx);
+    assert_eq!(current(&shell, cx), (Some(2), true));
 }
 
 /// Threads in Main: `today` of today and `yesterday` of the day before. Ids go

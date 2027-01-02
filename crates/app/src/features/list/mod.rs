@@ -324,8 +324,9 @@ impl ThreadList {
         }));
     }
 
-    /// Re-read the loaded range once per burst of changes. If the opened
-    /// thread left the view (archive, trash), open the row that took its place.
+    /// Re-read the loaded range once per burst of changes. If the current
+    /// thread left the view (archive, trash), the row that took its place is
+    /// next: opened like with j/k, so Command stays on the list.
     fn schedule_refresh(&mut self, cx: &mut Context<Self>) {
         if self.refresh.is_some() {
             return;
@@ -370,7 +371,8 @@ impl ThreadList {
                     if this.rows.is_empty() {
                         this.state.update(cx, |s, cx| s.clear_selection(cx));
                     } else {
-                        this.open_index(ix.min(this.rows.len() - 1), cx);
+                        let open = this.state.read(cx).opens_on_move();
+                        this.move_to(ix.min(this.rows.len() - 1), open, cx);
                     }
                 }
                 if let Some(before) = before {
