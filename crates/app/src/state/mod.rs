@@ -9,7 +9,11 @@ mod drafts;
 mod labels;
 mod projects;
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use gpui_kit::{App, AppContext, Context, EventEmitter, SharedString, Task, Window};
 use tidemail_db::{
@@ -261,6 +265,11 @@ pub struct AppState {
     /// The thread the user starred a moment ago: its star plays. The task
     /// ends that.
     pub new_star: Option<(i64, Task<()>)>,
+    /// Threads the user acted on, one at a time, and when: the list moves
+    /// their rows.
+    acted: Vec<(i64, Instant)>,
+    /// The last of these actions and its thread, for undo.
+    last_act: Option<(i64, i64)>,
     /// The project the reader suggests for its thread: (thread, project key).
     /// The `p` picker lists it first at once, so `p` `Enter` accepts it.
     pub suggested: Option<(i64, String)>,
@@ -326,6 +335,8 @@ impl AppState {
             open_account: None,
             selected: None,
             new_star: None,
+            acted: Vec::new(),
+            last_act: None,
             suggested: None,
             reading: false,
             searching: false,
@@ -495,28 +506,57 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         let engine = self.engine.clone();
+        // Without a text it is not the user's: a mail that opens gets read.
+        let one = match thread_ids[..] {
+            [id] if text.is_some() => Some(id),
+            _ => None,
+        };
+        if let Some(id) = one {
+            self.acts_on(id, cx);
+        }
         let req = ActionRequest { thread_ids, kind };
         let task = cx.background_spawn(async move { engine.apply_action(req) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
-            let _ = this.update(cx, |_, cx| match (result, text) {
-                (Ok(ticket), Some(text)) => cx.emit(StateEvent::ActionDone {
-                    text,
-                    action_ids: ticket.action_ids,
-                    offer: None,
-                }),
-                (Ok(_), None) => {}
-                (Err(e), text) => cx.emit(StateEvent::ActionFailed {
-                    text: format!(
-                        "{} failed. {}",
-                        text.unwrap_or("Action".into()),
-                        format::user_error(&e)
-                    )
-                    .into(),
-                }),
+            let _ = this.update(cx, |this, cx| {
+                if let (Some(id), Ok(ticket)) = (one, &result) {
+                    this.last_act = ticket.action_ids.first().map(|action| (*action, id));
+                }
+                match (result, text) {
+                    (Ok(ticket), Some(text)) => cx.emit(StateEvent::ActionDone {
+                        text,
+                        action_ids: ticket.action_ids,
+                        offer: None,
+                    }),
+                    (Ok(_), None) => {}
+                    (Err(e), text) => cx.emit(StateEvent::ActionFailed {
+                        text: format!(
+                            "{} failed. {}",
+                            text.unwrap_or("Action".into()),
+                            format::user_error(&e)
+                        )
+                        .into(),
+                    }),
+                }
             });
         })
         .detach();
+    }
+
+    /// The user does something with one thread: see [`Self::acted_on`].
+    fn acts_on(&mut self, thread_id: i64, cx: &App) {
+        let now = cx.background_executor().now();
+        self.acted.retain(|(_, at)| now.saturating_duration_since(*at) < motion::ACTED);
+        self.acted.push((thread_id, now));
+    }
+
+    /// The user did something with this thread alone a moment ago: if it leaves
+    /// the list or comes back, its row moves.
+    pub fn acted_on(&self, thread_id: i64, cx: &App) -> bool {
+        let now = cx.background_executor().now();
+        self.acted
+            .iter()
+            .any(|(id, at)| *id == thread_id && now.saturating_duration_since(*at) < motion::ACTED)
     }
 
     /// The user stars this thread.
@@ -620,6 +660,9 @@ impl AppState {
             if a.undo_ids.iter().any(|id| action_ids.contains(id)) {
                 self.activity.drop_job(Key::Request(a.created_at));
             }
+        }
+        if let Some((_, thread)) = self.last_act.filter(|(action, _)| action_ids == [*action]) {
+            self.acts_on(thread, cx);
         }
         let engine = self.engine.clone();
         let task = cx.background_spawn(async move { engine.undo_action(&action_ids) });

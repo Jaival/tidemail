@@ -66,6 +66,16 @@ impl Items {
         &self.list[item]
     }
 
+    /// Each item and its top in the list, in px.
+    pub fn tops(&self) -> impl Iterator<Item = (&Item, f32)> {
+        let mut top = 0.;
+        self.list.iter().zip(self.sizes.iter()).map(move |(item, size)| {
+            let at = top;
+            top += f32::from(size.height);
+            (item, at)
+        })
+    }
+
     pub fn sizes(&self) -> Rc<Vec<Size<Pixels>>> {
         self.sizes.clone()
     }
@@ -119,6 +129,8 @@ mod tests {
         let heights: Vec<f32> = i.sizes().iter().map(|s| s.height.into()).collect();
         assert_eq!(heights, [30., 60., 60., 30., 60., 30., 60.]);
         assert_eq!(i.height(), 330.);
+        let tops: Vec<f32> = i.tops().map(|(_, top)| top).collect();
+        assert_eq!(tops, [0., 30., 90., 150., 180., 240., 270.]);
         // Back from the items to the rows.
         let before: Vec<usize> = (0..=7).map(|item| i.rows_before(item)).collect();
         assert_eq!(before, [0, 0, 1, 2, 2, 3, 3, 4]);

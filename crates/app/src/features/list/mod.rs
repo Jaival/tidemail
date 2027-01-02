@@ -2,10 +2,14 @@
 //! with keyset cursors; j/k move the selection (and open per the preset). In
 //! Tide the rows stand under day headings.
 
+mod glide;
 mod items;
 pub(crate) mod row;
 
-use std::{ops::Range, time::Duration};
+use std::{
+    ops::Range,
+    time::{Duration, Instant},
+};
 
 use chrono::{Local, NaiveDate};
 use gpui_kit::{base::{v_virtual_list, VirtualListScrollHandle}, *};
@@ -17,11 +21,13 @@ use tidemail_db::{
 use crate::{
     data::PAGE,
     format,
+    motion::Place,
     preset::RowStyle,
     state::{AppState, StateEvent},
     theme::colors,
     ui,
 };
+use glide::{Glide, Key};
 use items::{Item, Items};
 
 /// Load the next page when the visible range comes this close to the end.
@@ -62,6 +68,7 @@ pub struct ThreadList {
     /// The rows and headings on screen, and what they were made for.
     items: Items,
     layout: Layout,
+    glide: Glide,
     /// Of the list with headings, and of the list with rows only.
     scroll: VirtualListScrollHandle,
     rows_scroll: UniformListScrollHandle,
@@ -114,6 +121,7 @@ impl ThreadList {
         Self {
             items: Items::of(&first.items, layout),
             layout,
+            glide: Glide::default(),
             state,
             view,
             rows: first.items,
@@ -171,6 +179,28 @@ impl ThreadList {
             let top = -f32::from(handle.offset().y);
             let top = top.max(row.end - room).min(row.start);
             handle.set_offset(point(px(0.), px(-top)));
+        }
+    }
+
+    /// How far the list is scrolled, in px. It scrolls back at its next draw if
+    /// it got too short.
+    fn scrolled(&self) -> f32 {
+        let scroll = self.scroll();
+        let end = self.height() - f32::from(scroll.bounds().size.height);
+        (-f32::from(scroll.offset().y)).min(end.max(0.))
+    }
+
+    /// Everything in the list, and its top in px from that of the list on
+    /// screen.
+    fn places(&self) -> Vec<(Key, f32)> {
+        let scrolled = self.scrolled();
+        self.items.tops().map(|(item, top)| (self.key(item), top - scrolled)).collect()
+    }
+
+    fn key(&self, item: &Item) -> Key {
+        match item {
+            Item::Heading(text) => Key::Heading(text.clone()),
+            Item::Row(ix) => Key::Row(self.rows[*ix].id),
         }
     }
 
@@ -237,6 +267,7 @@ impl ThreadList {
         self.next = None;
         self.error = None;
         self.refresh = None;
+        self.glide = Glide::default();
         self.arrange(cx);
         self.scroll.base_handle().set_offset(Point::default());
         self.rows_scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -325,9 +356,12 @@ impl ThreadList {
             let _ = this.update(cx, |this, cx| {
                 this.refresh = None;
                 let Ok((rows, next)) = result else { return };
-                this.rows = rows;
+                let own = this.user_moved(&rows, cx);
+                let before = (!own.is_empty() && !cx.reduce_motion()).then(|| this.places());
+                let old = std::mem::replace(&mut this.rows, rows);
                 this.next = next;
                 this.arrange(cx);
+                let scrolled = this.scrolled();
                 // While a search is shown the selection belongs to its results:
                 // a thread that leaves the hidden list must not move it.
                 let gone = !this.state.read(cx).searching
@@ -339,12 +373,100 @@ impl ThreadList {
                         this.open_index(ix.min(this.rows.len() - 1), cx);
                     }
                 }
+                if let Some(before) = before {
+                    // The next mail can be far from the rows on screen: the
+                    // list goes there at once.
+                    let near = this.layout.row_height + HEADING * this.layout.text_scale;
+                    if (this.scrolled() - scrolled).abs() > near {
+                        this.glide = Glide::default();
+                    } else {
+                        let after = this.places();
+                        let copy = |id| {
+                            let row = old.iter().find(|r| r.id == id)?;
+                            Some((row.clone(), old_id == Some(id)))
+                        };
+                        let now = cx.background_executor().now();
+                        this.glide.change(before, &after, &own, copy, now);
+                    }
+                }
                 cx.notify();
             });
         }));
     }
 
-    fn render_row(&self, row: &ThreadRow, dots: bool, cx: &Context<Self>) -> AnyElement {
+    /// The threads that leave the list or come into it with the new `rows`
+    /// because the user acted on them, each one alone.
+    fn user_moved(&self, rows: &[ThreadRow], cx: &App) -> Vec<i64> {
+        let state = self.state.read(cx);
+        let only_in = |a: &[ThreadRow], b: &[ThreadRow]| -> Vec<i64> {
+            a.iter()
+                .map(|r| r.id)
+                .filter(|id| state.acted_on(*id, cx) && !b.iter().any(|r| r.id == *id))
+                .collect()
+        };
+        [only_in(&self.rows, rows), only_in(rows, &self.rows)].concat()
+    }
+
+    /// The item at `ix` of the list, where it is drawn at `now`.
+    fn item(&self, ix: usize, dots: bool, now: Instant, cx: &Context<Self>) -> AnyElement {
+        let item = self.items.get(ix);
+        let element = match item {
+            Item::Heading(text) => heading(text.clone(), cx).into_any_element(),
+            Item::Row(ix) => self.render_row(&self.rows[*ix], dots, cx),
+        };
+        match self.glide.place(&self.key(item), now) {
+            Place::REST => element,
+            place => {
+                let height = self.items.sizes()[ix].height;
+                div().w_full().h(height).child(moved(element, place, height)).into_any_element()
+            }
+        }
+    }
+
+    /// The items that the list asks for. The last one brings those that have
+    /// their place outside of the window and still glide out of it.
+    fn drawn(&self, range: Range<usize>, dots: bool, now: Instant, cx: &Context<Self>) -> Vec<AnyElement> {
+        let mut items: Vec<_> = range.clone().map(|ix| self.item(ix, dots, now, cx)).collect();
+        if !self.glide.shifts() {
+            return items;
+        }
+        let Some(last) = items.pop() else { return items };
+        let (places, sizes) = (self.places(), self.items.sizes());
+        let room = f32::from(self.scroll().bounds().size.height);
+        let origin = places[range.end - 1].1;
+        let out = places.iter().enumerate().filter_map(|(ix, (key, top))| {
+            let inside = |top: f32| top < room && top + f32::from(sizes[ix].height) > 0.;
+            let glides = !inside(*top) && inside(top + self.glide.place(key, now).y);
+            (glides && !range.contains(&ix))
+                .then(|| at(top - origin).child(self.item(ix, dots, now, cx)))
+        });
+        let last = div().relative().w_full().h(sizes[range.end - 1].height).child(last).children(out);
+        items.push(last.into_any_element());
+        items
+    }
+
+    /// Copies of the rows that left the list.
+    fn gone(&self, dots: bool, now: Instant, cx: &Context<Self>) -> Vec<AnyElement> {
+        let gone = self.glide.gone.iter().filter_map(|gone| {
+            let place = gone.place(now)?;
+            let (element, height) = match (&gone.key, &gone.row) {
+                (Key::Heading(text), _) => {
+                    (heading(text.clone(), cx).into_any_element(), HEADING * self.layout.text_scale)
+                }
+                (_, Some((row, selected))) => {
+                    let spec = self.state.read(cx).spec();
+                    let row = row::Row { selected: *selected, ..self.row(row, dots, cx) };
+                    let element = row::render(spec.row, spec.row_height, &row, cx);
+                    (element.into_any_element(), self.layout.row_height)
+                }
+                _ => return None,
+            };
+            Some(at(gone.top).child(moved(element, place, px(height))).into_any_element())
+        });
+        gone.collect()
+    }
+
+    fn row<'a>(&self, row: &'a ThreadRow, dots: bool, cx: &App) -> row::Row<'a> {
         let state = self.state.read(cx);
         let account = dots
             .then(|| {
@@ -357,13 +479,17 @@ impl ThreadList {
             .project
             .as_deref()
             .filter(|p| project_key(p) != self.view.label_key);
-        let r = row::Row {
+        row::Row {
             selected: state.selected == Some(row.id),
             account,
             project,
             new_star: state.is_new_star(row.id),
             ..row::Row::of(row)
-        };
+        }
+    }
+
+    fn render_row(&self, row: &ThreadRow, dots: bool, cx: &Context<Self>) -> AnyElement {
+        let r = self.row(row, dots, cx);
         let id = row.id;
         let open = cx.listener(move |this, _, _, cx| {
             if let Some(ix) = this.rows.iter().position(|r| r.id == id) {
@@ -372,6 +498,23 @@ impl ThreadList {
         });
         row::thread(("row", id as u64), &r, row, &self.state, open, cx).into_any_element()
     }
+}
+
+/// `top` px below the top of what it is in.
+fn at(top: f32) -> Div {
+    div().absolute().left_0().top(px(top)).w_full()
+}
+
+/// `element` beside its place, on its way.
+fn moved(element: AnyElement, place: Place, height: Pixels) -> Div {
+    div()
+        .relative()
+        .left(px(place.x))
+        .top(px(place.y))
+        .w_full()
+        .h(height)
+        .opacity(place.opacity)
+        .child(element)
 }
 
 /// Names the days of the rows under it.
@@ -395,7 +538,7 @@ pub fn step(current: Option<usize>, by: isize, len: usize) -> usize {
 }
 
 impl Render for ThreadList {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(error) = &self.error {
             return ui::empty("Could not open the mailbox.", cx)
                 .child(error.clone())
@@ -424,38 +567,38 @@ impl Render for ThreadList {
         }
         self.follow_layout(cx);
         let dots = self.view.account_id.is_none();
-        if self.layout.headings {
-            return v_virtual_list(
+        let now = cx.background_executor().now();
+        if self.glide.moving(now) {
+            window.request_animation_frame();
+        }
+        let list = if self.layout.headings {
+            v_virtual_list(
                 cx.entity(),
                 "threads",
                 self.items.sizes(),
                 move |this, range, _window, cx| {
                     this.painted_to(this.items.rows_before(range.end), cx);
-                    range
-                        .map(|ix| match this.items.get(ix) {
-                            Item::Heading(text) => heading(text.clone(), cx).into_any_element(),
-                            Item::Row(ix) => this.render_row(&this.rows[*ix], dots, cx),
-                        })
-                        .collect()
+                    this.drawn(range, dots, now, cx)
                 },
             )
             .track_scroll(&self.scroll)
             .size_full()
-            .into_any_element();
-        }
-        uniform_list(
-            "threads",
-            self.rows.len(),
-            cx.processor(move |this, range: Range<usize>, _window, cx| {
-                this.painted_to(range.end, cx);
-                range
-                    .map(|ix| this.render_row(&this.rows[ix], dots, cx))
-                    .collect::<Vec<_>>()
-            }),
-        )
-        .track_scroll(&self.rows_scroll)
-        .size_full()
-        .into_any_element()
+            .into_any_element()
+        } else {
+            uniform_list(
+                "threads",
+                self.rows.len(),
+                cx.processor(move |this, range: Range<usize>, _window, cx| {
+                    this.painted_to(range.end, cx);
+                    this.drawn(range, dots, now, cx)
+                }),
+            )
+            .track_scroll(&self.rows_scroll)
+            .size_full()
+            .into_any_element()
+        };
+        let gone = self.gone(dots, now, cx);
+        div().relative().size_full().overflow_hidden().child(list).children(gone).into_any_element()
     }
 }
 
