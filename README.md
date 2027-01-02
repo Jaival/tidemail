@@ -22,7 +22,7 @@ The result is `target\installer\tidemail-setup-<version>.exe`. It installs for t
 
 ### Release
 
-`.github/workflows/release.yml` builds the installer on GitHub.
+`.github/workflows/release.yml` builds the installer on GitHub. [Versioning guide](docs/versioning.md): which number comes next, and what goes in the release text.
 
 1. Set the new `version` in `Cargo.toml`, run `cargo update --workspace` to put it in `Cargo.lock`, and merge both files into `main`.
 2. Tag that commit and push the tag: `git tag -m "Tidemail 0.2.0" v0.2.0`, then `git push origin v0.2.0`. The tag must match the version.
