@@ -315,52 +315,82 @@ fn account_details(
     rows
 }
 
-/// How far a job is: a wave for mail that comes in, a bar for the rest. The
-/// bar keeps its place while there is no percentage.
+/// How far a job is, as a wave. Without a percentage only mail that comes in
+/// has one, and the rest keeps its place free. In high contrast each is a bar:
+/// full for new mail, of which nobody knows how much there is.
 fn meter(job: &Job, c: &Colors) -> Div {
-    // Nobody knows how much new mail there is: all of the wave.
-    let percent = job.percent.or(job.water.then_some(100));
-    let part = percent.map(|p| f32::from(p) / 100.);
-    match part {
-        Some(part) if job.water && !c.sheet_is_window() => div()
-            .mt(px(2.))
-            .mb(px(-2.))
-            .h(ui::rem(9.))
-            .child(wave(part, c.fg.opacity(0.2), c.accent)),
-        part => div()
-            .mt(px(6.))
-            .h(px(3.))
-            .rounded(px(2.))
-            .overflow_hidden()
-            .when_some(part, |d, part| {
-                d.bg(c.nav_selected)
-                    .child(div().h_full().w(relative(part)).rounded(px(2.)).bg(c.accent))
-            }),
+    let part = job.percent.map(|p| f32::from(p) / 100.);
+    // Each has its line in the middle of the same place: no row changes its
+    // height when a percentage comes. The wave is higher than the rest of it.
+    let place = div().h(ui::rem(9.));
+    if (job.water || part.is_some()) && !c.sheet_is_window() {
+        let (rest, done) = (c.fg.opacity(0.2), c.accent);
+        let line = div().h(ui::rem(7.5));
+        let wave = motion::flow(line, move |d, seconds| d.child(wave(part, seconds, rest, done)));
+        return place.pt(ui::rem(3.75)).child(wave);
     }
+    let bar = div()
+        .h(ui::rem(3.))
+        .rounded(px(2.))
+        .overflow_hidden()
+        .when_some(part.or(job.water.then_some(1.)), |d, part| {
+            d.bg(c.nav_selected)
+                .child(div().h_full().w(relative(part)).rounded(px(2.)).bg(c.accent))
+        });
+    place.pt(ui::rem(6.)).child(bar)
 }
 
-/// A line of still waves in `rest`, its `part` from the left in `done`.
-fn wave(part: f32, rest: Hsla, done: Hsla) -> impl IntoElement {
+/// The line of a job after `seconds`: waves in `done`, and straight in `rest`
+/// beside them. With a percentage the end has a dot. Sizes as in Material 3
+/// Expressive, for a height of 10.
+fn wave(part: Option<f32>, seconds: f32, rest: Hsla, done: Hsla) -> impl IntoElement {
     canvas(
-        |_, _, _| {},
-        move |b, _, window, _| {
-            let (width, height) = (f32::from(b.size.width), f32::from(b.size.height));
-            // Drawn for a height of 9 px.
-            let scale = height / 9.;
+        move |_, window, cx| motion::wave(part, seconds, window, cx),
+        move |b, wave, window, _| {
+            let (width, unit) = (f32::from(b.size.width), f32::from(b.size.height) / 10.);
+            let (line, gap, middle) = (4. * unit, 4. * unit, 5. * unit);
+            let length = if part.is_some() { 40. } else { 20. } * unit;
+            // The ends are round: the line starts and stops half its height
+            // before those of its place.
+            let (first, last) = (line / 2., width - line / 2.);
             let at = |x: f32| {
-                let y = 5. - 2.25 * (x / scale / 24. * TAU).sin();
-                b.origin + point(px(x), px(y * scale))
+                let up = 3. * unit * wave.height * ((x / length + wave.phase) * TAU).sin();
+                b.origin + point(px(x), px(middle - up))
             };
-            for (end, color) in [(width, rest), (width * part, done)] {
-                let steps = (end / 2.).ceil();
-                let mut path = PathBuilder::stroke(px(1.5 * scale));
-                path.move_to(at(0.));
+            let round = |from: Point<Pixels>, length: f32, color, window: &mut Window| {
+                let half = px(line / 2.);
+                let bounds = Bounds::new(from - point(half, half), size(px(length + line), px(line)));
+                window.paint_quad(fill(bounds, color).corner_radii(half));
+            };
+            let straight = |from: f32, to: f32, window: &mut Window| {
+                if to > from {
+                    round(b.origin + point(px(from), px(middle)), to - from, rest, window);
+                }
+            };
+            let mut from = first;
+            for (start, end) in &wave.pieces {
+                let [start, end] = [start, end].map(|x| (x * width).clamp(first, last));
+                // It is still at the left end, or already at the right one.
+                if end - start < 0.5 {
+                    continue;
+                }
+                straight(from, start - gap - line, window);
+                let steps = (end - start).ceil();
+                let mut path = PathBuilder::stroke(px(line));
+                path.move_to(at(start));
                 for n in 1..=steps as usize {
-                    path.line_to(at(end * n as f32 / steps));
+                    path.line_to(at(start + (end - start) * n as f32 / steps));
                 }
                 if let Ok(path) = path.build() {
-                    window.paint_path(path, color);
+                    window.paint_path(path, done);
                 }
+                round(at(start), 0., done, window);
+                round(at(end), 0., done, window);
+                from = end + gap + line;
+            }
+            straight(from, last, window);
+            if part.is_some() && from <= last {
+                round(b.origin + point(px(last), px(middle)), 0., done, window);
             }
         },
     )

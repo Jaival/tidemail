@@ -50,6 +50,14 @@ const SHEET_GAP: f32 = 8.0;
 /// Widest sheet in Command, where it has the whole window; in px at 100 %.
 const SHEET_MAX: f32 = 780.0;
 
+/// The motions of this frame.
+struct Moving {
+    sections: Sections,
+    calm: motion::Calm,
+    /// Opacity of the mail behind a message that was sent.
+    mail: f32,
+}
+
 /// The view of the top overlay.
 enum Open {
     Picker(Overlay, Entity<Picker>),
@@ -97,6 +105,10 @@ pub struct Shell {
     /// Compose form: a new message in the reader's place, a reply / forward
     /// inline at the bottom of the reader.
     compose: Option<(Entity<Compose>, Subscription)>,
+    /// The form of a sent message while it leaves; the task takes it away.
+    sent: Option<(Entity<Compose>, Task<()>)>,
+    /// How many messages were sent: the mail behind each one comes back.
+    sent_number: usize,
     /// The compose field that had focus when an overlay opened over it;
     /// focus goes back there when the last overlay closes.
     compose_focus: Option<FocusHandle>,
@@ -120,9 +132,13 @@ impl Shell {
             | StateEvent::SidebarChanged
             | StateEvent::StatusChanged
             | StateEvent::ActivityChanged
-            | StateEvent::ReadingChanged
             | StateEvent::ComposeChanged
             | StateEvent::SettingsChanged => cx.notify(),
+            StateEvent::SelectionChanged => this.end_sent(cx),
+            StateEvent::ReadingChanged => {
+                this.end_sent(cx);
+                cx.notify();
+            }
             StateEvent::OverlaysChanged => {
                 let open = state.read(cx).activity_open;
                 let panel = this.activity.take().filter(|_| open);
@@ -224,6 +240,8 @@ impl Shell {
             toast_timer: None,
             leaving: None,
             compose: None,
+            sent: None,
+            sent_number: 0,
             compose_focus: None,
             _subscriptions: vec![sub, leave, lost, observe],
         }
@@ -366,6 +384,7 @@ impl Shell {
             self.show_toast(Toast::new(Tone::Info, text), window, cx);
             return;
         };
+        self.end_sent(cx);
         let mail = OutgoingMail { account_id, ..mail };
         let inline = mail.reply.as_ref().map(|r| r.thread_id);
         let state = self.state.clone();
@@ -374,7 +393,7 @@ impl Shell {
             ComposeEvent::Send(mail) => {
                 let mail = (**mail).clone();
                 this.state.update(cx, |s, cx| s.send(mail, cx));
-                this.close_compose(window, cx);
+                this.close_sent(window, cx);
             }
             ComposeEvent::Close => this.save_and_close_compose(window, cx),
         });
@@ -447,6 +466,43 @@ impl Shell {
             self.reader.update(cx, |r, cx| r.set_compose(None, cx));
             self.state.update(cx, |s, cx| s.set_composing(None, cx));
             self.focus.focus(window, cx);
+        }
+    }
+
+    /// Close the form of a message that was sent. It leaves over the mail, which
+    /// has the keys at once.
+    fn close_sent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let form = self.compose().cloned();
+        self.close_compose(window, cx);
+        let Some(form) = form.filter(|_| !cx.reduce_motion()) else {
+            return;
+        };
+        let time = match form.read(cx).thread() {
+            Some(thread) => {
+                self.reader.update(cx, |r, cx| r.show_sent(form.clone(), thread, cx));
+                motion::SENT_FORM
+            }
+            None => {
+                self.reader.update(cx, |r, cx| r.set_covered(true, cx));
+                self.sent_number += 1;
+                motion::SENT
+            }
+        };
+        let gone = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(time).await;
+            let _ = this.update(cx, |this, cx| this.end_sent(cx));
+        });
+        self.sent = Some((form, gone));
+    }
+
+    /// The form of a sent message is gone, or something else is opened.
+    fn end_sent(&mut self, cx: &mut Context<Self>) {
+        if self.sent.take().is_some() {
+            self.reader.update(cx, |r, cx| {
+                r.set_compose(None, cx);
+                r.set_covered(false, cx);
+            });
+            cx.notify();
         }
     }
 
@@ -580,7 +636,12 @@ impl Render for Shell {
             .compose
             .as_ref()
             .is_some_and(|(c, _)| c.read(cx).focused(window, cx));
-        let sections = Sections::sample(&self.state, window, cx);
+        let empty = self.clear_group(cx);
+        let moving = Moving {
+            sections: Sections::sample(&self.state, window, cx),
+            calm: motion::calm(empty, window, cx),
+            mail: motion::sent_mail(self.sent_number, window, cx),
+        };
         let c = colors(cx);
         let theme = cx.theme();
         let spec = self.state.read(cx).spec();
@@ -790,7 +851,7 @@ impl Render for Shell {
             }))
             .relative()
             .child(self.title_bar(window, cx))
-            .child(self.body(&sections, window, cx))
+            .child(self.body(&moving, window, cx))
             .when(spec.hint_bar, |d| d.child(self.hint_bar(cx)))
             .children(self.activity.clone())
             .when_some(self.open.as_ref(), |d, open| d.child(open.view()))
@@ -951,13 +1012,26 @@ impl Shell {
             })
     }
 
-    fn body(&self, sections: &Sections, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+    fn body(&self, moving: &Moving, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let s = self.state.read(cx);
         let spec = s.spec();
         let c = colors(cx);
         let searching = self.search.read(cx).active;
-        let clear = self.clear_group(cx).map(|group| calm::render(group, &self.state, cx));
-        let sheet = |view: AnyElement| ui::sheet(c).debug_selector(|| "sheet".into()).child(view);
+        let clear = self.clear_group(cx).map(|group| calm::render(group, moving.calm, &self.state, cx));
+        // A new message that was sent leaves over what was behind it.
+        let sent = self.sent.as_ref().map(|(form, _)| form.clone());
+        let sent = sent.filter(|form| form.read(cx).thread().is_none());
+        let sheet = |view: AnyElement| {
+            let sheet = ui::sheet(c).debug_selector(|| "sheet".into());
+            let Some(form) = sent else {
+                return sheet.child(view);
+            };
+            let form = motion::sent_form(div().size_full().child(form));
+            sheet
+                .relative()
+                .child(div().size_full().opacity(moving.mail).child(view))
+                .child(div().absolute().inset_0().overflow_hidden().child(form))
+        };
         let card = |toast: Div| {
             let card = palette::toast::card(toast, cx);
             div().absolute().bottom_3().left_3().right_3().child(card)
@@ -990,7 +1064,7 @@ impl Shell {
             s.settings.text_scale(),
         );
         row.when(spec.nav == NavStyle::Sidebar, |d| {
-            d.child(sidebar::render(&self.state, sections, cx))
+            d.child(sidebar::render(&self.state, &moving.sections, cx))
         })
         .child(
             div()
